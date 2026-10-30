@@ -383,6 +383,14 @@ class Fragment:
     def getDialogId(self) -> int:
         return self._chat.get("peer", 0)
 
+    def presentFragment(self, fragment, *args) -> bool:
+        present = getattr(fragment, "xogram_present", None)
+        if present is None:
+            from xogram_runtime.java_compat import UnsupportedOnDesktop
+            raise UnsupportedOnDesktop(type(fragment).__name__)
+        present()
+        return True
+
 
 def get_last_fragment():
     return Fragment(native.impl.current_chat())
@@ -430,3 +438,8 @@ def RequestCallback(fn):
     return fn
 
 
+
+
+from android_utils import log, run_on_ui_thread  # noqa: E402,F401
+
+get_current_fragment = get_last_fragment

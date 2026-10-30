@@ -31,3 +31,10 @@ def get_static_private_field(clazz, field_name: str):
 
 def set_static_private_field(clazz, field_name: str, new_value) -> bool:
     return set_private_field(clazz, field_name, new_value) if clazz is not None else False
+
+
+get_field = get_private_field
+set_field = set_private_field
+
+from base_plugin import MethodHook  # noqa: E402,F401
+from java import jarray  # noqa: E402,F401

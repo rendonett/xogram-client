@@ -278,3 +278,9 @@ class BasePlugin:
     def client(self, account: Optional[int] = None):
         from client_utils import get_client
         return get_client(account)
+
+
+# Older / alternative names used by some plugins.
+XposedHook = BaseHook = MethodHook
+
+from com.exteragram.messenger.plugins import PluginsConstants, PluginsController  # noqa: E402,F401

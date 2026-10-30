@@ -80,7 +80,9 @@ class _StubFinder(importlib.abc.MetaPathFinder):
     """Runs after the normal finders, so real compat modules win."""
 
     def find_spec(self, fullname, path, target=None):
-        if not any(fullname == p or fullname.startswith(p + ".") for p in STUB_PREFIXES):
+        covered = any(fullname == p or fullname.startswith(p + ".")
+                      or p.startswith(fullname + ".") for p in STUB_PREFIXES)
+        if not covered:
             return None
         return importlib.machinery.ModuleSpec(fullname, _StubLoader(), is_package=True)
 

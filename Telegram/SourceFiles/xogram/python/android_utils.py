@@ -61,3 +61,26 @@ class OnLongClickListener:
 
     def onLongClick(self, view):
         return bool(self._fn(view))
+
+
+def get_context():
+    from client_utils import _Activity
+    return _Activity()
+
+
+get_activity = get_context
+
+
+class _Listener:
+    """Generic Java listener: any method call forwards to the callable."""
+
+    def __init__(self, fn):
+        self._fn = fn
+
+    def __getattr__(self, name):
+        if name.startswith("on"):
+            return self._fn
+        raise AttributeError(name)
+
+
+OnTouchListener = OnKeyListener = OnSeekBarChangeListener = _Listener
