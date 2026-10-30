@@ -92,7 +92,7 @@ def requirements_list(value) -> list[str]:
         return []
     if isinstance(value, (list, tuple)):
         return [str(v).strip() for v in value if str(v).strip()]
-    return [p.strip() for p in str(value).split(",") if p.strip()]
+    return [p.strip() for p in re.split(r",\s*(?=[A-Za-z])", str(value)) if p.strip()]
 
 
 # --- runtime environment ------------------------------------------------------

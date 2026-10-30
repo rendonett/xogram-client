@@ -29,6 +29,8 @@ BUNDLED_LIBRARIES = {
 }
 # Modules removed from newer Pythons (plugins target 3.11) -> PyPI backports.
 REMOVED_STDLIB = {"audioop": "audioop-lts"}
+# PEP 508 name + optional extras / version spec; never a pip option or URL.
+REQUIREMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9,._ -]+\])?\s*([<>=!~]=?\s*[\w.*+!-]+\s*,?\s*)*$")
 SLOW_REPORT_INTERVAL = 60.0
 PLUGIN_EXTENSIONS = (".plugin", ".py")
 META_FIELDS = {
@@ -125,7 +127,9 @@ def parse_metadata(source: str, path: str = "") -> PluginInfo:
         if key in meta and meta[key] is not None:
             setattr(info, key, str(meta[key]))
     reqs = meta.get("requirements") or []
-    info.requirements = [str(r) for r in reqs] if isinstance(reqs, (list, tuple)) else [str(reqs)]
+    items = reqs if isinstance(reqs, (list, tuple)) else [reqs]
+    info.requirements = [part.strip() for r in items
+                         for part in re.split(r",\s*(?=[A-Za-z])", str(r)) if part.strip()]
     info.android_only = any(m in source for m in ANDROID_MARKERS)
     return info
 
@@ -492,6 +496,9 @@ class Manager:
         missing += [p for p in self._implicit_requirements(info) if p not in missing]
         if not missing:
             return
+        bad = [r for r in missing if not REQUIREMENT_RE.match(r)]
+        if bad:
+            raise PluginError(f"invalid requirement(s): {', '.join(bad)}")
         target = os.path.join(self.data_dir, "site-packages")
         os.makedirs(target, exist_ok=True)
         if target not in sys.path:
@@ -808,7 +815,11 @@ class Manager:
 
 
 def _python_executable() -> str:
+    """A real python interpreter for pip (sys.executable may be the client)."""
     exe = sys.executable or ""
-    if exe and os.path.basename(exe).startswith("python"):
+    if exe and os.path.basename(exe).lower().startswith("python"):
         return exe
-    return shutil.which("python3") or "python3"
+    bundled = os.path.join(sys.base_prefix, "python.exe" if os.name == "nt" else "bin/python3")
+    if os.path.isfile(bundled):
+        return bundled
+    return shutil.which("python3") or shutil.which("python") or "python3"

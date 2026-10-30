@@ -649,6 +649,7 @@ PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 	if (!env.isEmpty()) {
 		candidates.push_back(env);
 	}
+	candidates.push_back(cExeDir() + u"python"_q); // portable / Windows layout
 	candidates.push_back(cExeDir() + u"../share/xogram/python"_q);
 	candidates.push_back(u"/usr/share/xogram/python"_q);
 #ifdef XOGRAM_PYTHON_SOURCE_DIR
