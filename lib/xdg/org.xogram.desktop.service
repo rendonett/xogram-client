@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.xogram.desktop
+Exec=@CMAKE_INSTALL_FULL_BINDIR@/xogram

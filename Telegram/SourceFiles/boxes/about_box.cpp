@@ -56,7 +56,7 @@ rpl::producer<TextWithEntities> Text() {
 } // namespace
 
 void AboutBox(not_null<Ui::GenericBox*> box, Window::SessionController* controller) {
-	box->setTitle(rpl::single(u"AyuGram Desktop"_q));
+	box->setTitle(rpl::single(u"xogram"_q));
 
 	auto layout = box->verticalLayout();
 
@@ -88,17 +88,14 @@ void AboutBox(not_null<Ui::GenericBox*> box, Window::SessionController* controll
 	};
 
 	addText(Text());
+	addText(rpl::single(TextWithEntities{
+		u"Based on "_q,
+	}.append(Ui::Text::Link(
+		u"AyuGram Desktop"_q,
+		u"https://github.com/AyuGram/AyuGramDesktop"_q)).append(
+		u" by Radolyn Labs and Telegram Desktop."_q)));
 
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-	box->addLeftButton(
-		rpl::single(QString("@AyuGramReleases")),
-		[box, controller]
-		{
-			box->closeBox();
-			controller->showPeerByLink(Window::PeerByLinkInfo{
-				.usernameOrId = QString("ayugramreleases"),
-			});
-		});
 
 	box->setWidth(st::aboutWidth);
 }

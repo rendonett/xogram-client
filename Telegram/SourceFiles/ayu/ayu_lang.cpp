@@ -11,6 +11,7 @@
 #include "core/core_settings.h"
 #include "lang/lang_instance.h"
 #include "storage/localstorage.h"
+#include "xogram/xogram_branding.h"
 
 #include <QDir>
 #include <QFile>
@@ -207,6 +208,7 @@ void AyuLanguage::applyLanguageJson(QJsonDocument doc) {
 		}
 
 		Lang::GetInstance().resetValue(key.toUtf8());
+		val = Xogram::RebrandLangValue(key, std::move(val));
 		Lang::GetInstance().applyValue(key.toUtf8(), val.toUtf8());
 	}
 	Lang::GetInstance().updatePluralRules();
