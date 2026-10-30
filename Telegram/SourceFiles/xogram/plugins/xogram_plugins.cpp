@@ -29,8 +29,12 @@
 #include "main/main_session.h"
 #include "mtproto/mtp_instance.h"
 #include "settings.h"
+#include "storage/localimageloader.h"
+#include "storage/storage_media_prepare.h"
+#include "ui/chat/attach/attach_prepare.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
+#include "styles/style_boxes.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
@@ -414,6 +418,47 @@ bool SendText(
 	return true;
 }
 
+bool SendFile(
+		int account,
+		int64 dialogId,
+		const std::string &path,
+		const std::string &caption,
+		py::bytes entities,
+		bool asPhoto,
+		int64 replyTo,
+		bool silent,
+		bool spoiler) {
+	const auto session = SessionByIndex(account);
+	const auto peer = session ? PeerByDialogId(session, dialogId) : nullptr;
+	if (!peer) {
+		LOG(("Plugins Error: send_file: unknown peer %1").arg(dialogId));
+		return false;
+	}
+	auto list = Storage::PrepareMediaList(
+		QStringList{ QString::fromStdString(path) },
+		st::sendMediaPreviewSize,
+		session->premium());
+	if (list.error != Ui::PreparedList::Error::None || list.files.empty()) {
+		LOG(("Plugins Error: send_file: can't prepare %1").arg(
+			QString::fromStdString(path)));
+		return false;
+	}
+	auto &file = list.files.front();
+	file.caption = TextFromPython(session, QString::fromStdString(caption), entities);
+	file.spoiler = spoiler;
+	auto options = Api::SendOptions();
+	options.silent = silent;
+	auto action = Api::SendAction(session->data().history(peer), options);
+	if (replyTo) {
+		action.replyTo.messageId = FullMsgId(peer->id, MsgId(replyTo));
+	}
+	const auto type = (asPhoto && file.type == Ui::PreparedFile::Type::Photo)
+		? SendMediaType::Photo
+		: SendMediaType::File;
+	session->api().sendFiles(std::move(list), type, nullptr, action);
+	return true;
+}
+
 PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 	m.def("log", [](const std::string &level, const std::string &tag, const std::string &message) {
 		const auto text = u"Plugin [%1] %2: %3"_q.arg(
@@ -493,6 +538,7 @@ PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 		return peer ? py::object(Serialize(peer->input())) : py::none();
 	});
 	m.def("send_text", &SendText);
+	m.def("send_file", &SendFile);
 	m.def("toast", [](const std::string &text, const std::string &) {
 		details::ShowToast(QString::fromStdString(text));
 	}, py::arg("text"), py::arg("kind") = "info");
@@ -946,6 +992,10 @@ QVariantMap MessageContext(not_null<HistoryItem*> item) {
 		result.insert(u"chat_id"_q, qint64(-DialogId(peer)));
 	}
 	return result;
+}
+
+QVariantMap MainMenuContext(not_null<Main::Session*> session) {
+	return { { u"account"_q, IndexOf(session) } };
 }
 
 QVariantMap PeerContext(not_null<PeerData*> peer) {

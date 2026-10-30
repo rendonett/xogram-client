@@ -88,6 +88,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang_auto.h"
 #include "ayu/ui/settings/settings_main.h"
 #include "styles/style_info.h"
+#include "xogram/plugins/xogram_plugins.h"
 
 
 namespace Window {
@@ -845,6 +846,20 @@ void MainMenu::setupMenu() {
 	)->setClickedCallback([=] {
 		controller->showSettings();
 	});
+	addAction(
+		rpl::single(u"Plugins"_q),
+		{ &st::menuIconCustomize }
+	)->setClickedCallback([=] {
+		Xogram::Plugins::ShowPluginsBox(controller);
+	});
+	Xogram::Plugins::FillMainMenu(
+		&controller->session(),
+		[&](QString text, const style::icon *icon, Fn<void()> click) {
+			addAction(
+				rpl::single(text),
+				{ icon }
+			)->setClickedCallback(std::move(click));
+		});
 
 	if (settings.showNightModeToggleInDrawer()) {
 

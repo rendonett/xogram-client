@@ -181,9 +181,9 @@ def send_text(peer_id: int, text: str, replyToMsg=None, parse_mode: Optional[str
 
 def send_message(params: dict, parse_mode: Optional[str] = None, account: Optional[int] = None):
     acc = _account(account if account is not None else params.get("account"), "send_message")
-    if any(params.get(k) for k in ("photo", "document", "path")):
-        native.log("warning", "client_utils", "send_message: media sending is not supported yet")
-        return None
+    path = _media_path(params)
+    if path:
+        return _send_file(acc, params, path, parse_mode)
     text = params.get("message") or params.get("caption") or ""
     text, entities = _apply_parse_mode(text, parse_mode, params.get("entities"))
     peer = int(params["peer"])
@@ -195,18 +195,48 @@ def send_message(params: dict, parse_mode: Optional[str] = None, account: Option
     return True
 
 
-def _media_unsupported(kind):
-    def fn(*args, **kwargs):
-        native.log("warning", "client_utils", f"{kind}: media sending is not supported yet")
+def _media_path(params: dict):
+    for key in ("path", "photo", "document", "video", "audio"):
+        value = params.get(key)
+        if isinstance(value, str) and value:
+            return value
+        if hasattr(value, "getAbsolutePath"):
+            return value.getAbsolutePath()
+    return None
+
+
+def _send_file(acc: int, params: dict, path: str, parse_mode):
+    import os
+    if not os.path.isfile(path):
+        native.log("error", "client_utils", f"send file: no such file {path!r}")
         return None
-    fn.__name__ = kind
-    return fn
+    caption = params.get("caption") or params.get("message") or ""
+    caption, entities = _apply_parse_mode(caption, parse_mode, params.get("entities"))
+    peer = int(params["peer"])
+    reply = _reply_id(params.get("replyToMsg") or params.get("reply_to_msg_id"))
+    silent = params.get("notify") is False or bool(params.get("silent"))
+    as_photo = bool(params.get("photo")) or params.get("xogram_kind") == "photo"
+    spoiler = bool(params.get("hasMediaSpoilers") or params.get("with_spoiler"))
+    ents = _entities_bytes(entities)
+    native.call_on_main(lambda: native.impl.send_file(
+        acc, peer, path, caption, ents, as_photo, reply, silent, spoiler))
+    return True
 
 
-send_photo = _media_unsupported("send_photo")
-send_document = _media_unsupported("send_document")
-send_video = _media_unsupported("send_video")
-send_audio = _media_unsupported("send_audio")
+def _media_sender(kind: str):
+    def send(peer_id: int, path: str, caption: Optional[str] = None, parse_mode: Optional[str] = None,
+             account: Optional[int] = None, high_quality: bool = False, replyToMsg=None, **kwargs):
+        return send_message({"peer": peer_id, "path": path, "caption": caption or "",
+                             "xogram_kind": kind, "replyToMsg": replyToMsg, **kwargs},
+                            parse_mode=parse_mode, account=account)
+    send.__name__ = f"send_{kind}"
+    return send
+
+
+send_photo = _media_sender("photo")
+send_document = _media_sender("document")
+send_video = _media_sender("video")
+send_audio = _media_sender("audio")
 
 
 def edit_message(message_obj, text: Optional[str] = None, file_path=None, with_spoiler=None,

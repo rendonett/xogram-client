@@ -520,6 +520,20 @@ void FillMessageMenu(
 	}
 }
 
+void FillMainMenu(
+		not_null<Main::Session*> session,
+		Fn<void(QString text, const style::icon *icon, Fn<void()> click)> add) {
+	for (const auto &entry : MenuItems()) {
+		if (entry.type != u"DRAWER_MENU"_q && entry.type != u"MAIN_MENU"_q) {
+			continue;
+		}
+		const auto id = entry.id;
+		add(entry.text, MenuIcon(entry.icon), [=] {
+			MenuClick(id, MainMenuContext(session));
+		});
+	}
+}
+
 void FillPeerMenu(
 		not_null<PeerData*> peer,
 		bool profile,

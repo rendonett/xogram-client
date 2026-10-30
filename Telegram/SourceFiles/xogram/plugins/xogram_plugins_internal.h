@@ -9,6 +9,10 @@
 class HistoryItem;
 class PeerData;
 
+namespace Main {
+class Session;
+} // namespace Main
+
 namespace Window {
 class SessionController;
 } // namespace Window
@@ -54,6 +58,7 @@ void ClickSetting(const QString &id, const std::vector<int> &path);
 void MenuClick(const QString &itemId, const QVariantMap &context);
 [[nodiscard]] QVariantMap MessageContext(not_null<HistoryItem*> item);
 [[nodiscard]] QVariantMap PeerContext(not_null<PeerData*> peer);
+[[nodiscard]] QVariantMap MainMenuContext(not_null<Main::Session*> session);
 
 // Implemented by the UI side, called from Python.
 void ShowToast(const QString &text);

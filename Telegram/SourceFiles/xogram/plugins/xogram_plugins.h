@@ -32,6 +32,13 @@ namespace Window {
 class SessionController;
 } // namespace Window
 
+namespace style {
+namespace internal {
+class Icon;
+} // namespace internal
+using icon = internal::Icon;
+} // namespace style
+
 namespace Xogram::Plugins {
 
 enum class Filter {
@@ -71,6 +78,10 @@ void FillPeerMenu(
 	not_null<PeerData*> peer,
 	bool profile,
 	const Ui::Menu::MenuCallback &addAction);
+
+void FillMainMenu(
+	not_null<Main::Session*> session,
+	Fn<void(QString text, const style::icon *icon, Fn<void()> click)> add);
 
 void ShowPluginsBox(not_null<Window::SessionController*> controller);
 void InstallFromFile(

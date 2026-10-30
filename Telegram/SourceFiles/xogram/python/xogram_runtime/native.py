@@ -72,6 +72,10 @@ except ImportError:
             self.texts.append((account, peer_id, text, entities, reply_to))
             return True
 
+        def send_file(self, account, peer_id, path, caption, entities, as_photo, reply_to, silent, spoiler):
+            self.texts.append((account, peer_id, path, caption, as_photo))
+            return True
+
         def toast(self, text, kind="info"):
             self.toasts.append(text)
 
