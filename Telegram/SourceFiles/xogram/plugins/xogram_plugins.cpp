@@ -90,10 +90,15 @@ auto OnMainSync(Callback callback) -> decltype(callback()) {
 		return callback();
 	}
 	using Result = decltype(callback());
-	auto promise = std::promise<Result>();
-	auto future = promise.get_future();
+	const auto promise = std::make_shared<std::promise<Result>>();
+	auto future = promise->get_future();
 	py::gil_scoped_release release;
-	crl::on_main([&] { promise.set_value(callback()); });
+	crl::on_main([=] { promise->set_value(callback()); });
+	if (future.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+		// A hook on the main thread is probably waiting for this thread.
+		LOG(("Plugins Error: main thread busy, plugin call from a thread timed out"));
+		return Result();
+	}
 	return future.get();
 }
 
@@ -679,6 +684,9 @@ void Start() {
 		py::initialize_interpreter(false);
 		{
 			auto sys = py::module_::import("sys");
+			auto argv = py::list();
+			argv.append("xogram");
+			sys.attr("argv") = argv;
 			auto path = sys.attr("path").cast<py::list>();
 			path.insert(0, s.pythonDir.toStdString());
 			const auto site = cWorkingDir() + u"xogram/site-packages"_q;
