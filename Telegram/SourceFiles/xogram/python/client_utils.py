@@ -1,0 +1,432 @@
+"""exteraGram ``client_utils`` module for xogram."""
+
+from __future__ import annotations
+
+import queue as _queue
+import threading
+import traceback
+from typing import Any, Callable, Optional
+
+from xogram_runtime import native, schema, scope, tl
+
+STAGE_QUEUE = "stageQueue"
+GLOBAL_QUEUE = "globalQueue"
+CACHE_CLEAR_QUEUE = "cacheClearQueue"
+SEARCH_QUEUE = "searchQueue"
+PHONE_BOOK_QUEUE = "phoneBookQueue"
+THEME_QUEUE = "themeQueue"
+EXTERNAL_NETWORK_QUEUE = "externalNetworkQueue"
+PLUGINS_QUEUE = "pluginsQueue"
+
+
+# --- accounts -------------------------------------------------------------------
+
+def get_selected_account() -> int:
+    return native.impl.current_account()
+
+
+def get_hook_account() -> Optional[int]:
+    return scope.current()
+
+
+_warned: set = set()
+
+
+def _account(account: Optional[int], helper: str) -> int:
+    if account is not None:
+        return int(account)
+    selected = get_selected_account()
+    hooked = scope.current()
+    if hooked is not None and hooked != selected and helper not in _warned:
+        _warned.add(helper)
+        native.log("warning", "client_utils",
+                   f"{helper}() is using account {selected} because it is the one selected "
+                   f"in the UI, but it was called while handling account {hooked}. "
+                   f"Pass account={hooked}, or use get_client({hooked}). Logged once per helper.")
+    return selected
+
+
+# --- queues ---------------------------------------------------------------------------
+
+class DispatchQueue:
+    """Serial background queue, like Telegram Android's DispatchQueue."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self._q: _queue.Queue = _queue.Queue()
+        self._thread = threading.Thread(target=self._run, name=f"xogram-{name}", daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        while True:
+            fn = self._q.get()
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                native.log("error", "run_on_queue", traceback.format_exc())
+
+    def postRunnable(self, fn, delay: int = 0):
+        if hasattr(fn, "run") and not callable(fn):
+            fn = fn.run
+        if delay > 0:
+            timer = threading.Timer(delay / 1000, lambda: self._q.put(fn))
+            timer.daemon = True
+            timer.start()
+        else:
+            self._q.put(fn)
+        return True
+
+
+_queues: dict = {}
+_queues_lock = threading.Lock()
+
+
+def get_queue_by_name(name: str) -> DispatchQueue:
+    with _queues_lock:
+        if name not in _queues:
+            _queues[name] = DispatchQueue(name)
+        return _queues[name]
+
+
+def run_on_queue(fn: Callable, queue: str = PLUGINS_QUEUE, delay_ms: int = 0):
+    get_queue_by_name(queue).postRunnable(scope.wrap(fn), delay_ms)
+
+
+# --- requests ------------------------------------------------------------------------------
+
+class TLError:
+    """TLRPC.TL_error look-alike passed to request callbacks."""
+
+    def __init__(self, code: int, text: str):
+        self.code = code
+        self.text = text
+
+    def __repr__(self):
+        return f"TL_error(code={self.code}, text={self.text!r})"
+
+
+def send_request(request, fn: Optional[Callable] = None, account: Optional[int] = None) -> int:
+    acc = _account(account, "send_request")
+    name = type(request).__name__
+    data = request.serialize()
+    callback = fn if fn is not None else (lambda r, e: None)
+    if hasattr(callback, "run") and not callable(callback):
+        callback = callback.run
+
+    def done(ok: bool, payload: Optional[bytes], code: int, text: str):
+        with scope.account(acc):
+            try:
+                if ok:
+                    callback(schema().parse_result(name, payload), None)
+                else:
+                    callback(None, TLError(code, text))
+            except Exception:  # noqa: BLE001
+                native.log("error", "send_request", traceback.format_exc())
+
+    result = {}
+
+    def send():
+        result["id"] = native.impl.send_request(acc, data, done)
+
+    native.call_on_main(send)
+    return result.get("id", 0)
+
+
+# --- sending messages ------------------------------------------------------------------------
+
+def _entities_bytes(entities) -> bytes:
+    if not entities:
+        return b""
+    w = tl.Writer()
+    schema().write_value(w, "Vector<MessageEntity>", list(entities), "entities")
+    return w.getvalue()
+
+
+def _parse_entities(data: bytes):
+    if not data:
+        return tl.ArrayList()
+    return schema().read_value(tl.Reader(data), "Vector<MessageEntity>")
+
+
+def _apply_parse_mode(text: str, parse_mode: Optional[str], entities=None):
+    if not parse_mode:
+        return text, entities
+    from extera_utils.text_formatting import parse_text
+    mode = parse_mode.lower()
+    if mode not in ("html", "markdown"):
+        raise ValueError(f"unsupported parse_mode {parse_mode!r}")
+    parsed = parse_text(text, "HTML" if mode == "html" else "Markdown")
+    return parsed["message"], parsed["entities"]
+
+
+def _reply_id(reply) -> int:
+    if reply is None:
+        return 0
+    if isinstance(reply, int):
+        return reply
+    for attr in ("getId", "id"):
+        v = getattr(reply, attr, None)
+        if callable(v):
+            return int(v())
+        if isinstance(v, int):
+            return v
+    return 0
+
+
+def send_text(peer_id: int, text: str, replyToMsg=None, parse_mode: Optional[str] = None,
+              account: Optional[int] = None, **kwargs):
+    return send_message({"peer": peer_id, "message": text, "replyToMsg": replyToMsg,
+                         **kwargs}, parse_mode=parse_mode, account=account)
+
+
+def send_message(params: dict, parse_mode: Optional[str] = None, account: Optional[int] = None):
+    acc = _account(account if account is not None else params.get("account"), "send_message")
+    if any(params.get(k) for k in ("photo", "document", "path")):
+        native.log("warning", "client_utils", "send_message: media sending is not supported yet")
+        return None
+    text = params.get("message") or params.get("caption") or ""
+    text, entities = _apply_parse_mode(text, parse_mode, params.get("entities"))
+    peer = int(params["peer"])
+    reply = _reply_id(params.get("replyToMsg") or params.get("reply_to_msg_id"))
+    silent = params.get("notify") is False or bool(params.get("silent"))
+    schedule = int(params.get("scheduleDate") or 0)
+    ents = _entities_bytes(entities)
+    native.call_on_main(lambda: native.impl.send_text(acc, peer, text, ents, reply, silent, schedule))
+    return True
+
+
+def _media_unsupported(kind):
+    def fn(*args, **kwargs):
+        native.log("warning", "client_utils", f"{kind}: media sending is not supported yet")
+        return None
+    fn.__name__ = kind
+    return fn
+
+
+send_photo = _media_unsupported("send_photo")
+send_document = _media_unsupported("send_document")
+send_video = _media_unsupported("send_video")
+send_audio = _media_unsupported("send_audio")
+
+
+def edit_message(message_obj, text: Optional[str] = None, file_path=None, with_spoiler=None,
+                 parse_mode: Optional[str] = None, account: Optional[int] = None):
+    if text is None:
+        return None
+    acc = _account(account, "edit_message")
+    text, entities = _apply_parse_mode(text, parse_mode)
+    owner = getattr(message_obj, "messageOwner", message_obj)
+    req = schema().by_name["TL_messages_editMessage"]()
+    peer = native.impl.input_peer(acc, message_obj.getDialogId())
+    if not peer:
+        native.log("error", "client_utils", "edit_message: unknown peer")
+        return None
+    req.peer = schema().parse(peer)
+    req.id = owner.id
+    req.message = text
+    if entities:
+        req.entities = tl.ArrayList(entities)
+    return send_request(req, None, account=acc)
+
+
+class SendMessageParams:
+    """SendMessagesHelper.SendMessageParams for on_send_message_hook."""
+
+    def __init__(self):
+        self.peer = 0
+        self.message = None
+        self.caption = None
+        self.entities = tl.ArrayList()
+        self.replyToMsg = None
+        self.replyToTopMsg = None
+        self.reply_to_msg_id = 0
+        self.notify = True
+        self.scheduleDate = 0
+        self.photo = None
+        self.document = None
+        self.path = None
+        self.params = None
+        self.replyMarkup = None
+        self.ttl = 0
+
+    @classmethod
+    def from_native(cls, d: dict) -> "SendMessageParams":
+        p = cls()
+        p.peer = d.get("peer", 0)
+        p.message = d.get("message")
+        p.entities = _parse_entities(d.get("entities") or b"")
+        p.reply_to_msg_id = d.get("reply_to_msg_id", 0)
+        if p.reply_to_msg_id:
+            from org.telegram.messenger import MessageObject
+            p.replyToMsg = MessageObject.minimal(p.peer, p.reply_to_msg_id)
+        p.notify = not d.get("silent", False)
+        p.scheduleDate = d.get("schedule_date", 0)
+        return p
+
+    def to_native(self) -> dict:
+        return {
+            "message": self.message if isinstance(self.message, str) else "",
+            "entities": _entities_bytes(self.entities),
+            "silent": not self.notify,
+            "schedule_date": int(self.scheduleDate or 0),
+        }
+
+
+# --- controllers (minimal desktop equivalents) --------------------------------------------------
+
+class _User:
+    def __init__(self, d: dict):
+        self.__dict__.update(d)
+        self.id = d.get("id", 0)
+        self.first_name = d.get("first_name", "")
+        self.last_name = d.get("last_name", "")
+        self.username = d.get("username", "")
+        self.bot = d.get("bot", False)
+        self.premium = d.get("premium", False)
+        self.title = d.get("title", "")
+
+
+class UserConfig:
+    def __init__(self, account: int):
+        self.currentAccount = account
+
+    def getCurrentUser(self):
+        d = native.impl.self_user(self.currentAccount)
+        return _User(d) if d else None
+
+    def getClientUserId(self) -> int:
+        d = native.impl.self_user(self.currentAccount)
+        return d["id"] if d else 0
+
+    def isClientActivated(self) -> bool:
+        return bool(native.impl.self_user(self.currentAccount))
+
+
+class MessagesController:
+    def __init__(self, account: int):
+        self.currentAccount = account
+
+    def _peer(self, peer_id):
+        d = native.impl.peer_info(self.currentAccount, int(peer_id))
+        return _User(d) if d else None
+
+    def getUser(self, user_id):
+        return self._peer(user_id)
+
+    def getChat(self, chat_id):
+        return self._peer(-abs(int(chat_id)))
+
+    def getInputPeer(self, peer_id):
+        data = native.impl.input_peer(self.currentAccount, int(peer_id))
+        return schema().parse(data) if data else None
+
+
+class _Unsupported:
+    def __init__(self, name: str, account: int):
+        self._name, self.currentAccount = name, account
+
+    def __getattr__(self, attr):
+        from xogram_runtime.java_compat import UnsupportedOnDesktop
+        raise UnsupportedOnDesktop(f"{self._name}.{attr}")
+
+
+def get_user_config(account: Optional[int] = None):
+    return UserConfig(_account(account, "get_user_config"))
+
+
+def get_messages_controller(account: Optional[int] = None):
+    return MessagesController(_account(account, "get_messages_controller"))
+
+
+def _unsupported_getter(name: str, has_account: bool = True):
+    def getter(account: Optional[int] = None):
+        acc = _account(account, f"get_{name}") if has_account else 0
+        return _Unsupported(name, acc)
+    return getter
+
+
+get_contacts_controller = _unsupported_getter("ContactsController")
+get_media_data_controller = _unsupported_getter("MediaDataController")
+get_connections_manager = _unsupported_getter("ConnectionsManager")
+get_location_controller = _unsupported_getter("LocationController")
+get_notifications_controller = _unsupported_getter("NotificationsController")
+get_messages_storage = _unsupported_getter("MessagesStorage")
+get_send_messages_helper = _unsupported_getter("SendMessagesHelper")
+get_file_loader = _unsupported_getter("FileLoader")
+get_secret_chat_helper = _unsupported_getter("SecretChatHelper")
+get_download_controller = _unsupported_getter("DownloadController")
+get_notifications_settings = _unsupported_getter("NotificationsSettings")
+get_notification_center = _unsupported_getter("NotificationCenter")
+get_media_controller = _unsupported_getter("MediaController", has_account=False)
+
+
+class _Activity:
+    """Truthy placeholder for Android Context/Activity (dialogs take one)."""
+
+    def __bool__(self):
+        return True
+
+
+class Fragment:
+    def __init__(self, chat):
+        self._chat = chat or {}
+
+    def getParentActivity(self):
+        return _Activity()
+
+    def getContext(self):
+        return _Activity()
+
+    def getCurrentAccount(self) -> int:
+        return self._chat.get("account", get_selected_account())
+
+    def getDialogId(self) -> int:
+        return self._chat.get("peer", 0)
+
+
+def get_last_fragment():
+    return Fragment(native.impl.current_chat())
+
+
+def get_account_instance(account: Optional[int] = None):
+    return AccountClient(_account(account, "get_account_instance"))
+
+
+class NotificationCenterDelegate:
+    def didReceivedNotification(self, id: int, account: int, args):
+        pass
+
+
+class AccountClient:
+    """client_utils helpers bound to one account (``self.client(account)``)."""
+
+    def __init__(self, account: int):
+        self.account = account
+        self.currentAccount = account
+
+    def __getattr__(self, name):
+        fn = globals().get(name)
+        if not callable(fn):
+            raise AttributeError(name)
+
+        def bound(*args, **kwargs):
+            kwargs.setdefault("account", self.account)
+            return fn(*args, **kwargs)
+        return bound
+
+    def getCurrentAccount(self):
+        return self.account
+
+
+def get_client(account: Optional[int] = None) -> AccountClient:
+    if account is None:
+        account = scope.current()
+    if account is None:
+        account = get_selected_account()
+    return AccountClient(int(account))
+
+
+def RequestCallback(fn):
+    return fn
+
+

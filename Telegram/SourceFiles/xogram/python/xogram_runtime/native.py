@@ -1,0 +1,118 @@
+"""Access to the C++ side (the embedded ``_xogram`` module).
+
+When running outside the client (tests, tooling) a small fake is used so the
+runtime can be imported and exercised with plain ``python``.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import threading
+
+try:
+    import _xogram as _impl  # provided by the client via pybind11
+    EMBEDDED = True
+except ImportError:
+    EMBEDDED = False
+
+    class _Fake:
+        """Minimal stand-in used by tests; records what plugins asked for."""
+
+        def __init__(self):
+            base = os.environ.get("XOGRAM_FAKE_DIR") or tempfile.mkdtemp(prefix="xogram-")
+            self._paths = {
+                "data": os.path.join(base, "data"),
+                "plugins": os.path.join(base, "data", "plugins"),
+                "cache": os.path.join(base, "cache"),
+                "python": os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            }
+            self.sent_requests = []
+            self.toasts = []
+            self.texts = []
+            self.hooked_requests = set()
+            self.hooks_state = {}
+
+        def log(self, level, tag, message):
+            print(f"[{level}] {tag}: {message}", file=sys.stderr)
+
+        def paths(self):
+            return dict(self._paths)
+
+        def app_version(self):
+            return "0.0.0-fake"
+
+        def call_on_main(self, fn, delay_ms=0):
+            fn()
+
+        def set_hooks(self, state):
+            self.hooks_state = dict(state)
+
+        def send_request(self, account, data, callback):
+            self.sent_requests.append((account, data, callback))
+            return len(self.sent_requests)
+
+        def accounts(self):
+            return [0]
+
+        def current_account(self):
+            return 0
+
+        def self_user(self, account):
+            return {"id": 1, "first_name": "Test", "last_name": "", "username": "test"}
+
+        def input_peer(self, account, peer_id):
+            return None
+
+        def peer_info(self, account, peer_id):
+            return None
+
+        def send_text(self, account, peer_id, text, entities, reply_to, silent, schedule_date):
+            self.texts.append((account, peer_id, text, entities, reply_to))
+            return True
+
+        def toast(self, text, kind="info"):
+            self.toasts.append(text)
+
+        def current_chat(self):
+            return None
+
+        def set_clipboard(self, text):
+            pass
+
+        def open_url(self, url):
+            pass
+
+        def show_alert(self, spec, callback):
+            pass
+
+        def set_menu_items(self, items):
+            pass
+
+        def open_plugin_settings(self, plugin_id):
+            pass
+
+    _impl = _Fake()
+
+impl = _impl
+MAIN_THREAD = threading.main_thread()
+
+
+def is_main_thread() -> bool:
+    return threading.current_thread() is MAIN_THREAD
+
+
+def call_on_main(fn, delay_ms: int = 0):
+    """Run ``fn`` on the client's main (UI) thread."""
+    if delay_ms <= 0 and is_main_thread():
+        fn()
+    else:
+        impl.call_on_main(fn, int(delay_ms))
+
+
+def log(level: str, tag: str, message: str):
+    try:
+        impl.log(level, tag, str(message))
+    except Exception:
+        print(f"[{level}] {tag}: {message}", file=sys.stderr)

@@ -1,0 +1,432 @@
+"""Plugin discovery, loading and event dispatch."""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import re
+import shutil
+import sys
+import traceback
+import types
+from dataclasses import dataclass, field
+from typing import Any
+
+from . import native, scope
+
+ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{1,31}$")
+PLUGIN_EXTENSIONS = (".plugin", ".py")
+META_FIELDS = {
+    "__id__": "id",
+    "__name__": "name",
+    "__description__": "description",
+    "__author__": "author",
+    "__version__": "version",
+    "__icon__": "icon",
+    "__app_version__": "app_version",
+    "__min_version__": "min_version",
+    "__sdk_version__": "sdk_version",
+    "__requirements__": "requirements",
+}
+
+# Imports that only make sense on Android: a plugin using them loads, but the
+# features behind them won't work until the plugin is ported.
+ANDROID_MARKERS = ("hook_method", "find_class", "MethodHook", "MethodReplacement",
+                   "org.telegram.ui", "android.")
+
+
+class PluginError(Exception):
+    pass
+
+
+@dataclass
+class PluginInfo:
+    id: str
+    name: str
+    path: str
+    description: str = ""
+    author: str = ""
+    version: str = "1.0"
+    icon: str = ""
+    app_version: str = ""
+    min_version: str = ""
+    sdk_version: str = ""
+    requirements: list = field(default_factory=list)
+    enabled: bool = False
+    loaded: bool = False
+    error: str = ""
+    android_only: bool = False
+    instance: Any = None
+    module: Any = None
+
+    def as_dict(self) -> dict:
+        return {
+            "id": self.id, "name": self.name, "description": self.description,
+            "author": self.author, "version": self.version, "icon": self.icon,
+            "path": self.path, "enabled": self.enabled, "loaded": self.loaded,
+            "error": self.error, "android_only": self.android_only,
+            "has_settings": bool(self.instance is not None and _overrides(
+                self.instance, "create_settings")),
+        }
+
+
+def _overrides(instance, name: str) -> bool:
+    from base_plugin import BasePlugin
+    return getattr(type(instance), name, None) is not getattr(BasePlugin, name, None)
+
+
+def parse_metadata(source: str, path: str = "") -> PluginInfo:
+    """Read plugin metadata with ``ast`` only — plugin code is not executed."""
+    try:
+        tree = ast.parse(source, filename=path or "<plugin>")
+    except SyntaxError as e:
+        raise PluginError(f"syntax error: {e}") from None
+    meta: dict[str, Any] = {}
+    for node in tree.body:
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        for t in targets:
+            if isinstance(t, ast.Name) and t.id in META_FIELDS and node.value is not None:
+                try:
+                    meta[META_FIELDS[t.id]] = ast.literal_eval(node.value)
+                except ValueError:
+                    raise PluginError(f"{t.id} must be a plain constant") from None
+    pid = meta.get("id")
+    if not isinstance(pid, str) or not ID_RE.match(pid):
+        raise PluginError("__id__ is missing or invalid")
+    if not isinstance(meta.get("name"), str) or not meta["name"]:
+        raise PluginError("__name__ is missing")
+    info = PluginInfo(id=pid, name=meta["name"], path=path)
+    for key in ("description", "author", "version", "icon", "app_version",
+                "min_version", "sdk_version"):
+        if key in meta and meta[key] is not None:
+            setattr(info, key, str(meta[key]))
+    reqs = meta.get("requirements") or []
+    info.requirements = [str(r) for r in reqs] if isinstance(reqs, (list, tuple)) else [str(reqs)]
+    info.android_only = any(m in source for m in ANDROID_MARKERS)
+    return info
+
+
+class HookRegistry:
+    """Who listens to what. Pushed to C++ so it only calls us when needed."""
+
+    def __init__(self):
+        self.exact: dict[str, list] = {}       # name -> [(priority, plugin_id)]
+        self.substring: list = []              # [(substring, priority, plugin_id)]
+        self.send_message: list = []           # [(priority, plugin_id)]
+
+    def clear_plugin(self, plugin_id: str):
+        for name in list(self.exact):
+            self.exact[name] = [x for x in self.exact[name] if x[1] != plugin_id]
+            if not self.exact[name]:
+                del self.exact[name]
+        self.substring = [x for x in self.substring if x[2] != plugin_id]
+        self.send_message = [x for x in self.send_message if x[1] != plugin_id]
+
+    def listeners(self, name: str) -> list[str]:
+        found = list(self.exact.get(name, []))
+        found += [(p, pid) for sub, p, pid in self.substring if sub in name]
+        found.sort(key=lambda x: -x[0])
+        seen, result = set(), []
+        for _, pid in found:
+            if pid not in seen:
+                seen.add(pid)
+                result.append(pid)
+        return result
+
+    def constructor_ids(self, schema) -> list[int]:
+        ids = set()
+        for name, cls in schema.by_name.items():
+            if self.listeners(name):
+                ids.add(cls.constructor)
+        return sorted(ids)
+
+
+class Manager:
+    def __init__(self):
+        paths = native.impl.paths()
+        self.data_dir = paths["data"]
+        self.plugins_dir = paths["plugins"]
+        self.settings_dir = os.path.join(self.data_dir, "settings")
+        self.state_path = os.path.join(self.data_dir, "plugins.json")
+        for d in (self.plugins_dir, self.settings_dir):
+            os.makedirs(d, exist_ok=True)
+        self.plugins: dict[str, PluginInfo] = {}
+        self.hooks = HookRegistry()
+        self.menu_items: dict[str, dict] = {}   # item_id -> {plugin, data}
+        self._menu_counter = 0
+        self._state = self._read_json(self.state_path, {"enabled": {}})
+
+    # --- persistence ----------------------------------------------------------
+
+    @staticmethod
+    def _read_json(path, default):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return default
+
+    @staticmethod
+    def _write_json(path, value):
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(value, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+
+    def _save_state(self):
+        self._write_json(self.state_path, self._state)
+
+    def settings_path(self, plugin_id: str) -> str:
+        return os.path.join(self.settings_dir, plugin_id + ".json")
+
+    def load_settings(self, plugin_id: str) -> dict:
+        return self._read_json(self.settings_path(plugin_id), {})
+
+    def save_settings(self, plugin_id: str, values: dict):
+        self._write_json(self.settings_path(plugin_id), values)
+
+    # --- discovery / lifecycle ---------------------------------------------
+
+    def discover(self):
+        for entry in sorted(os.listdir(self.plugins_dir)):
+            if not entry.endswith(PLUGIN_EXTENSIONS):
+                continue
+            path = os.path.join(self.plugins_dir, entry)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    info = parse_metadata(f.read(), path)
+            except (OSError, PluginError) as e:
+                native.log("error", "plugins", f"{entry}: {e}")
+                continue
+            if info.id in self.plugins:
+                continue
+            info.enabled = bool(self._state["enabled"].get(info.id, True))
+            self.plugins[info.id] = info
+
+    def load_enabled(self):
+        for info in list(self.plugins.values()):
+            if info.enabled and not info.loaded:
+                self.load(info)
+
+    def load(self, info: PluginInfo) -> bool:
+        from base_plugin import BasePlugin
+        info.error = ""
+        try:
+            with open(info.path, encoding="utf-8") as f:
+                source = f.read()
+            self._ensure_requirements(info)
+            module_name = f"xogram_plugin_{info.id.replace('-', '_')}"
+            module = types.ModuleType(module_name)
+            module.__file__ = info.path
+            sys.modules[module_name] = module
+            exec(compile(source, info.path, "exec"), module.__dict__)
+            # Plugins assign __name__ (their display name), which becomes the
+            # __module__ of classes defined after it.
+            own = {module_name, module.__dict__.get("__name__")}
+            classes = [
+                v for v in module.__dict__.values()
+                if isinstance(v, type) and issubclass(v, BasePlugin)
+                and v is not BasePlugin and v.__module__ in own
+            ]
+            if not classes:
+                raise PluginError("no BasePlugin subclass found")
+            instance = classes[-1]()
+            instance._xogram_bind(self, info)
+            info.instance, info.module = instance, module
+            with scope.account(None):
+                instance.on_plugin_load()
+            info.loaded = True
+            native.log("info", "plugins", f"loaded {info.id} {info.version}")
+        except Exception as e:  # noqa: BLE001 — plugin code can raise anything
+            info.error = f"{type(e).__name__}: {e}"
+            native.log("error", "plugins", f"failed to load {info.id}:\n{traceback.format_exc()}")
+            self._cleanup(info)
+            return False
+        finally:
+            self.push_hooks()
+        return True
+
+    def unload(self, info: PluginInfo):
+        if info.instance is not None:
+            try:
+                info.instance.on_plugin_unload()
+            except Exception:  # noqa: BLE001
+                native.log("error", "plugins", f"{info.id} on_plugin_unload:\n{traceback.format_exc()}")
+        self._cleanup(info)
+        self.push_hooks()
+
+    def _cleanup(self, info: PluginInfo):
+        self.hooks.clear_plugin(info.id)
+        for item_id in [k for k, v in self.menu_items.items() if v["plugin"] == info.id]:
+            del self.menu_items[item_id]
+        if info.module is not None:
+            sys.modules.pop(info.module.__name__, None)
+        info.instance = info.module = None
+        info.loaded = False
+
+    def _ensure_requirements(self, info: PluginInfo):
+        missing = []
+        for req in info.requirements:
+            name = re.split(r"[<>=!~\[; ]", req, 1)[0].strip()
+            mod = name.replace("-", "_").lower()
+            try:
+                __import__(mod)
+            except ImportError:
+                missing.append(req)
+        if not missing:
+            return
+        target = os.path.join(self.data_dir, "site-packages")
+        os.makedirs(target, exist_ok=True)
+        if target not in sys.path:
+            sys.path.append(target)
+        import subprocess
+        cmd = [_python_executable(), "-m", "pip", "install", "--disable-pip-version-check",
+               "--quiet", "--target", target, *missing]
+        native.log("info", "plugins", f"{info.id}: installing {' '.join(missing)}")
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        if done.returncode != 0:
+            raise PluginError(f"pip failed: {done.stderr.strip()[-500:]}")
+
+    def set_enabled(self, plugin_id: str, enabled: bool) -> bool:
+        info = self.plugins.get(plugin_id)
+        if info is None:
+            return False
+        info.enabled = enabled
+        self._state["enabled"][plugin_id] = enabled
+        self._save_state()
+        if enabled and not info.loaded:
+            return self.load(info)
+        if not enabled and info.loaded:
+            self.unload(info)
+        return True
+
+    def install(self, source_path: str) -> PluginInfo:
+        with open(source_path, encoding="utf-8") as f:
+            source = f.read()
+        info = parse_metadata(source, source_path)
+        old = self.plugins.get(info.id)
+        if old is not None:
+            if old.loaded:
+                self.unload(old)
+            if os.path.abspath(old.path) != os.path.abspath(source_path):
+                try:
+                    os.remove(old.path)
+                except OSError:
+                    pass
+        dest = os.path.join(self.plugins_dir, info.id + ".plugin")
+        if os.path.abspath(dest) != os.path.abspath(source_path):
+            shutil.copyfile(source_path, dest)
+        info.path = dest
+        info.enabled = True
+        self._state["enabled"][info.id] = True
+        self._save_state()
+        self.plugins[info.id] = info
+        self.load(info)
+        return info
+
+    def uninstall(self, plugin_id: str):
+        info = self.plugins.pop(plugin_id, None)
+        if info is None:
+            return
+        if info.loaded:
+            self.unload(info)
+        for path in (info.path, self.settings_path(plugin_id)):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        self._state["enabled"].pop(plugin_id, None)
+        self._save_state()
+
+    def shutdown(self):
+        for info in list(self.plugins.values()):
+            if info.loaded:
+                self.unload(info)
+
+    # --- hooks ---------------------------------------------------------------
+
+    def push_hooks(self):
+        from . import schema
+        native.impl.set_hooks({
+            "requests": self.hooks.constructor_ids(schema()),
+            "updates": bool(self.hooks.exact or self.hooks.substring),
+            "send_message": bool(self.hooks.send_message),
+        })
+
+    def instance(self, plugin_id: str):
+        info = self.plugins.get(plugin_id)
+        return info.instance if info and info.loaded else None
+
+    def call_plugin(self, plugin_id: str, method: str, *args):
+        """Call a plugin method, isolating the client from its exceptions."""
+        inst = self.instance(plugin_id)
+        if inst is None:
+            return None
+        try:
+            return getattr(inst, method)(*args)
+        except Exception:  # noqa: BLE001
+            native.log("error", plugin_id, f"{method} failed:\n{traceback.format_exc()}")
+            return None
+
+    def run_chain(self, listeners, method: str, name: str, account: int, obj, field_name: str):
+        """Run hook ``method`` over ``listeners``; returns (cancelled, obj, modified)."""
+        from base_plugin import HookStrategy
+        modified = False
+        with scope.account(account):
+            for pid in listeners:
+                args = (account, obj) if name is None else (name, account, obj)
+                result = self.call_plugin(pid, method, *args)
+                if result is None:
+                    continue
+                strategy = getattr(result, "strategy", HookStrategy.DEFAULT)
+                if strategy == HookStrategy.CANCEL:
+                    return True, obj, modified
+                if strategy in (HookStrategy.MODIFY, HookStrategy.MODIFY_FINAL):
+                    replacement = getattr(result, field_name, None)
+                    if replacement is not None:
+                        obj = replacement
+                    modified = True
+                    if strategy == HookStrategy.MODIFY_FINAL:
+                        break
+        return False, obj, modified
+
+    # --- menu items ------------------------------------------------------------
+
+    def add_menu_item(self, plugin_id: str, data) -> str:
+        self._menu_counter += 1
+        item_id = data.item_id or f"{plugin_id}:{self._menu_counter}"
+        self.menu_items[item_id] = {"plugin": plugin_id, "data": data}
+        self.push_menu_items()
+        return item_id
+
+    def remove_menu_item(self, item_id: str) -> bool:
+        removed = self.menu_items.pop(item_id, None) is not None
+        if removed:
+            self.push_menu_items()
+        return removed
+
+    def push_menu_items(self):
+        items = []
+        for item_id, entry in self.menu_items.items():
+            d = entry["data"]
+            items.append({
+                "id": item_id,
+                "plugin": entry["plugin"],
+                "type": getattr(d.menu_type, "name", str(d.menu_type)),
+                "text": d.text or "",
+                "subtext": d.subtext or "",
+                "icon": d.icon or "",
+                "priority": int(d.priority or 0),
+            })
+        items.sort(key=lambda x: -x["priority"])
+        native.impl.set_menu_items(items)
+
+
+def _python_executable() -> str:
+    exe = sys.executable or ""
+    if exe and os.path.basename(exe).startswith("python"):
+        return exe
+    return shutil.which("python3") or "python3"

@@ -1,0 +1,345 @@
+"""Entry points called by the C++ client.
+
+Every function here runs on the main thread with the GIL held and must never
+raise: an exception is logged and the event passes through unchanged.
+"""
+
+from __future__ import annotations
+
+import functools
+import traceback
+
+from . import native, schema, tl
+from .plugins import Manager, PluginError
+
+manager: Manager | None = None
+
+# Return values understood by C++ for interceptable events.
+UNCHANGED = None
+CANCEL = False
+
+# request id -> function name, for post_request_hook
+_pending: dict[int, str] = {}
+
+
+def _safe(default=UNCHANGED):
+    def wrap(fn):
+        @functools.wraps(fn)
+        def inner(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except Exception:  # noqa: BLE001
+                native.log("error", "runtime", f"{fn.__name__}:\n{traceback.format_exc()}")
+                return default
+        return inner
+    return wrap
+
+
+@_safe(default=False)
+def start() -> bool:
+    global manager
+    from . import java_compat
+    java_compat.install()
+    schema()
+    manager = Manager()
+    manager.discover()
+    manager.load_enabled()
+    manager.push_hooks()
+    app_event("START")
+    return True
+
+
+@_safe()
+def shutdown():
+    if manager is not None:
+        app_event("STOP")
+        manager.shutdown()
+
+
+@_safe()
+def app_event(name: str):
+    from base_plugin import AppEvent
+    event = getattr(AppEvent, name, None)
+    if manager is None or event is None:
+        return
+    for info in list(manager.plugins.values()):
+        if info.loaded:
+            manager.call_plugin(info.id, "on_app_event", event)
+
+
+# --- requests ---------------------------------------------------------------
+
+@_safe()
+def pre_request(account: int, request_id: int, data: bytes):
+    """Outgoing request. Returns None (as is), False (cancel) or new bytes."""
+    s = schema()
+    cid = int.from_bytes(data[:4], "little")
+    name = s.name_of(cid)
+    if name is None:
+        return UNCHANGED
+    listeners = manager.hooks.listeners(name)
+    if not listeners:
+        return UNCHANGED
+    _pending[request_id] = name
+    request = s.parse(data)
+    cancelled, request, modified = manager.run_chain(
+        listeners, "pre_request_hook", name, account, request, "request")
+    if cancelled:
+        _pending.pop(request_id, None)
+        return CANCEL
+    if modified:
+        out = request.serialize()
+        new_name = s.name_of(int.from_bytes(out[:4], "little"))
+        if new_name:
+            _pending[request_id] = new_name
+        return out if out != data else UNCHANGED
+    return UNCHANGED
+
+
+class RpcError:
+    """Mirrors TLRPC.TL_error: plugins read ``error.code`` / ``error.text``."""
+
+    def __init__(self, code: int, text: str):
+        self.code = code
+        self.text = text
+
+    def __repr__(self):
+        return f"TL_error(code={self.code}, text={self.text!r})"
+
+    def __bool__(self):
+        return True
+
+
+@_safe()
+def post_request(account: int, request_id: int, data: bytes | None, err_code: int, err_type: str):
+    """Response for a hooked request. Returns None, False (drop) or new bytes."""
+    name = _pending.pop(request_id, None)
+    if name is None:
+        return UNCHANGED
+    listeners = manager.hooks.listeners(name)
+    if not listeners:
+        return UNCHANGED
+    s = schema()
+    error = RpcError(err_code, err_type) if data is None else None
+    response = s.parse_result(name, data) if data is not None else None
+    with_error = lambda pid, *a: manager.call_plugin(pid, "post_request_hook", name, account, response, error)
+    from base_plugin import HookStrategy
+    from . import scope
+    modified = False
+    with scope.account(account):
+        for pid in listeners:
+            result = with_error(pid)
+            if result is None:
+                continue
+            strategy = getattr(result, "strategy", HookStrategy.DEFAULT)
+            if strategy == HookStrategy.CANCEL:
+                return CANCEL
+            if strategy in (HookStrategy.MODIFY, HookStrategy.MODIFY_FINAL):
+                if getattr(result, "response", None) is not None:
+                    response = result.response
+                modified = True
+                if strategy == HookStrategy.MODIFY_FINAL:
+                    break
+    if modified and response is not None:
+        out = s.serialize_result(name, response)
+        return out if out != data else UNCHANGED
+    return UNCHANGED
+
+
+def forget_request(request_id: int):
+    _pending.pop(request_id, None)
+
+
+# --- updates ----------------------------------------------------------------
+
+_CONTAINERS_WITH_LIST = ("TL_updates", "TL_updatesCombined")
+
+
+def _short_to_new_message(s, container):
+    """updateShortMessage / updateShortChatMessage -> TL_updateNewMessage view."""
+    TL = s.by_name
+    msg = TL["TL_message"]()
+    for f in ("out", "mentioned", "media_unread", "silent", "id", "message", "date",
+              "fwd_from", "via_bot_id", "reply_to", "entities", "ttl_period"):
+        if hasattr(container, f):
+            setattr(msg, f, getattr(container, f))
+    if type(container).__name__ == "TL_updateShortMessage":
+        msg.peer_id = TL["TL_peerUser"](user_id=container.user_id)
+        if not container.out:
+            msg.from_id = TL["TL_peerUser"](user_id=container.user_id)
+    else:
+        msg.peer_id = TL["TL_peerChat"](chat_id=container.chat_id)
+        msg.from_id = TL["TL_peerUser"](user_id=container.from_id)
+    return TL["TL_updateNewMessage"](message=msg, pts=container.pts, pts_count=container.pts_count)
+
+
+@_safe()
+def updates(account: int, data: bytes):
+    """An Updates container about to be applied. None, False (drop) or bytes."""
+    s = schema()
+    container = s.parse(data)
+    cname = type(container).__name__
+    changed = False
+
+    listeners = manager.hooks.listeners(cname)
+    if listeners:
+        cancelled, container, modified = manager.run_chain(
+            listeners, "on_updates_hook", cname, account, container, "updates")
+        if cancelled:
+            return CANCEL
+        changed |= modified
+
+    if cname in _CONTAINERS_WITH_LIST:
+        kept = tl.ArrayList()
+        for update in container.updates:
+            uname = type(update).__name__
+            ls = manager.hooks.listeners(uname)
+            if ls:
+                cancelled, update, modified = manager.run_chain(
+                    ls, "on_update_hook", uname, account, update, "update")
+                changed |= modified or cancelled
+                if cancelled:
+                    continue
+            kept.append(update)
+        container.updates = kept
+    elif cname == "TL_updateShort":
+        uname = type(container.update).__name__
+        ls = manager.hooks.listeners(uname)
+        if ls:
+            cancelled, update, modified = manager.run_chain(
+                ls, "on_update_hook", uname, account, container.update, "update")
+            if cancelled:
+                return CANCEL
+            if modified:
+                container.update = update
+                changed = True
+    elif cname in ("TL_updateShortMessage", "TL_updateShortChatMessage"):
+        ls = manager.hooks.listeners("TL_updateNewMessage")
+        if ls:
+            view = _short_to_new_message(s, container)
+            cancelled, view, modified = manager.run_chain(
+                ls, "on_update_hook", "TL_updateNewMessage", account, view, "update")
+            if cancelled:
+                return CANCEL
+            if modified:
+                # Re-pack as a full container so the edits survive.
+                container = s.by_name["TL_updates"](
+                    updates=tl.ArrayList([view]), users=tl.ArrayList(),
+                    chats=tl.ArrayList(), date=container.date, seq=0)
+                changed = True
+
+    if not changed:
+        return UNCHANGED
+    out = container.serialize()
+    return out if out != data else UNCHANGED
+
+
+# --- outgoing messages ---------------------------------------------------------
+
+@_safe()
+def send_message(account: int, params: dict):
+    """Outgoing text message. Returns None, False (cancel) or a dict of changes."""
+    if not manager.hooks.send_message:
+        return UNCHANGED
+    from client_utils import SendMessageParams
+    obj = SendMessageParams.from_native(params)
+    listeners = [pid for _, pid in sorted(manager.hooks.send_message, key=lambda x: -x[0])]
+    cancelled, obj, modified = manager.run_chain(
+        listeners, "on_send_message_hook", None, account, obj, "params")
+    if cancelled:
+        return CANCEL
+    if not modified:
+        return UNCHANGED
+    return obj.to_native()
+
+
+# --- menu items ------------------------------------------------------------------
+
+@_safe()
+def menu_click(item_id: str, context: dict):
+    entry = manager.menu_items.get(item_id)
+    if entry is None:
+        return
+    from org.telegram.messenger import MessageObject
+    ctx = dict(context)
+    if "message" in ctx and isinstance(ctx["message"], dict):
+        ctx["message"] = MessageObject.from_native(ctx["message"])
+    for key in ("user_id", "chat_id"):
+        if key in ctx:
+            ctx[{"user_id": "userId", "chat_id": "chatId"}[key]] = ctx[key]
+    from . import scope
+    with scope.account(ctx.get("account")):
+        try:
+            entry["data"].on_click(ctx)
+        except Exception:  # noqa: BLE001
+            native.log("error", entry["plugin"], f"menu on_click:\n{traceback.format_exc()}")
+
+
+# --- plugin management (used by the settings UI) -----------------------------------
+
+@_safe(default=[])
+def list_plugins() -> list:
+    return [p.as_dict() for p in sorted(manager.plugins.values(), key=lambda p: p.name.lower())]
+
+
+@_safe(default=False)
+def set_enabled(plugin_id: str, enabled: bool) -> bool:
+    return manager.set_enabled(plugin_id, enabled)
+
+
+@_safe(default={"ok": False, "error": "internal error"})
+def install(path: str) -> dict:
+    try:
+        info = manager.install(path)
+    except (OSError, PluginError, UnicodeDecodeError) as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": not info.error, "error": info.error, "plugin": info.as_dict()}
+
+
+@_safe(default={})
+def inspect(path: str) -> dict:
+    """Metadata of a .plugin file without installing it."""
+    from .plugins import parse_metadata
+    try:
+        with open(path, encoding="utf-8") as f:
+            info = parse_metadata(f.read(), path)
+    except (OSError, PluginError, UnicodeDecodeError) as e:
+        return {"error": str(e)}
+    d = info.as_dict()
+    installed = manager.plugins.get(info.id)
+    d["installed_version"] = installed.version if installed else ""
+    return d
+
+
+@_safe()
+def uninstall(plugin_id: str):
+    manager.uninstall(plugin_id)
+
+
+@_safe(default=[])
+def settings_describe(plugin_id: str, path: list) -> list:
+    from ui.settings import describe
+    inst = manager.instance(plugin_id)
+    if inst is None:
+        return []
+    return describe(inst, list(path))
+
+
+@_safe()
+def settings_set(plugin_id: str, key: str, value):
+    inst = manager.instance(plugin_id)
+    if inst is not None:
+        inst._xogram_setting_changed(key, value)
+
+
+@_safe()
+def settings_click(plugin_id: str, path: list):
+    from ui.settings import click
+    inst = manager.instance(plugin_id)
+    if inst is not None:
+        click(inst, list(path))
+
+
+@_safe()
+def alert_callback(callback, kind: str, index: int):
+    callback(kind, index)
