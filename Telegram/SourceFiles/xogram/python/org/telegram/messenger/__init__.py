@@ -84,12 +84,41 @@ class MessageObject:
         return message.dialog_id
 
 
+class _DisplaySize:
+    x, y = 1920, 1080
+
+
 class AndroidUtilities:
     density = 1.0
+    displaySize = _DisplaySize()
 
     @staticmethod
     def dp(value):
         return int(round(value))
+
+    @staticmethod
+    def dpf2(value):
+        return float(value)
+
+    @staticmethod
+    def bold(text=""):
+        return str(text)
+
+    @staticmethod
+    def hideKeyboard(*args):
+        pass
+
+    @staticmethod
+    def showKeyboard(*args):
+        pass
+
+    @staticmethod
+    def isTablet():
+        return True
+
+    @staticmethod
+    def cancelRunOnUIThread(*args):
+        pass
 
     @staticmethod
     def runOnUIThread(runnable, delay=0):
@@ -102,8 +131,13 @@ class AndroidUtilities:
         return True
 
 
-class UserConfig:
-    selectedAccount = 0
+class _SelectedAccount(type):
+    @property
+    def selectedAccount(cls):
+        return native.impl.current_account()
+
+
+class UserConfig(metaclass=_SelectedAccount):
     MAX_ACCOUNT_COUNT = 32
 
     @staticmethod
@@ -119,18 +153,134 @@ class MessagesController:
         return Impl(account)
 
 
+class _Locale:
+    def getLanguage(self):
+        return LocaleController.getCurrentLanguage()
+
+    def toString(self):
+        return self.getLanguage()
+
+
+class _LocaleInfo:
+    def __init__(self, code):
+        self.shortName = self.pluralLangCode = code
+        self.name = self.nameEnglish = code
+
+    def getLangCode(self):
+        return self.shortName
+
+
 class LocaleController:
+    """Strings resolve to the fallback text (key names on Android)."""
+
+    isRTL = False
+
     @staticmethod
     def getString(*args):
         return str(args[-1]) if args else ""
 
     @staticmethod
     def formatString(*args):
-        return str(args[1]) if len(args) > 1 else ""
+        if len(args) < 2:
+            return ""
+        text = str(args[1])
+        try:
+            return text % tuple(args[2:]) if len(args) > 2 else text
+        except (TypeError, ValueError):
+            return text
+
+    @staticmethod
+    def formatPluralString(key, count, *args):
+        return f"{count} {key}"
+
+    @staticmethod
+    def getCurrentLanguage():
+        lang = getattr(native.impl, "language", lambda: "en")() or "en"
+        return lang.split("-")[0]
 
     @staticmethod
     def getInstance():
         return LocaleController
+
+    @staticmethod
+    def getCurrentLocale():
+        return _Locale()
+
+    @staticmethod
+    def getCurrentLocaleInfo():
+        return _LocaleInfo(LocaleController.getCurrentLanguage())
+
+
+class _Context:
+    """ApplicationLoader.applicationContext: directories map to the plugin data dir."""
+
+    def _dir(self, name):
+        from java.io import File
+        path = native.impl.paths()["data"] if name == "files" else native.impl.paths()["cache"]
+        f = File(path)
+        f.mkdirs()
+        return f
+
+    def getFilesDir(self):
+        return self._dir("files")
+
+    def getCacheDir(self):
+        return self._dir("cache")
+
+    getExternalCacheDir = getCacheDir
+
+    def getExternalFilesDir(self, *args):
+        return self._dir("files")
+
+    def getPackageName(self):
+        return "org.xogram.desktop"
+
+    def __bool__(self):
+        return True
+
+    def __getattr__(self, name):
+        from xogram_runtime.java_compat import UnsupportedOnDesktop
+        raise UnsupportedOnDesktop(f"Context.{name}")
+
+
+class ApplicationLoader:
+    applicationContext = _Context()
+
+    @staticmethod
+    def getFilesDirFixed():
+        return ApplicationLoader.applicationContext.getFilesDir()
+
+
+class BuildVars:
+    DEBUG_VERSION = False
+    LOGS_ENABLED = True
+    BUILD_VERSION_STRING = native.impl.app_version() if hasattr(native, "impl") else ""
+
+
+class ChatObject:
+    @staticmethod
+    def isChannel(chat) -> bool:
+        return type(chat).__name__ in ("TL_channel", "TL_channelForbidden")
+
+    @staticmethod
+    def isChannelAndNotMegaGroup(chat) -> bool:
+        return ChatObject.isChannel(chat) and not getattr(chat, "megagroup", False)
+
+    @staticmethod
+    def isMegagroup(chat) -> bool:
+        return ChatObject.isChannel(chat) and bool(getattr(chat, "megagroup", False))
+
+
+class UserObject:
+    @staticmethod
+    def getUserName(user) -> str:
+        return " ".join(x for x in (getattr(user, "first_name", ""), getattr(user, "last_name", "")) if x)
+
+    getFirstName = staticmethod(lambda user, *a: getattr(user, "first_name", "") or "")
+
+    @staticmethod
+    def isUserSelf(user) -> bool:
+        return bool(getattr(user, "self", False))
 
 
 class FileLog:
@@ -148,6 +298,19 @@ class Utilities:
     def random():
         import random
         return random.Random()
+
+    class Callback:
+        """``Utilities.Callback(fn)``: Java functional interface wrapper."""
+
+        def __init__(self, fn=None):
+            self._fn = fn
+
+        def run(self, *args):
+            return self._fn(*args) if self._fn else None
+
+        __call__ = run
+
+    Callback2 = Callback3 = Callback0Return = CallbackReturn = Callback
 
 
 class SendMessagesHelper:
