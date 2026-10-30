@@ -97,6 +97,9 @@ except ImportError:
             elif not add and spec in st["list"]:
                 st["list"].remove(spec)
 
+        def open_username(self, username):
+            self.opened = username
+
         def toast(self, text, kind="info"):
             self.toasts.append(text)
 

@@ -37,6 +37,7 @@
 #include "ui/chat/attach/attach_prepare.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
+#include "window/window_session_controller_link_info.h"
 #include "styles/style_boxes.h"
 
 #include <QtCore/QCoreApplication>
@@ -691,6 +692,16 @@ PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 	m.def("proxy_edit", [](py::dict spec, bool add) {
 		const auto map = ToVariant(spec).toMap();
 		RunOnMain([=] { ProxyEdit(map, add); });
+	});
+	m.def("open_username", [](const std::string &username) {
+		const auto name = QString::fromStdString(username);
+		RunOnMain([=] {
+			if (const auto controller = details::ActiveController()) {
+				controller->showPeerByLink(Window::PeerByLinkInfo{
+					.usernameOrId = name,
+				});
+			}
+		});
 	});
 	m.def("send_text", &SendText);
 	m.def("send_file", &SendFile);

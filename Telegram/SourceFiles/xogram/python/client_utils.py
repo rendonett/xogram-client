@@ -389,6 +389,37 @@ class MessagesController:
             return TL["TL_inputChannel"](channel_id=peer.channel_id, access_hash=peer.access_hash)
         return TL["TL_inputChannelEmpty"]()
 
+    def openByUserName(self, username, *args):
+        native.impl.open_username(str(username).lstrip("@"))
+
+    def deleteMessages(self, ids, randoms=None, encrypted=None, dialog_id=0, for_all=False, *args):
+        """Deletes through the API; the client applies the resulting updates."""
+        TL = schema().by_name
+        ids = [int(i) for i in (ids or [])]
+        if not ids:
+            return
+        peer = self.getInputPeer(dialog_id) if dialog_id else None
+        if type(peer).__name__ == "TL_inputPeerChannel":
+            req = TL["TL_channels_deleteMessages"](
+                channel=TL["TL_inputChannel"](channel_id=peer.channel_id, access_hash=peer.access_hash),
+                id=tl.ArrayList(ids))
+        else:
+            req = TL["TL_messages_deleteMessages"](revoke=bool(for_all), id=tl.ArrayList(ids))
+        send_request(req, None, account=self.currentAccount)
+
+    def putUsers(self, *args):
+        pass
+
+    putChats = putUser = putChat = putUsers
+
+    def getUserFull(self, user_id):
+        return None
+
+    getChatFull = getUserFull
+
+    def isDialogMuted(self, dialog_id, *args) -> bool:
+        return False
+
     def getPeerId(self, peer) -> int:
         if isinstance(peer, int):
             return peer
