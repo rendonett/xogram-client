@@ -19,7 +19,7 @@ failures: collections.Counter = collections.Counter()
 
 
 def _report():
-    if stats["checked"] % 200 == 0:
+    if stats["checked"] in (1, 10) or stats["checked"] % 50 == 0:
         native.log("info", "tl-audit",
                    f"checked {stats['checked']}, mismatches {stats['mismatch']}, "
                    f"errors {stats['error']}; top: {failures.most_common(5)}")
