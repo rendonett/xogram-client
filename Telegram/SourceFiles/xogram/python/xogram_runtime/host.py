@@ -21,6 +21,18 @@ CANCEL = False
 # request id -> function name, for post_request_hook
 _pending: dict[int, str] = {}
 
+# Methods whose results carry message lists (run through the message filter).
+MESSAGE_FUNCTIONS = frozenset({
+    "TL_messages_getMessages", "TL_messages_getHistory", "TL_messages_search",
+    "TL_messages_searchGlobal", "TL_messages_getUnreadMentions",
+    "TL_messages_getRecentLocations", "TL_messages_getScheduledHistory",
+    "TL_messages_getScheduledMessages", "TL_messages_getReplies",
+    "TL_messages_getDiscussionMessage", "TL_messages_getUnreadReactions",
+    "TL_messages_searchSentMedia", "TL_messages_getSavedHistory",
+    "TL_messages_getQuickReplyMessages", "TL_channels_getMessages",
+    "TL_channels_searchPosts",
+})
+
 
 def _safe(default=UNCHANGED):
     def wrap(fn):
@@ -78,13 +90,16 @@ def pre_request(account: int, request_id: int, data: bytes):
     if name is None:
         return UNCHANGED
     listeners = manager.hooks.listeners(name)
-    if not listeners:
+    filtering = name in MESSAGE_FUNCTIONS and manager.hooks.incoming_message_listeners()
+    if not listeners and not filtering:
         return UNCHANGED
     if len(_pending) > 5000:
         # Requests cancelled by the client never get a response.
         for key in list(_pending)[:1000]:
             del _pending[key]
     _pending[request_id] = name
+    if not listeners:
+        return UNCHANGED
     request = s.parse(data)
     cancelled, request, modified = manager.run_chain(
         listeners, "pre_request_hook", name, account, request, "request")
@@ -121,11 +136,22 @@ def post_request(account: int, request_id: int, data: bytes | None, err_code: in
     if name is None:
         return UNCHANGED
     listeners = manager.hooks.listeners(name)
-    if not listeners:
+    filtering = (data is not None and name in MESSAGE_FUNCTIONS
+                 and manager.hooks.incoming_message_listeners())
+    if not listeners and not filtering:
         return UNCHANGED
     s = schema()
     error = RpcError(err_code, err_type) if data is None else None
     response = s.parse_result(name, data) if data is not None else None
+    filtered = False
+    if filtering and hasattr(response, "messages"):
+        kept = tl.ArrayList()
+        for message in response.messages:
+            hidden, message, modified = _filter_message(account, message)
+            filtered |= hidden or modified
+            if not hidden:
+                kept.append(message)
+        response.messages = kept
     with_error = lambda pid, *a: manager.call_plugin(pid, "post_request_hook", name, account, response, error)
     from base_plugin import HookStrategy
     from . import scope
@@ -144,7 +170,7 @@ def post_request(account: int, request_id: int, data: bytes | None, err_code: in
                 modified = True
                 if strategy == HookStrategy.MODIFY_FINAL:
                     break
-    if modified and response is not None:
+    if (modified or filtered) and response is not None:
         out = s.serialize_result(name, response)
         return out if out != data else UNCHANGED
     return UNCHANGED
@@ -177,6 +203,41 @@ def _short_to_new_message(s, container):
     return TL["TL_updateNewMessage"](message=msg, pts=container.pts, pts_count=container.pts_count)
 
 
+_MESSAGE_UPDATES = ("TL_updateNewMessage", "TL_updateNewChannelMessage",
+                    "TL_updateEditMessage", "TL_updateEditChannelMessage",
+                    "TL_updateNewScheduledMessage")
+
+
+def _filter_message(account: int, message):
+    """Run on_incoming_message_hook over one message: (hidden, message, modified)."""
+    listeners = manager.hooks.incoming_message_listeners()
+    if not listeners or type(message).__name__ == "TL_messageEmpty":
+        return False, message, False
+    return manager.run_chain(listeners, "on_incoming_message_hook", None,
+                             account, message, "message")
+
+
+def _process_update(account: int, update):
+    """on_update_hook + message filter for one update: (dropped, update, changed)."""
+    uname = type(update).__name__
+    changed = False
+    listeners = manager.hooks.listeners(uname)
+    if listeners:
+        cancelled, update, modified = manager.run_chain(
+            listeners, "on_update_hook", uname, account, update, "update")
+        if cancelled:
+            return True, update, True
+        changed |= modified
+    if type(update).__name__ in _MESSAGE_UPDATES:
+        hidden, message, modified = _filter_message(account, update.message)
+        if hidden:
+            return True, update, True
+        if modified:
+            update.message = message
+            changed = True
+    return False, update, changed
+
+
 @_safe()
 def updates(account: int, data: bytes):
     """An Updates container about to be applied. None, False (drop) or bytes."""
@@ -192,45 +253,34 @@ def updates(account: int, data: bytes):
         if cancelled:
             return CANCEL
         changed |= modified
+        cname = type(container).__name__
 
     if cname in _CONTAINERS_WITH_LIST:
         kept = tl.ArrayList()
         for update in container.updates:
-            uname = type(update).__name__
-            ls = manager.hooks.listeners(uname)
-            if ls:
-                cancelled, update, modified = manager.run_chain(
-                    ls, "on_update_hook", uname, account, update, "update")
-                changed |= modified or cancelled
-                if cancelled:
-                    continue
-            kept.append(update)
+            dropped, update, modified = _process_update(account, update)
+            changed |= modified
+            if not dropped:
+                kept.append(update)
         container.updates = kept
     elif cname == "TL_updateShort":
-        uname = type(container.update).__name__
-        ls = manager.hooks.listeners(uname)
-        if ls:
-            cancelled, update, modified = manager.run_chain(
-                ls, "on_update_hook", uname, account, container.update, "update")
-            if cancelled:
-                return CANCEL
-            if modified:
-                container.update = update
-                changed = True
+        dropped, update, modified = _process_update(account, container.update)
+        if dropped:
+            return CANCEL
+        if modified:
+            container.update = update
+            changed = True
     elif cname in ("TL_updateShortMessage", "TL_updateShortChatMessage"):
-        ls = manager.hooks.listeners("TL_updateNewMessage")
-        if ls:
-            view = _short_to_new_message(s, container)
-            cancelled, view, modified = manager.run_chain(
-                ls, "on_update_hook", "TL_updateNewMessage", account, view, "update")
-            if cancelled:
-                return CANCEL
-            if modified:
-                # Re-pack as a full container so the edits survive.
-                container = s.by_name["TL_updates"](
-                    updates=tl.ArrayList([view]), users=tl.ArrayList(),
-                    chats=tl.ArrayList(), date=container.date, seq=0)
-                changed = True
+        view = _short_to_new_message(s, container)
+        dropped, view, modified = _process_update(account, view)
+        if dropped:
+            return CANCEL
+        if modified:
+            # Re-pack as a full container so the edits survive.
+            container = s.by_name["TL_updates"](
+                updates=tl.ArrayList([view]), users=tl.ArrayList(),
+                chats=tl.ArrayList(), date=container.date, seq=0)
+            changed = True
 
     if not changed:
         return UNCHANGED
@@ -245,7 +295,7 @@ _DIFFERENCES = ("TL_updates_difference", "TL_updates_differenceSlice",
 @_safe()
 def difference(account: int, data: bytes):
     """updates.getDifference / getChannelDifference result: messages and
-    updates in it go through on_update_hook like live ones. None or bytes."""
+    updates in it go through the same hooks as live ones. None or bytes."""
     s = schema()
     diff = s.parse(data)
     if type(diff).__name__ not in _DIFFERENCES:
@@ -257,34 +307,22 @@ def difference(account: int, data: bytes):
     for msg in diff.new_messages:
         is_channel = type(getattr(msg, "peer_id", None)).__name__ == "TL_peerChannel"
         uname = "TL_updateNewChannelMessage" if is_channel else "TL_updateNewMessage"
-        listeners = manager.hooks.listeners(uname)
-        if not listeners or type(msg).__name__ == "TL_messageEmpty":
+        if type(msg).__name__ == "TL_messageEmpty":
             kept.append(msg)
             continue
         view = TL[uname](message=msg, pts=0, pts_count=0)
-        cancelled, view, modified = manager.run_chain(
-            listeners, "on_update_hook", uname, account, view, "update")
-        if cancelled:
-            changed = True
-            continue
-        if modified:
-            changed = True
-            msg = getattr(view, "message", msg)
-        kept.append(msg)
+        dropped, view, modified = _process_update(account, view)
+        changed |= modified
+        if not dropped:
+            kept.append(getattr(view, "message", msg))
     diff.new_messages = kept
 
     others = tl.ArrayList()
     for update in diff.other_updates:
-        uname = type(update).__name__
-        listeners = manager.hooks.listeners(uname)
-        if listeners:
-            cancelled, update, modified = manager.run_chain(
-                listeners, "on_update_hook", uname, account, update, "update")
-            if cancelled:
-                changed = True
-                continue
-            changed |= modified
-        others.append(update)
+        dropped, update, modified = _process_update(account, update)
+        changed |= modified
+        if not dropped:
+            others.append(update)
     diff.other_updates = others
 
     if not changed:

@@ -189,6 +189,7 @@ class HookRegistry:
         self.exact: dict[str, list] = {}       # name -> [(priority, plugin_id)]
         self.substring: list = []              # [(substring, priority, plugin_id)]
         self.send_message: list = []           # [(priority, plugin_id)]
+        self.incoming_messages: list = []      # [(priority, plugin_id)] — xogram extension
 
     def clear_plugin(self, plugin_id: str):
         for name in list(self.exact):
@@ -197,6 +198,10 @@ class HookRegistry:
                 del self.exact[name]
         self.substring = [x for x in self.substring if x[2] != plugin_id]
         self.send_message = [x for x in self.send_message if x[1] != plugin_id]
+        self.incoming_messages = [x for x in self.incoming_messages if x[1] != plugin_id]
+
+    def incoming_message_listeners(self) -> list[str]:
+        return [pid for _, pid in sorted(self.incoming_messages, key=lambda x: -x[0])]
 
     def listeners(self, name: str) -> list[str]:
         found = list(self.exact.get(name, []))
@@ -641,9 +646,14 @@ class Manager:
 
     def push_hooks(self):
         from . import schema
+        from .host import MESSAGE_FUNCTIONS
+        requests = set(self.hooks.constructor_ids(schema()))
+        if self.hooks.incoming_messages:
+            requests |= {schema().by_name[n].constructor for n in MESSAGE_FUNCTIONS
+                         if n in schema().by_name}
         native.impl.set_hooks({
-            "requests": self.hooks.constructor_ids(schema()),
-            "updates": bool(self.hooks.exact or self.hooks.substring),
+            "requests": sorted(requests),
+            "updates": bool(self.hooks.exact or self.hooks.substring or self.hooks.incoming_messages),
             "send_message": bool(self.hooks.send_message),
         })
 

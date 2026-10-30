@@ -26,6 +26,7 @@ class HookResult:
     update: Any = None
     updates: Any = None
     params: Any = None
+    message: Any = None  # xogram: on_incoming_message_hook
 
 
 class AppEvent(enum.Enum):
@@ -188,6 +189,11 @@ class BasePlugin:
     def on_send_message_hook(self, account: int, params: Any) -> HookResult:
         return HookResult()
 
+    def on_incoming_message_hook(self, account: int, message: Any) -> HookResult:
+        """xogram extension: every message the client receives (updates, history,
+        search, getDifference). MODIFY with ``message=`` to change it, CANCEL to hide it."""
+        return HookResult()
+
     # --- registration ------------------------------------------------------------------
 
     def add_hook(self, name: str, match_substring: bool = False, priority: int = 0):
@@ -211,6 +217,17 @@ class BasePlugin:
         hooks = self._manager.hooks
         if not any(pid == self.id for _, pid in hooks.send_message):
             hooks.send_message.append((priority, self.id))
+        self._manager.push_hooks()
+
+    def add_incoming_message_hook(self, priority: int = 0):
+        hooks = self._manager.hooks
+        if not any(pid == self.id for _, pid in hooks.incoming_messages):
+            hooks.incoming_messages.append((priority, self.id))
+        self._manager.push_hooks()
+
+    def remove_incoming_message_hook(self):
+        hooks = self._manager.hooks
+        hooks.incoming_messages = [x for x in hooks.incoming_messages if x[1] != self.id]
         self._manager.push_hooks()
 
     def remove_on_send_message_hook(self):
