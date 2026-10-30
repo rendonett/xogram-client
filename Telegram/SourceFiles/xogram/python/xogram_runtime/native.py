@@ -118,8 +118,17 @@ def call_on_main(fn, delay_ms: int = 0):
         impl.call_on_main(fn, int(delay_ms))
 
 
+# Set by the plugin manager to keep per-plugin log history for the UI.
+log_sink = None
+
+
 def log(level: str, tag: str, message: str):
     try:
         impl.log(level, tag, str(message))
     except Exception:
         print(f"[{level}] {tag}: {message}", file=sys.stderr)
+    if log_sink is not None:
+        try:
+            log_sink(level, tag, str(message))
+        except Exception:  # noqa: BLE001
+            pass

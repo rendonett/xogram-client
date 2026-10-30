@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import ast
+import collections
 import json
 import os
 import re
 import shutil
 import sys
+import threading
+import time
 import traceback
 import types
 from dataclasses import dataclass, field
@@ -199,6 +202,12 @@ class Manager:
         self.menu_items: dict[str, dict] = {}   # item_id -> {plugin, data}
         self._menu_counter = 0
         self._state = self._read_json(self.state_path, {"enabled": {}})
+        self.logs: dict[str, collections.deque] = {}
+        self._mtimes: dict[str, float] = {}
+        self._watcher = None
+        native.log_sink = self._record_log
+        if self.dev_mode:
+            self._start_watcher()
 
     # --- persistence ----------------------------------------------------------
 
@@ -449,6 +458,130 @@ class Manager:
             pass
         self._state["enabled"].pop(plugin_id, None)
         self._save_state()
+
+    # --- per-plugin log -------------------------------------------------------------
+
+    def plugin_for_file(self, filename: str):
+        if not filename:
+            return None
+        real = os.path.realpath(filename)
+        for info in self.plugins.values():
+            base = os.path.realpath(info.root or info.path)
+            if real == base or real.startswith(base + os.sep):
+                return info.id
+        return None
+
+    def _record_log(self, level: str, tag: str, message: str):
+        pid = None
+        if tag.startswith("plugin."):
+            pid = tag[7:]
+        elif tag in self.plugins:
+            pid = tag
+        else:
+            frame = sys._getframe(2)
+            while frame is not None and pid is None:
+                pid = self.plugin_for_file(frame.f_globals.get("__file__", ""))
+                frame = frame.f_back
+        if pid is None:
+            return
+        stamp = time.strftime("%H:%M:%S")
+        self.logs.setdefault(pid, collections.deque(maxlen=300)).append(
+            f"{stamp} [{level}] {message}")
+
+    # --- developer mode: reload plugins when their files change --------------------
+
+    @property
+    def dev_mode(self) -> bool:
+        return bool(self._state.get("dev_mode", False))
+
+    def set_dev_mode(self, enabled: bool):
+        self._state["dev_mode"] = bool(enabled)
+        self._save_state()
+        if enabled:
+            self._start_watcher()
+
+    def _start_watcher(self):
+        if self._watcher is not None and self._watcher.is_alive():
+            return
+        self._mtimes = self._snapshot()
+        self._watcher = threading.Thread(target=self._watch, name="xogram-plugin-watcher", daemon=True)
+        self._watcher.start()
+
+    def _snapshot(self) -> dict:
+        result = {}
+        try:
+            entries = os.listdir(self.plugins_dir)
+        except OSError:
+            return result
+        for entry in entries:
+            path = os.path.join(self.plugins_dir, entry)
+            if os.path.isdir(path):
+                latest = 0.0
+                for base, _, files in os.walk(path):
+                    for f in files:
+                        try:
+                            latest = max(latest, os.path.getmtime(os.path.join(base, f)))
+                        except OSError:
+                            pass
+                result[path] = latest
+            elif entry.endswith(PLUGIN_EXTENSIONS):
+                try:
+                    result[path] = os.path.getmtime(path)
+                except OSError:
+                    pass
+        return result
+
+    def _watch(self):
+        while self.dev_mode:
+            time.sleep(1.5)
+            current = self._snapshot()
+            changed = [p for p, m in current.items() if self._mtimes.get(p) != m]
+            self._mtimes = current
+            if changed:
+                native.call_on_main(lambda paths=changed: self._reload_paths(paths))
+
+    def _reload_paths(self, paths):
+        for path in paths:
+            known = [i for i in self.plugins.values()
+                     if os.path.realpath(i.root or i.path) == os.path.realpath(path)]
+            if known:
+                self.reload(known[0].id)
+                continue
+            try:
+                if elyx.is_plugin_dir(path):
+                    info = elyx_info(*elyx.read_dir_meta(path), path, path)
+                else:
+                    with open(path, encoding="utf-8") as f:
+                        info = parse_metadata(f.read(), path)
+            except (OSError, PluginError, ValueError, UnicodeDecodeError) as e:
+                native.log("error", "plugins", f"{os.path.basename(path)}: {e}")
+                continue
+            if info.id not in self.plugins:
+                info.enabled = bool(self._state["enabled"].get(info.id, True))
+                self.plugins[info.id] = info
+                if info.enabled:
+                    self.load(info)
+
+    def reload(self, plugin_id: str) -> bool:
+        info = self.plugins.get(plugin_id)
+        if info is None:
+            return False
+        if info.loaded:
+            self.unload(info)
+        try:
+            if info.kind == "elyx":
+                fresh = elyx_info(*elyx.read_dir_meta(info.root), info.path, info.root)
+                _scan_android(fresh)
+            else:
+                with open(info.path, encoding="utf-8") as f:
+                    fresh = parse_metadata(f.read(), info.path)
+        except (OSError, PluginError, ValueError, UnicodeDecodeError) as e:
+            info.error = str(e)
+            return False
+        fresh.enabled = info.enabled
+        self.plugins[plugin_id] = fresh
+        native.log("info", "plugins", f"reloading {plugin_id}")
+        return self.load(fresh) if fresh.enabled else True
 
     def shutdown(self):
         for info in list(self.plugins.values()):

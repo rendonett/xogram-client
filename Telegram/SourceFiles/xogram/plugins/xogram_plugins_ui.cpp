@@ -32,7 +32,9 @@
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 
+#include <QtGui/QClipboard>
 #include <QtGui/QDesktopServices>
+#include <QtGui/QGuiApplication>
 
 namespace Xogram::Plugins {
 namespace {
@@ -216,6 +218,28 @@ void PluginSettingsBox(
 	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
 }
 
+void PluginLogBox(
+		not_null<Ui::GenericBox*> box,
+		QString id,
+		QString name) {
+	box->setTitle(rpl::single(u"%1 — log"_q.arg(name)));
+	box->setWidth(st::boxWideWidth);
+	auto lines = PluginLog(id);
+	if (lines.isEmpty()) {
+		lines.push_back(u"Nothing logged yet."_q);
+	}
+	const auto label = box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		rpl::single(lines.join('\n')),
+		st::boxLabel));
+	label->setSelectable(true);
+	box->addButton(rpl::single(u"Copy"_q), [=] {
+		QGuiApplication::clipboard()->setText(lines.join('\n'));
+		ShowToast(u"Log copied"_q);
+	});
+	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
+}
+
 void PluginDetailsBox(
 		not_null<Ui::GenericBox*> box,
 		not_null<Window::SessionController*> controller,
@@ -275,6 +299,25 @@ void PluginDetailsBox(
 				std::vector<int>()));
 		});
 	}
+	Settings::AddButtonWithIcon(
+		content,
+		rpl::single(u"Reload"_q),
+		st::settingsButton,
+		{ &st::menuIconRestore }
+	)->addClickHandler([=] {
+		ShowToast(ReloadPlugin(plugin.id)
+			? u"Plugin reloaded"_q
+			: u"Reload failed, see the plugin log"_q);
+		changed();
+	});
+	Settings::AddButtonWithIcon(
+		content,
+		rpl::single(u"Show log"_q),
+		st::settingsButton,
+		{ &st::menuIconInfo }
+	)->addClickHandler([=] {
+		controller->show(Box(PluginLogBox, plugin.id, plugin.name));
+	});
 	Settings::AddButtonWithIcon(
 		content,
 		rpl::single(u"Delete plugin"_q),
@@ -358,6 +401,14 @@ void PluginsBox(
 				}
 			}));
 	});
+	const auto devMode = Settings::AddButtonWithIcon(
+		content,
+		rpl::single(u"Reload plugins when files change"_q),
+		st::settingsButtonNoIcon);
+	devMode->toggleOn(rpl::single(DevMode()));
+	devMode->toggledChanges() | rpl::on_next([](bool enabled) {
+		SetDevMode(enabled);
+	}, devMode->lifetime());
 	Settings::AddButtonWithIcon(
 		content,
 		rpl::single(u"Open plugins folder"_q),

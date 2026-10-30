@@ -996,6 +996,60 @@ QString PluginsDir() {
 	return cWorkingDir() + u"xogram/plugins"_q;
 }
 
+QStringList PluginLog(const QString &id) {
+	auto result = QStringList();
+	if (!S().running) {
+		return result;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		for (const auto &line : CallHost("plugin_log", id.toStdString())) {
+			result.push_back(QString::fromStdString(line.cast<std::string>()));
+		}
+	} catch (const std::exception &e) {
+		LogError("plugin_log", e);
+	}
+	return result;
+}
+
+bool ReloadPlugin(const QString &id) {
+	if (!S().running) {
+		return false;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		return CallHost("reload", id.toStdString()).cast<bool>();
+	} catch (const std::exception &e) {
+		LogError("reload", e);
+	}
+	return false;
+}
+
+bool DevMode() {
+	if (!S().running) {
+		return false;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		return CallHost("dev_mode").cast<bool>();
+	} catch (const std::exception &e) {
+		LogError("dev_mode", e);
+	}
+	return false;
+}
+
+void SetDevMode(bool enabled) {
+	if (!S().running) {
+		return;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		CallHost("set_dev_mode", enabled);
+	} catch (const std::exception &e) {
+		LogError("set_dev_mode", e);
+	}
+}
+
 const std::vector<MenuItem> &MenuItems() {
 	return S().menuItems;
 }

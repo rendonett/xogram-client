@@ -373,6 +373,26 @@ def inspect(path: str) -> dict:
     return d
 
 
+@_safe(default=[])
+def plugin_log(plugin_id: str) -> list:
+    return list(manager.logs.get(plugin_id, []))
+
+
+@_safe(default=False)
+def reload(plugin_id: str) -> bool:
+    return manager.reload(plugin_id)
+
+
+@_safe(default=False)
+def dev_mode() -> bool:
+    return manager.dev_mode
+
+
+@_safe()
+def set_dev_mode(enabled: bool):
+    manager.set_dev_mode(enabled)
+
+
 @_safe()
 def uninstall(plugin_id: str):
     manager.uninstall(plugin_id)
