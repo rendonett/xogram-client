@@ -263,6 +263,9 @@ void PluginDetailsBox(
 			content,
 			rpl::single(u"Failed to load: %1"_q.arg(plugin.error)));
 	}
+	if (!plugin.warning.isEmpty()) {
+		Ui::AddDividerText(content, rpl::single(plugin.warning));
+	}
 	if (plugin.androidOnly) {
 		Ui::AddDividerText(
 			content,

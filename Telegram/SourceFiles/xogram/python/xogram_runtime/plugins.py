@@ -19,6 +19,8 @@ from typing import Any
 from . import elyx, native, scope
 
 ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{1,31}$")
+SLOW_CALL_SECONDS = 0.15
+SLOW_REPORT_INTERVAL = 60.0
 PLUGIN_EXTENSIONS = (".plugin", ".py")
 META_FIELDS = {
     "__id__": "id",
@@ -60,6 +62,7 @@ class PluginInfo:
     loaded: bool = False
     error: str = ""
     android_only: bool = False
+    warning: str = ""
     instance: Any = None
     module: Any = None
     kind: str = "single"          # "single" (.plugin / .py) or "elyx"
@@ -74,6 +77,7 @@ class PluginInfo:
             "author": self.author, "version": self.version, "icon": self.icon,
             "path": self.path, "enabled": self.enabled, "loaded": self.loaded,
             "error": self.error, "android_only": self.android_only, "kind": self.kind,
+            "warning": self.warning,
             "has_settings": bool(self.instance is not None and _overrides(
                 self.instance, "create_settings")),
         }
@@ -153,6 +157,31 @@ def _scan_android(info: PluginInfo):
             continue
 
 
+def _version_tuple(text: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", text or "")[:4])
+
+
+def requirement_met(requirement: str, version: str) -> bool:
+    """'>=1.4.5.3' style checks used by __sdk_version__ / __app_version__."""
+    m = re.match(r"\s*(>=|<=|==|>|<)?\s*([\d.]+)", requirement or "")
+    if not m:
+        return True
+    op, wanted = m.group(1) or ">=", _version_tuple(m.group(2))
+    have = _version_tuple(version)
+    length = max(len(wanted), len(have))
+    have += (0,) * (length - len(have))
+    wanted += (0,) * (length - len(wanted))
+    return {">=": have >= wanted, "<=": have <= wanted, "==": have == wanted,
+            ">": have > wanted, "<": have < wanted}[op]
+
+
+def check_sdk(info: PluginInfo):
+    from . import SDK_VERSION
+    if info.sdk_version and not requirement_met(info.sdk_version, SDK_VERSION):
+        info.warning = (f"Requires exteraGram SDK {info.sdk_version}; xogram implements "
+                        f"{SDK_VERSION}, some features may be missing.")
+
+
 class HookRegistry:
     """Who listens to what. Pushed to C++ so it only calls us when needed."""
 
@@ -203,6 +232,7 @@ class Manager:
         self._menu_counter = 0
         self._state = self._read_json(self.state_path, {"enabled": {}})
         self.logs: dict[str, collections.deque] = {}
+        self._slow_reported: dict = {}
         self._mtimes: dict[str, float] = {}
         self._watcher = None
         native.log_sink = self._record_log
@@ -262,6 +292,15 @@ class Manager:
             self.plugins[info.id] = info
 
     def load_enabled(self):
+        crashed = self._state.pop("loading", None)
+        if crashed in self.plugins:
+            # The previous run froze or crashed inside this plugin's load.
+            info = self.plugins[crashed]
+            info.enabled = False
+            info.error = "Disabled automatically: the app froze or crashed while loading it last time"
+            self._state["enabled"][crashed] = False
+            native.log("error", "plugins", f"{crashed}: {info.error}")
+        self._save_state()
         for info in list(self.plugins.values()):
             if info.enabled and not info.loaded:
                 self.load(info)
@@ -291,8 +330,18 @@ class Manager:
         return main
 
     def load(self, info: PluginInfo) -> bool:
+        self._state["loading"] = info.id
+        self._save_state()
+        try:
+            return self._load(info)
+        finally:
+            self._state.pop("loading", None)
+            self._save_state()
+
+    def _load(self, info: PluginInfo) -> bool:
         from base_plugin import BasePlugin
         info.error = ""
+        check_sdk(info)
         try:
             self._ensure_requirements(info)
             if info.kind == "elyx":
@@ -607,11 +656,26 @@ class Manager:
         inst = self.instance(plugin_id)
         if inst is None:
             return None
+        started = time.perf_counter()
         try:
             return getattr(inst, method)(*args)
         except Exception:  # noqa: BLE001
             native.log("error", plugin_id, f"{method} failed:\n{traceback.format_exc()}")
             return None
+        finally:
+            elapsed = time.perf_counter() - started
+            if elapsed > SLOW_CALL_SECONDS:
+                self._report_slow(plugin_id, method, elapsed)
+
+    def _report_slow(self, plugin_id: str, method: str, elapsed: float):
+        key = (plugin_id, method)
+        now = time.monotonic()
+        if now - self._slow_reported.get(key, -SLOW_REPORT_INTERVAL) < SLOW_REPORT_INTERVAL:
+            return
+        self._slow_reported[key] = now
+        native.log("warning", plugin_id,
+                   f"{method} took {elapsed * 1000:.0f} ms on the UI thread; "
+                   f"move slow work to run_on_queue()")
 
     def run_chain(self, listeners, method: str, name: str, account: int, obj, field_name: str):
         """Run hook ``method`` over ``listeners``; returns (cancelled, obj, modified)."""

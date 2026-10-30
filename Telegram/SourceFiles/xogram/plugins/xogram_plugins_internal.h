@@ -26,6 +26,7 @@ struct PluginEntry {
 	QString author;
 	QString version;
 	QString error;
+	QString warning;
 	bool enabled = false;
 	bool loaded = false;
 	bool androidOnly = false;

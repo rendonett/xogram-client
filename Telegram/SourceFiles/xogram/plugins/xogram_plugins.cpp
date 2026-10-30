@@ -892,6 +892,7 @@ std::vector<PluginEntry> ListPlugins() {
 				.author = map["author"].toString(),
 				.version = map["version"].toString(),
 				.error = map["error"].toString(),
+				.warning = map["warning"].toString(),
 				.enabled = map["enabled"].toBool(),
 				.loaded = map["loaded"].toBool(),
 				.androidOnly = map["android_only"].toBool(),

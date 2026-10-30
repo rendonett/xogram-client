@@ -5,7 +5,7 @@ Plugins written for exteraGram import the compatibility modules that live
 next to this package (``base_plugin``, ``client_utils``, ``ui``...).
 """
 
-SDK_VERSION = "1.4.5.0"
+SDK_VERSION = "1.4.5.3"
 XOGRAM_API_VERSION = 1
 
 _schema = None
