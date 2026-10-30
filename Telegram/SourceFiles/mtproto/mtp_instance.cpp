@@ -28,6 +28,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/network_reachability.h"
 #include "test/test_rpc_retry.h"
 
+// xogram includes
+#include "xogram/plugins/xogram_plugins.h"
+
+
 namespace MTP {
 namespace {
 
@@ -1017,6 +1021,31 @@ void Instance::Private::sendRequest(
 		crl::time msCanWait,
 		bool needsLayer,
 		mtpRequestId afterRequestId) {
+	if (request->size() > SerializedRequest::kMessageBodyPosition
+		&& Xogram::Plugins::HasRequestHook(mtpTypeId(
+			(*request)[SerializedRequest::kMessageBodyPosition]))) {
+		auto body = mtpBuffer(
+			request->begin() + SerializedRequest::kMessageBodyPosition,
+			request->end());
+		const auto result = Xogram::Plugins::FilterRequest(
+			_instance,
+			requestId,
+			body);
+		if (result == Xogram::Plugins::Filter::Cancel) {
+			if (const auto fail = std::move(callbacks.fail)) {
+				crl::on_main(_instance, [=] {
+					fail(
+						Error::Local("PLUGIN_CANCELLED", "Cancelled by a plugin."),
+						Response{ .requestId = requestId });
+				});
+			}
+			return;
+		} else if (result == Xogram::Plugins::Filter::Replace) {
+			auto replaced = SerializedRequest::Prepare(body.size());
+			replaced->append(body);
+			request = std::move(replaced);
+		}
+	}
 	const auto session = getSession(shiftedDcId);
 
 	request->requestId = requestId;
@@ -1145,6 +1174,23 @@ bool Instance::Private::hasCallback(mtpRequestId requestId) const {
 
 void Instance::Private::processCallback(const Response &response) {
 	const auto requestId = response.requestId;
+	if (Xogram::Plugins::TracksResponse(requestId)) {
+		auto patched = response;
+		const auto result = Xogram::Plugins::FilterResponse(
+			_instance,
+			requestId,
+			patched.reply);
+		if (result != Xogram::Plugins::Filter::Pass) {
+			if (result == Xogram::Plugins::Filter::Cancel) {
+				patched.reply.clear();
+				MTP_rpc_error(
+					MTP_int(400),
+					MTP_string("PLUGIN_CANCELLED")).write(patched.reply);
+			}
+			processCallback(patched);
+			return;
+		}
+	}
 	ResponseHandler handler;
 	{
 		QMutexLocker locker(&_parserMapLock);

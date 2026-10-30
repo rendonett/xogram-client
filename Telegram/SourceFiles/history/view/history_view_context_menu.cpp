@@ -125,6 +125,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/ayu_settings.h"
 #include "ayu/features/forward/ayu_forward.h"
 #include "ayu/ui/context_menu/context_menu.h"
+#include "xogram/plugins/xogram_plugins.h"
 
 
 namespace HistoryView {
@@ -2030,6 +2031,9 @@ base::unique_qptr<Ui::PopupMenu> FillContextMenu(
 					}, base::IsCtrlPressed());
 				});
 		});
+	}
+	if (item) {
+		Xogram::Plugins::FillMessageMenu(result.get(), item);
 	}
 	return result;
 }

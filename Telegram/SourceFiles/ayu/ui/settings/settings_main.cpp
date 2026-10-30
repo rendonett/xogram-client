@@ -29,6 +29,7 @@
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
 #include "window/window_session_controller_link_info.h"
+#include "xogram/plugins/xogram_plugins.h"
 
 #include <QDesktopServices>
 
@@ -129,6 +130,13 @@ void BuildCategories(SectionBuilder &builder) {
 		.title = tr::ayu_CategoryOther(),
 		.targetSection = AyuOther::Id(),
 		.icon = { &st::menuIconFave },
+	});
+	const auto controller = builder.controller();
+	builder.addButton({
+		.id = u"xogram/plugins"_q,
+		.title = rpl::single(u"Plugins"_q),
+		.icon = { &st::menuIconCustomize },
+		.onClick = [=] { Xogram::Plugins::ShowPluginsBox(controller); },
 	});
 }
 

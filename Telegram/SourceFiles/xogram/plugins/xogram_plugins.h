@@ -1,0 +1,80 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+#pragma once
+
+#include "mtproto/mtproto_response.h"
+
+class HistoryItem;
+class PeerData;
+
+namespace Api {
+struct MessageToSend;
+} // namespace Api
+
+namespace Main {
+class Session;
+} // namespace Main
+
+namespace MTP {
+class Instance;
+} // namespace MTP
+
+namespace Ui {
+class PopupMenu;
+namespace Menu {
+struct MenuCallback;
+} // namespace Menu
+} // namespace Ui
+
+namespace Window {
+class SessionController;
+} // namespace Window
+
+namespace Xogram::Plugins {
+
+enum class Filter {
+	Pass,
+	Cancel,
+	Replace,
+};
+
+void Start();
+void Shutdown();
+[[nodiscard]] bool Running();
+
+// Called on the main thread from the MTP layer.
+[[nodiscard]] bool HasRequestHook(mtpTypeId type);
+[[nodiscard]] Filter FilterRequest(
+	not_null<MTP::Instance*> instance,
+	mtpRequestId requestId,
+	mtpBuffer &body);
+[[nodiscard]] bool TracksResponse(mtpRequestId requestId);
+[[nodiscard]] Filter FilterResponse(
+	not_null<MTP::Instance*> instance,
+	mtpRequestId requestId,
+	mtpBuffer &reply);
+
+[[nodiscard]] Filter FilterUpdates(
+	not_null<Main::Session*> session,
+	const MTPUpdates &updates,
+	MTPUpdates &replaced);
+[[nodiscard]] Filter FilterSendMessage(
+	not_null<Main::Session*> session,
+	Api::MessageToSend &message);
+
+void FillMessageMenu(
+	not_null<Ui::PopupMenu*> menu,
+	not_null<HistoryItem*> item);
+void FillPeerMenu(
+	not_null<PeerData*> peer,
+	bool profile,
+	const Ui::Menu::MenuCallback &addAction);
+
+void ShowPluginsBox(not_null<Window::SessionController*> controller);
+void InstallFromFile(
+	not_null<Window::SessionController*> controller,
+	const QString &path);
+
+} // namespace Xogram::Plugins

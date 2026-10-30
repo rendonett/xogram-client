@@ -144,6 +144,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_ayu_icons.h"
 #include "ayu/ui/context_menu/context_menu.h"
 #include "ayu/features/forward/ayu_forward.h"
+#include "xogram/plugins/xogram_plugins.h"
 
 
 namespace Window {
@@ -1718,6 +1719,14 @@ void Filler::fill() {
 	case Section::SubsectionTabsMenu: fillContextMenuActions(); break;
 	case Section::SavedSublist: fillMonoforumPeerActions(); break;
 	default: Unexpected("_request.section in Filler::fill.");
+	}
+	if (_peer
+		&& (_request.section == Section::History
+			|| _request.section == Section::Profile)) {
+		Xogram::Plugins::FillPeerMenu(
+			_peer,
+			_request.section == Section::Profile,
+			_addAction);
 	}
 }
 

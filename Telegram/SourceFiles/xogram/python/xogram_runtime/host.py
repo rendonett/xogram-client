@@ -80,6 +80,10 @@ def pre_request(account: int, request_id: int, data: bytes):
     listeners = manager.hooks.listeners(name)
     if not listeners:
         return UNCHANGED
+    if len(_pending) > 5000:
+        # Requests cancelled by the client never get a response.
+        for key in list(_pending)[:1000]:
+            del _pending[key]
     _pending[request_id] = name
     request = s.parse(data)
     cancelled, request, modified = manager.run_chain(

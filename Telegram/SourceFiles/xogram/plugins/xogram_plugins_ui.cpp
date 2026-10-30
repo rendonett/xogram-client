@@ -1,0 +1,545 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+#include "xogram/plugins/xogram_plugins.h"
+
+#include "xogram/plugins/xogram_plugins_internal.h"
+
+#include "core/application.h"
+#include "core/file_utilities.h"
+#include "data/data_peer.h"
+#include "data/data_session.h"
+#include "history/history.h"
+#include "history/history_item.h"
+#include "main/main_session.h"
+#include "settings/settings_common.h"
+#include "ui/boxes/confirm_box.h"
+#include "ui/boxes/single_choice_box.h"
+#include "ui/layers/generic_box.h"
+#include "ui/text/text_utilities.h"
+#include "ui/vertical_list.h"
+#include "ui/widgets/buttons.h"
+#include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/labels.h"
+#include "ui/widgets/menu/menu_add_action_callback.h"
+#include "ui/widgets/popup_menu.h"
+#include "ui/wrap/vertical_layout.h"
+#include "window/window_controller.h"
+#include "window/window_session_controller.h"
+#include "styles/style_boxes.h"
+#include "styles/style_layers.h"
+#include "styles/style_menu_icons.h"
+#include "styles/style_settings.h"
+
+#include <QtGui/QDesktopServices>
+
+namespace Xogram::Plugins {
+namespace {
+
+using namespace details;
+
+[[nodiscard]] const style::icon *MenuIcon(const QString &androidName) {
+	static const auto map = base::flat_map<QString, const style::icon*>{
+		{ u"msg_info"_q, &st::menuIconInfo },
+		{ u"msg_copy"_q, &st::menuIconCopy },
+		{ u"msg_delete"_q, &st::menuIconDelete },
+		{ u"msg_edit"_q, &st::menuIconEdit },
+		{ u"msg_settings"_q, &st::menuIconSettings },
+		{ u"msg_forward"_q, &st::menuIconForward },
+		{ u"msg_share"_q, &st::menuIconShare },
+		{ u"msg_link"_q, &st::menuIconLink },
+		{ u"msg_download"_q, &st::menuIconDownload },
+		{ u"msg_translate"_q, &st::menuIconTranslate },
+		{ u"msg_stats"_q, &st::menuIconStats },
+	};
+	const auto i = map.find(androidName);
+	return (i != end(map)) ? i->second : &st::menuIconCustomize;
+}
+
+[[nodiscard]] QString StatusText(const PluginEntry &plugin) {
+	if (!plugin.error.isEmpty()) {
+		return u"error"_q;
+	} else if (!plugin.enabled) {
+		return u"off"_q;
+	}
+	return plugin.androidOnly ? u"partial"_q : u"on"_q;
+}
+
+void TextInputBox(
+		not_null<Ui::GenericBox*> box,
+		const QString &title,
+		const QString &value,
+		bool multiline,
+		Fn<void(QString)> done) {
+	box->setTitle(rpl::single(title));
+	const auto field = box->addRow(object_ptr<Ui::InputField>(
+		box,
+		st::defaultInputField,
+		multiline ? Ui::InputField::Mode::MultiLine : Ui::InputField::Mode::SingleLine,
+		rpl::single(title),
+		value));
+	box->setFocusCallback([=] { field->setFocusFast(); });
+	const auto save = [=] {
+		done(field->getLastText());
+		box->closeBox();
+	};
+	if (!multiline) {
+		field->submits() | rpl::on_next([=](auto&&) {
+			save();
+		}, field->lifetime());
+	}
+	box->addButton(rpl::single(u"Save"_q), save);
+	box->addButton(rpl::single(u"Cancel"_q), [=] { box->closeBox(); });
+}
+
+void PluginSettingsBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller,
+		QString id,
+		QString title,
+		std::vector<int> path) {
+	box->setTitle(rpl::single(title));
+	box->setWidth(st::boxWideWidth);
+	const auto content = box->verticalLayout();
+	const auto items = DescribeSettings(id, path);
+	if (items.isEmpty()) {
+		Ui::AddDividerText(content, rpl::single(u"This plugin has no settings."_q));
+	}
+	for (auto i = 0; i != items.size(); ++i) {
+		const auto item = items[i].toMap();
+		const auto type = item[u"type"_q].toString();
+		const auto text = item[u"text"_q].toString();
+		const auto key = item[u"key"_q].toString();
+		auto itemPath = path;
+		itemPath.push_back(i);
+		if (type == u"header"_q) {
+			Ui::AddSubsectionTitle(content, rpl::single(text));
+		} else if (type == u"divider"_q) {
+			if (text.isEmpty()) {
+				Ui::AddSkip(content);
+				Ui::AddDivider(content);
+				Ui::AddSkip(content);
+			} else {
+				Ui::AddDividerText(content, rpl::single(text));
+			}
+		} else if (type == u"switch"_q) {
+			const auto button = Settings::AddButtonWithIcon(
+				content,
+				rpl::single(text),
+				st::settingsButtonNoIcon);
+			button->toggleOn(rpl::single(item[u"value"_q].toBool()));
+			button->toggledChanges() | rpl::on_next([=](bool value) {
+				SetSetting(id, key, value);
+			}, button->lifetime());
+		} else if (type == u"selector"_q) {
+			auto options = std::vector<QString>();
+			for (const auto &option : item[u"items"_q].toList()) {
+				options.push_back(option.toString());
+			}
+			const auto current = std::make_shared<rpl::variable<int>>(
+				item[u"value"_q].toInt());
+			const auto label = current->value() | rpl::map([=](int index) {
+				return (index >= 0 && index < int(options.size()))
+					? options[index]
+					: QString();
+			});
+			Settings::AddButtonWithLabel(
+				content,
+				rpl::single(text),
+				std::move(label),
+				st::settingsButtonNoIcon
+			)->addClickHandler([=] {
+				controller->show(Box(SingleChoiceBox, SingleChoiceBoxArgs{
+					.title = rpl::single(text),
+					.options = options,
+					.initialSelection = current->current(),
+					.callback = [=](int index) {
+						*current = index;
+						SetSetting(id, key, index);
+					},
+				}));
+			});
+		} else if (type == u"input"_q || type == u"edit_text"_q) {
+			const auto multiline = item[u"multiline"_q].toBool();
+			const auto caption = text.isEmpty()
+				? item[u"hint"_q].toString()
+				: text;
+			const auto value = std::make_shared<rpl::variable<QString>>(
+				item[u"value"_q].toString());
+			Settings::AddButtonWithLabel(
+				content,
+				rpl::single(caption),
+				value->value(),
+				st::settingsButtonNoIcon
+			)->addClickHandler([=] {
+				controller->show(Box(
+					TextInputBox,
+					caption,
+					value->current(),
+					multiline,
+					[=](QString updated) {
+						*value = updated;
+						SetSetting(id, key, updated);
+					}));
+			});
+		} else if (type == u"text"_q) {
+			const auto &st = item[u"red"_q].toBool()
+				? st::settingsAttentionButton
+				: st::settingsButtonNoIcon;
+			const auto button = Settings::AddButtonWithIcon(
+				content,
+				rpl::single(text),
+				st);
+			if (item[u"has_sub"_q].toBool()) {
+				button->addClickHandler([=] {
+					controller->show(Box(
+						PluginSettingsBox,
+						controller,
+						id,
+						text,
+						itemPath));
+				});
+			} else if (item[u"clickable"_q].toBool()) {
+				button->addClickHandler([=] { ClickSetting(id, itemPath); });
+			}
+		} else {
+			Ui::AddDividerText(
+				content,
+				rpl::single(u"%1 (only available on Android)"_q.arg(text)));
+		}
+		const auto subtext = item[u"subtext"_q].toString();
+		if (!subtext.isEmpty() && type != u"text"_q) {
+			Ui::AddDividerText(content, rpl::single(subtext));
+		}
+	}
+	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
+}
+
+void PluginDetailsBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller,
+		PluginEntry plugin,
+		Fn<void()> changed) {
+	box->setTitle(rpl::single(plugin.name));
+	box->setWidth(st::boxWideWidth);
+	const auto content = box->verticalLayout();
+
+	auto about = QStringList();
+	if (!plugin.description.isEmpty()) {
+		about.push_back(plugin.description);
+	}
+	about.push_back(u"Version %1"_q.arg(plugin.version));
+	if (!plugin.author.isEmpty()) {
+		about.push_back(u"Author: %1"_q.arg(plugin.author));
+	}
+	Ui::AddDividerText(content, rpl::single(about.join(u"\n"_q)));
+	if (!plugin.error.isEmpty()) {
+		Ui::AddDividerText(
+			content,
+			rpl::single(u"Failed to load: %1"_q.arg(plugin.error)));
+	}
+	if (plugin.androidOnly) {
+		Ui::AddDividerText(
+			content,
+			rpl::single(u"Some features of this plugin rely on Android APIs "
+				"and won't work in xogram until it is ported."_q));
+	}
+	Ui::AddSkip(content);
+
+	const auto toggle = Settings::AddButtonWithIcon(
+		content,
+		rpl::single(u"Enabled"_q),
+		st::settingsButtonNoIcon);
+	toggle->toggleOn(rpl::single(plugin.enabled));
+	toggle->toggledChanges() | rpl::on_next([=](bool enabled) {
+		const auto ok = SetEnabled(plugin.id, enabled);
+		if (enabled && !ok) {
+			ShowToast(u"Plugin failed to load, see the log"_q);
+		}
+		changed();
+	}, toggle->lifetime());
+
+	if (plugin.hasSettings) {
+		Settings::AddButtonWithIcon(
+			content,
+			rpl::single(u"Settings"_q),
+			st::settingsButton,
+			{ &st::menuIconSettings }
+		)->addClickHandler([=] {
+			controller->show(Box(
+				PluginSettingsBox,
+				controller,
+				plugin.id,
+				plugin.name,
+				std::vector<int>()));
+		});
+	}
+	Settings::AddButtonWithIcon(
+		content,
+		rpl::single(u"Delete plugin"_q),
+		st::settingsAttentionButton
+	)->addClickHandler([=] {
+		controller->show(Ui::MakeConfirmBox({
+			.text = u"Delete %1?"_q.arg(plugin.name),
+			.confirmed = [=](Fn<void()> close) {
+				UninstallPlugin(plugin.id);
+				changed();
+				close();
+				box->closeBox();
+			},
+			.confirmText = u"Delete"_q,
+		}));
+	});
+	Ui::AddSkip(content);
+	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
+}
+
+void PluginsBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller) {
+	box->setTitle(rpl::single(u"Plugins"_q));
+	box->setWidth(st::boxWideWidth);
+	const auto content = box->verticalLayout();
+
+	if (!Running()) {
+		Ui::AddDividerText(
+			content,
+			rpl::single(u"The plugin runtime is not running. "
+				"Check the log for details."_q));
+	}
+
+	const auto list = content->add(object_ptr<Ui::VerticalLayout>(content));
+	const auto rebuild = std::make_shared<Fn<void()>>();
+	*rebuild = [=] {
+		list->clear();
+		const auto plugins = ListPlugins();
+		if (plugins.empty()) {
+			Ui::AddDividerText(
+				list,
+				rpl::single(u"No plugins yet. Open a .plugin file from any "
+					"chat or install one from a file."_q));
+		}
+		for (const auto &plugin : plugins) {
+			Settings::AddButtonWithLabel(
+				list,
+				rpl::single(plugin.name),
+				rpl::single(StatusText(plugin)),
+				st::settingsButtonNoIcon
+			)->addClickHandler([=] {
+				controller->show(Box(
+					PluginDetailsBox,
+					controller,
+					plugin,
+					[=] { (*rebuild)(); }));
+			});
+		}
+		list->resizeToWidth(content->width());
+	};
+	(*rebuild)();
+
+	Ui::AddSkip(content);
+	Ui::AddDivider(content);
+	Ui::AddSkip(content);
+	Settings::AddButtonWithIcon(
+		content,
+		rpl::single(u"Install from file"_q),
+		st::settingsButton,
+		{ &st::menuIconAddToFolder }
+	)->addClickHandler([=] {
+		FileDialog::GetOpenPath(
+			box.get(),
+			u"Choose a plugin"_q,
+			u"Plugins (*.plugin *.py);;All files (*)"_q,
+			crl::guard(box, [=](FileDialog::OpenResult &&result) {
+				if (!result.paths.isEmpty()) {
+					InstallFromFile(controller, result.paths.front());
+					(*rebuild)();
+				}
+			}));
+	});
+	Settings::AddButtonWithIcon(
+		content,
+		rpl::single(u"Open plugins folder"_q),
+		st::settingsButton,
+		{ &st::menuIconFile }
+	)->addClickHandler([] {
+		const auto dir = PluginsDir();
+		QDir().mkpath(dir);
+		QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+	});
+	Ui::AddSkip(content);
+	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
+}
+
+void AlertBox(
+		not_null<Ui::GenericBox*> box,
+		QVariantMap spec,
+		AlertCallback callback) {
+	const auto handled = std::make_shared<bool>(false);
+	const auto fire = [=](QString kind, int index) {
+		*handled = true;
+		callback(kind, index);
+	};
+	const auto title = spec[u"title"_q].toString();
+	if (!title.isEmpty()) {
+		box->setTitle(rpl::single(title));
+	}
+	const auto content = box->verticalLayout();
+	const auto message = spec[u"message"_q].toString();
+	if (!message.isEmpty()) {
+		box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			rpl::single(message),
+			st::boxLabel));
+	}
+	const auto items = spec[u"items"_q].toList();
+	for (auto i = 0; i != items.size(); ++i) {
+		Settings::AddButtonWithIcon(
+			content,
+			rpl::single(items[i].toString()),
+			st::settingsButtonNoIcon
+		)->addClickHandler([=] {
+			fire(u"item"_q, i);
+			box->closeBox();
+		});
+	}
+	for (const auto &value : spec[u"buttons"_q].toList()) {
+		const auto button = value.toMap();
+		const auto which = button[u"which"_q].toInt();
+		const auto text = button[u"text"_q].toString();
+		const auto clicked = [=] {
+			fire(u"button"_q, which);
+			box->closeBox();
+		};
+		if (which == -3) {
+			box->addLeftButton(rpl::single(text), clicked);
+		} else {
+			box->addButton(rpl::single(text), clicked);
+		}
+	}
+	if (spec[u"buttons"_q].toList().isEmpty() && items.isEmpty()) {
+		box->addButton(rpl::single(u"OK"_q), [=] { box->closeBox(); });
+	}
+	box->setCloseByOutsideClick(spec[u"cancelable"_q].toBool());
+	box->boxClosing() | rpl::on_next([=] {
+		if (!*handled) {
+			fire(u"dismiss"_q, 0);
+		}
+	}, box->lifetime());
+}
+
+} // namespace
+
+namespace details {
+
+Window::SessionController *ActiveController() {
+	if (const auto window = Core::App().activeWindow()) {
+		if (const auto controller = window->sessionController()) {
+			return controller;
+		}
+	}
+	if (const auto window = Core::App().activePrimaryWindow()) {
+		return window->sessionController();
+	}
+	return nullptr;
+}
+
+void ShowToast(const QString &text) {
+	const auto window = Core::App().activeWindow()
+		? Core::App().activeWindow()
+		: Core::App().activePrimaryWindow();
+	if (window) {
+		window->showToast(TextWithEntities{ text });
+	}
+}
+
+void ShowAlert(const QVariantMap &spec, AlertCallback callback) {
+	if (const auto controller = ActiveController()) {
+		controller->show(Box(AlertBox, spec, std::move(callback)));
+	}
+}
+
+void ShowPluginSettings(const QString &id) {
+	const auto controller = ActiveController();
+	if (!controller) {
+		return;
+	}
+	auto title = id;
+	for (const auto &plugin : ListPlugins()) {
+		if (plugin.id == id) {
+			title = plugin.name;
+		}
+	}
+	controller->show(Box(
+		PluginSettingsBox,
+		controller,
+		id,
+		title,
+		std::vector<int>()));
+}
+
+} // namespace details
+
+void ShowPluginsBox(not_null<Window::SessionController*> controller) {
+	controller->show(Box(PluginsBox, controller));
+}
+
+void InstallFromFile(
+		not_null<Window::SessionController*> controller,
+		const QString &path) {
+	const auto result = InstallPlugin(path);
+	const auto plugin = result[u"plugin"_q].toMap();
+	if (result[u"ok"_q].toBool()) {
+		ShowToast(u"Plugin \"%1\" installed"_q.arg(plugin[u"name"_q].toString()));
+	} else {
+		ShowToast(u"Plugin install failed: %1"_q.arg(result[u"error"_q].toString()));
+	}
+}
+
+void FillMessageMenu(
+		not_null<Ui::PopupMenu*> menu,
+		not_null<HistoryItem*> item) {
+	const auto session = &item->history()->session();
+	const auto itemId = item->fullId();
+	auto first = true;
+	for (const auto &entry : MenuItems()) {
+		if (entry.type != u"MESSAGE_CONTEXT_MENU"_q) {
+			continue;
+		}
+		if (first) {
+			menu->addSeparator();
+			first = false;
+		}
+		const auto id = entry.id;
+		menu->addAction(entry.text, [=] {
+			if (const auto item = session->data().message(itemId)) {
+				MenuClick(id, MessageContext(item));
+			}
+		}, MenuIcon(entry.icon));
+	}
+}
+
+void FillPeerMenu(
+		not_null<PeerData*> peer,
+		bool profile,
+		const Ui::Menu::MenuCallback &addAction) {
+	const auto type = profile
+		? u"PROFILE_ACTION_MENU"_q
+		: u"CHAT_ACTION_MENU"_q;
+	const auto session = &peer->session();
+	const auto peerId = peer->id;
+	for (const auto &entry : MenuItems()) {
+		if (entry.type != type) {
+			continue;
+		}
+		const auto id = entry.id;
+		addAction(entry.text, [=] {
+			if (const auto peer = session->data().peerLoaded(peerId)) {
+				MenuClick(id, PeerContext(peer));
+			}
+		}, MenuIcon(entry.icon));
+	}
+}
+
+} // namespace Xogram::Plugins

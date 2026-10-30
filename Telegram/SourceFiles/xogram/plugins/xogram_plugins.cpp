@@ -1,0 +1,965 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+#include "xogram/plugins/xogram_plugins.h"
+
+#include "xogram/plugins/xogram_plugins_internal.h"
+
+#include <pybind11/embed.h>
+#include <pybind11/functional.h>
+#include <pybind11/stl.h>
+
+#include "api/api_common.h"
+#include "api/api_text_entities.h"
+#include "apiwrap.h"
+#include "base/platform/base_platform_info.h"
+#include "core/application.h"
+#include "core/file_utilities.h"
+#include "core/version.h"
+#include "data/data_channel.h"
+#include "data/data_chat.h"
+#include "data/data_peer.h"
+#include "data/data_session.h"
+#include "data/data_user.h"
+#include "history/history.h"
+#include "history/history_item.h"
+#include "main/main_account.h"
+#include "main/main_domain.h"
+#include "main/main_session.h"
+#include "mtproto/mtp_instance.h"
+#include "settings.h"
+#include "window/window_controller.h"
+#include "window/window_session_controller.h"
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QDir>
+#include <QtCore/QThread>
+#include <QtCore/QTimer>
+#include <QtGui/QClipboard>
+#include <QtGui/QGuiApplication>
+
+namespace py = pybind11;
+
+namespace Xogram::Plugins {
+namespace {
+
+struct State {
+	bool running = false;
+	PyThreadState *mainThreadState = nullptr;
+	py::object *host = nullptr;
+	base::flat_set<mtpTypeId> requestHooks;
+	base::flat_set<mtpRequestId> trackedResponses;
+	bool updateHooks = false;
+	bool sendMessageHook = false;
+	int sendingFromPlugin = 0;
+	std::vector<details::MenuItem> menuItems;
+	QString pythonDir;
+};
+
+State &S() {
+	static auto result = State();
+	return result;
+}
+
+[[nodiscard]] bool OnMainThread() {
+	return QThread::currentThread() == QCoreApplication::instance()->thread();
+}
+
+void RunOnMain(Fn<void()> callback) {
+	if (OnMainThread()) {
+		callback();
+	} else {
+		crl::on_main(std::move(callback));
+	}
+}
+
+// A Python object that can be captured by Qt callbacks and destroyed anywhere.
+using PyRef = std::shared_ptr<py::object>;
+
+[[nodiscard]] PyRef Hold(py::object object) {
+	return PyRef(new py::object(std::move(object)), [](py::object *p) {
+		py::gil_scoped_acquire gil;
+		delete p;
+	});
+}
+
+[[nodiscard]] py::bytes ToBytes(const mtpBuffer &buffer, int skip = 0) {
+	return py::bytes(
+		reinterpret_cast<const char*>(buffer.constData() + skip),
+		(buffer.size() - skip) * sizeof(mtpPrime));
+}
+
+[[nodiscard]] std::optional<mtpBuffer> FromBytes(const py::bytes &bytes) {
+	const auto view = std::string_view(bytes);
+	if (view.empty() || view.size() % sizeof(mtpPrime)) {
+		return std::nullopt;
+	}
+	auto result = mtpBuffer(view.size() / sizeof(mtpPrime));
+	memcpy(result.data(), view.data(), view.size());
+	return result;
+}
+
+template <typename Type>
+[[nodiscard]] py::bytes Serialize(const Type &value) {
+	auto buffer = mtpBuffer();
+	value.write(buffer);
+	return ToBytes(buffer);
+}
+
+template <typename Type>
+[[nodiscard]] std::optional<Type> Deserialize(const py::bytes &bytes) {
+	const auto buffer = FromBytes(bytes);
+	if (!buffer) {
+		return std::nullopt;
+	}
+	auto result = Type();
+	auto from = buffer->constData();
+	if (!result.read(from, from + buffer->size()) || from != buffer->constData() + buffer->size()) {
+		return std::nullopt;
+	}
+	return result;
+}
+
+void LogError(const char *where, const std::exception &e) {
+	LOG(("Plugins Error: %1: %2").arg(where, QString::fromUtf8(e.what())));
+}
+
+// Calls xogram_runtime.host.<name>(...) with the GIL held.
+template <typename ...Args>
+[[nodiscard]] py::object CallHost(const char *name, Args &&...args) {
+	return S().host->attr(name)(std::forward<Args>(args)...);
+}
+
+// --- accounts and peers ---------------------------------------------------------
+
+[[nodiscard]] Main::Account *AccountByIndex(int index) {
+	for (const auto &[i, account] : Core::App().domain().accounts()) {
+		if (i == index) {
+			return account.get();
+		}
+	}
+	return nullptr;
+}
+
+[[nodiscard]] Main::Session *SessionByIndex(int index) {
+	const auto account = AccountByIndex(index);
+	return (account && account->sessionExists())
+		? &account->session()
+		: nullptr;
+}
+
+[[nodiscard]] std::optional<int> IndexOf(not_null<MTP::Instance*> instance) {
+	for (const auto &[i, account] : Core::App().domain().accounts()) {
+		if (&account->mtp() == instance.get()) {
+			return i;
+		}
+	}
+	return std::nullopt;
+}
+
+[[nodiscard]] int IndexOf(not_null<Main::Session*> session) {
+	for (const auto &[i, account] : Core::App().domain().accounts()) {
+		if (account.get() == &session->account()) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+// Telegram Android dialog ids: user > 0, chat / channel < 0 (no -100 prefix).
+[[nodiscard]] int64 DialogId(not_null<PeerData*> peer) {
+	if (const auto user = peerToUser(peer->id)) {
+		return int64(user.bare);
+	} else if (const auto chat = peerToChat(peer->id)) {
+		return -int64(chat.bare);
+	}
+	return -int64(peerToChannel(peer->id).bare);
+}
+
+[[nodiscard]] PeerData *PeerByDialogId(
+		not_null<Main::Session*> session,
+		int64 dialogId) {
+	auto &owner = session->data();
+	if (dialogId > 0) {
+		return owner.peerLoaded(peerFromUser(UserId(dialogId)));
+	} else if (dialogId < 0) {
+		const auto bare = -dialogId;
+		if (const auto channel = owner.peerLoaded(
+				peerFromChannel(ChannelId(bare)))) {
+			return channel;
+		}
+		return owner.peerLoaded(peerFromChat(ChatId(bare)));
+	}
+	return nullptr;
+}
+
+[[nodiscard]] const char *PeerType(not_null<PeerData*> peer) {
+	return peer->isUser() ? "user" : peer->isChannel() ? "channel" : "chat";
+}
+
+[[nodiscard]] py::dict PeerDict(not_null<PeerData*> peer) {
+	auto result = py::dict();
+	result["id"] = DialogId(peer);
+	result["type"] = PeerType(peer);
+	result["title"] = peer->name().toStdString();
+	result["username"] = peer->username().toStdString();
+	if (const auto user = peer->asUser()) {
+		result["first_name"] = user->firstName.toStdString();
+		result["last_name"] = user->lastName.toStdString();
+		result["bot"] = user->isBot();
+		result["premium"] = user->isPremium();
+	} else {
+		result["first_name"] = peer->name().toStdString();
+		result["last_name"] = "";
+	}
+	return result;
+}
+
+[[nodiscard]] TextWithTags TextFromPython(
+		not_null<Main::Session*> session,
+		const QString &text,
+		const py::bytes &entities) {
+	auto result = TextWithTags{ text };
+	if (std::string_view(entities).empty()) {
+		return result;
+	}
+	if (const auto parsed = Deserialize<MTPVector<MTPMessageEntity>>(entities)) {
+		result.tags = TextUtilities::ConvertEntitiesToTextTags(
+			Api::EntitiesFromMTP(session, parsed->v));
+	}
+	return result;
+}
+
+[[nodiscard]] py::bytes EntitiesToPython(
+		not_null<Main::Session*> session,
+		const EntitiesInText &entities) {
+	if (entities.empty()) {
+		return py::bytes();
+	}
+	return Serialize(Api::EntitiesToMTP(
+		session,
+		entities,
+		Api::ConvertOption::SkipLocal));
+}
+
+[[nodiscard]] QVariant ToVariant(py::handle value) {
+	if (value.is_none()) {
+		return QVariant();
+	} else if (py::isinstance<py::bool_>(value)) {
+		return value.cast<bool>();
+	} else if (py::isinstance<py::int_>(value)) {
+		return QVariant::fromValue(value.cast<int64>());
+	} else if (py::isinstance<py::float_>(value)) {
+		return value.cast<double>();
+	} else if (py::isinstance<py::str>(value)) {
+		return QString::fromStdString(value.cast<std::string>());
+	} else if (py::isinstance<py::bytes>(value)) {
+		const auto s = value.cast<std::string>();
+		return QByteArray(s.data(), s.size());
+	} else if (py::isinstance<py::dict>(value)) {
+		auto result = QVariantMap();
+		for (const auto &[k, v] : value.cast<py::dict>()) {
+			result.insert(QString::fromStdString(py::str(k)), ToVariant(v));
+		}
+		return result;
+	} else if (py::isinstance<py::list>(value) || py::isinstance<py::tuple>(value)) {
+		auto result = QVariantList();
+		for (const auto &item : value) {
+			result.push_back(ToVariant(item));
+		}
+		return result;
+	}
+	return QString::fromStdString(py::str(value));
+}
+
+[[nodiscard]] py::object FromVariant(const QVariant &value) {
+	switch (value.typeId()) {
+	case QMetaType::UnknownType: return py::none();
+	case QMetaType::Bool: return py::bool_(value.toBool());
+	case QMetaType::Int:
+	case QMetaType::LongLong: return py::int_(value.toLongLong());
+	case QMetaType::Double: return py::float_(value.toDouble());
+	case QMetaType::QByteArray: {
+		const auto bytes = value.toByteArray();
+		return py::bytes(bytes.constData(), bytes.size());
+	}
+	case QMetaType::QVariantList: {
+		auto result = py::list();
+		for (const auto &item : value.toList()) {
+			result.append(FromVariant(item));
+		}
+		return result;
+	}
+	case QMetaType::QVariantMap: {
+		auto result = py::dict();
+		const auto map = value.toMap();
+		for (auto i = map.begin(); i != map.end(); ++i) {
+			result[py::str(i.key().toStdString())] = FromVariant(i.value());
+		}
+		return result;
+	}
+	}
+	return py::str(value.toString().toStdString());
+}
+
+// --- the _xogram module ------------------------------------------------------------
+
+void SetHooks(const py::dict &state) {
+	auto requests = base::flat_set<mtpTypeId>();
+	for (const auto &id : state["requests"].cast<py::list>()) {
+		requests.emplace(mtpTypeId(id.cast<uint32>()));
+	}
+	const auto updates = state["updates"].cast<bool>();
+	const auto sendMessage = state["send_message"].cast<bool>();
+	RunOnMain([=, requests = std::move(requests)]() mutable {
+		auto &s = S();
+		s.requestHooks = std::move(requests);
+		s.updateHooks = updates;
+		s.sendMessageHook = sendMessage;
+	});
+}
+
+void SetMenuItems(const py::list &items) {
+	auto parsed = std::vector<details::MenuItem>();
+	for (const auto &item : items) {
+		const auto d = item.cast<py::dict>();
+		const auto get = [&](const char *key) {
+			return QString::fromStdString(d[key].cast<std::string>());
+		};
+		parsed.push_back({
+			.id = get("id"),
+			.plugin = get("plugin"),
+			.type = get("type"),
+			.text = get("text"),
+			.subtext = get("subtext"),
+			.icon = get("icon"),
+		});
+	}
+	RunOnMain([parsed = std::move(parsed)]() mutable {
+		S().menuItems = std::move(parsed);
+	});
+}
+
+int SendRequest(int account, py::bytes data, py::function callback) {
+	const auto session = SessionByIndex(account);
+	const auto body = FromBytes(data);
+	if (!session || !body) {
+		return 0;
+	}
+	auto request = MTP::details::SerializedRequest::Prepare(body->size());
+	request->append(*body);
+
+	const auto held = Hold(std::move(callback));
+	const auto respond = [=](bool ok, py::object payload, int code, QString type) {
+		py::gil_scoped_acquire gil;
+		try {
+			(*held)(ok, payload, code, type.toStdString());
+		} catch (const std::exception &e) {
+			LogError("send_request callback", e);
+		}
+	};
+	const auto requestId = MTP::details::GetNextRequestId();
+	session->mtp().sendSerialized(
+		requestId,
+		std::move(request),
+		MTP::ResponseHandler{
+			.done = [=](const MTP::Response &response) {
+				{
+					py::gil_scoped_acquire gil;
+					respond(true, ToBytes(response.reply), 0, QString());
+				}
+				return true;
+			},
+			.fail = [=](const MTP::Error &error, const MTP::Response &) {
+				respond(false, py::none(), error.code(), error.type());
+				return true;
+			},
+		},
+		0,
+		0,
+		0);
+	return requestId;
+}
+
+bool SendText(
+		int account,
+		int64 dialogId,
+		const std::string &text,
+		py::bytes entities,
+		int64 replyTo,
+		bool silent,
+		int64 schedule) {
+	const auto session = SessionByIndex(account);
+	const auto peer = session ? PeerByDialogId(session, dialogId) : nullptr;
+	if (!peer) {
+		LOG(("Plugins Error: send_text: unknown peer %1").arg(dialogId));
+		return false;
+	}
+	auto options = Api::SendOptions();
+	options.silent = silent;
+	options.scheduled = TimeId(schedule);
+	auto message = Api::MessageToSend(
+		Api::SendAction(session->data().history(peer), options));
+	message.textWithTags = TextFromPython(
+		session,
+		QString::fromStdString(text),
+		entities);
+	if (replyTo) {
+		message.action.replyTo.messageId = FullMsgId(peer->id, MsgId(replyTo));
+	}
+	++S().sendingFromPlugin;
+	session->api().sendMessage(std::move(message));
+	--S().sendingFromPlugin;
+	return true;
+}
+
+PYBIND11_EMBEDDED_MODULE(_xogram, m) {
+	m.def("log", [](const std::string &level, const std::string &tag, const std::string &message) {
+		const auto text = u"Plugin [%1] %2: %3"_q.arg(
+			QString::fromStdString(level),
+			QString::fromStdString(tag),
+			QString::fromStdString(message));
+		if (level == "debug") {
+			DEBUG_LOG((text));
+		} else {
+			LOG((text));
+		}
+	});
+	m.def("paths", [] {
+		const auto data = cWorkingDir() + u"xogram/"_q;
+		auto result = py::dict();
+		result["data"] = data.toStdString();
+		result["plugins"] = (data + u"plugins"_q).toStdString();
+		result["cache"] = (data + u"cache"_q).toStdString();
+		result["python"] = S().pythonDir.toStdString();
+		return result;
+	});
+	m.def("app_version", [] { return std::string(AppVersionStr); });
+	m.def("call_on_main", [](py::function fn, int delayMs) {
+		const auto held = Hold(std::move(fn));
+		const auto run = [=] {
+			py::gil_scoped_acquire gil;
+			try {
+				(*held)();
+			} catch (const std::exception &e) {
+				LogError("call_on_main", e);
+			}
+		};
+		crl::on_main([=] {
+			if (delayMs > 0) {
+				QTimer::singleShot(delayMs, QCoreApplication::instance(), run);
+			} else {
+				run();
+			}
+		});
+	}, py::arg("fn"), py::arg("delay_ms") = 0);
+	m.def("set_hooks", &SetHooks);
+	m.def("set_menu_items", &SetMenuItems);
+	m.def("send_request", &SendRequest);
+	m.def("accounts", [] {
+		auto result = std::vector<int>();
+		for (const auto &[index, account] : Core::App().domain().accounts()) {
+			if (account->sessionExists()) {
+				result.push_back(index);
+			}
+		}
+		return result;
+	});
+	m.def("current_account", [] {
+		if (!Core::App().domain().started()) {
+			return 0;
+		}
+		const auto active = &Core::App().domain().active();
+		for (const auto &[index, account] : Core::App().domain().accounts()) {
+			if (account.get() == active) {
+				return index;
+			}
+		}
+		return 0;
+	});
+	m.def("self_user", [](int account) -> py::object {
+		const auto session = SessionByIndex(account);
+		return session ? py::object(PeerDict(session->user())) : py::none();
+	});
+	m.def("peer_info", [](int account, int64 dialogId) -> py::object {
+		const auto session = SessionByIndex(account);
+		const auto peer = session ? PeerByDialogId(session, dialogId) : nullptr;
+		return peer ? py::object(PeerDict(peer)) : py::none();
+	});
+	m.def("input_peer", [](int account, int64 dialogId) -> py::object {
+		const auto session = SessionByIndex(account);
+		const auto peer = session ? PeerByDialogId(session, dialogId) : nullptr;
+		return peer ? py::object(Serialize(peer->input())) : py::none();
+	});
+	m.def("send_text", &SendText);
+	m.def("toast", [](const std::string &text, const std::string &) {
+		details::ShowToast(QString::fromStdString(text));
+	}, py::arg("text"), py::arg("kind") = "info");
+	m.def("current_chat", []() -> py::object {
+		const auto controller = details::ActiveController();
+		const auto peer = controller
+			? controller->activeChatCurrent().peer()
+			: nullptr;
+		if (!peer) {
+			return py::none();
+		}
+		auto result = py::dict();
+		result["account"] = IndexOf(&peer->session());
+		result["peer"] = DialogId(peer);
+		return result;
+	});
+	m.def("set_clipboard", [](const std::string &text) {
+		QGuiApplication::clipboard()->setText(QString::fromStdString(text));
+	});
+	m.def("open_url", [](const std::string &url) {
+		File::OpenUrl(QString::fromStdString(url));
+	});
+	m.def("show_alert", [](py::dict spec, py::function callback) {
+		const auto held = Hold(std::move(callback));
+		details::ShowAlert(ToVariant(spec).toMap(), [=](QString kind, int index) {
+			py::gil_scoped_acquire gil;
+			try {
+				(*held)(kind.toStdString(), index);
+			} catch (const std::exception &e) {
+				LogError("alert callback", e);
+			}
+		});
+	});
+	m.def("open_plugin_settings", [](const std::string &id) {
+		const auto plugin = QString::fromStdString(id);
+		crl::on_main([=] { details::ShowPluginSettings(plugin); });
+	});
+}
+
+[[nodiscard]] QString FindPythonDir() {
+	const auto env = qEnvironmentVariable("XOGRAM_PYTHON_DIR");
+	auto candidates = QStringList();
+	if (!env.isEmpty()) {
+		candidates.push_back(env);
+	}
+	candidates.push_back(cExeDir() + u"../share/xogram/python"_q);
+	candidates.push_back(u"/usr/share/xogram/python"_q);
+#ifdef XOGRAM_PYTHON_SOURCE_DIR
+	candidates.push_back(QString::fromUtf8(XOGRAM_PYTHON_SOURCE_DIR));
+#endif // XOGRAM_PYTHON_SOURCE_DIR
+	for (const auto &dir : candidates) {
+		if (QFile::exists(dir + u"/xogram_runtime/host.py"_q)) {
+			return QDir(dir).canonicalPath();
+		}
+	}
+	return QString();
+}
+
+} // namespace
+
+void Start() {
+	auto &s = S();
+	if (s.running || qEnvironmentVariableIsSet("XOGRAM_NO_PLUGINS")) {
+		return;
+	}
+	s.pythonDir = FindPythonDir();
+	if (s.pythonDir.isEmpty()) {
+		LOG(("Plugins Error: python runtime directory not found"));
+		return;
+	}
+	try {
+		py::initialize_interpreter(false);
+		{
+			auto sys = py::module_::import("sys");
+			auto path = sys.attr("path").cast<py::list>();
+			path.insert(0, s.pythonDir.toStdString());
+			const auto site = cWorkingDir() + u"xogram/site-packages"_q;
+			path.append(site.toStdString());
+			s.host = new py::object(py::module_::import("xogram_runtime.host"));
+			s.running = CallHost("start").cast<bool>();
+		}
+		s.mainThreadState = PyEval_SaveThread();
+	} catch (const std::exception &e) {
+		LogError("start", e);
+		s.running = false;
+		if (Py_IsInitialized() && PyGILState_Check()) {
+			s.mainThreadState = PyEval_SaveThread();
+		}
+		return;
+	}
+	LOG(("Plugins: python %1 from %2, runtime %3").arg(
+		QString::fromUtf8(Py_GetVersion()).split(' ').front(),
+		s.pythonDir,
+		s.running ? u"started"_q : u"failed"_q));
+	QObject::connect(
+		QCoreApplication::instance(),
+		&QCoreApplication::aboutToQuit,
+		[] { Shutdown(); });
+}
+
+void Shutdown() {
+	auto &s = S();
+	if (!s.running) {
+		return;
+	}
+	s.running = false;
+	s.requestHooks.clear();
+	s.updateHooks = s.sendMessageHook = false;
+	s.menuItems.clear();
+	py::gil_scoped_acquire gil;
+	try {
+		CallHost("shutdown");
+	} catch (const std::exception &e) {
+		LogError("shutdown", e);
+	}
+}
+
+bool Running() {
+	return S().running;
+}
+
+bool HasRequestHook(mtpTypeId type) {
+	const auto &s = S();
+	return s.running && s.requestHooks.contains(type);
+}
+
+Filter FilterRequest(
+		not_null<MTP::Instance*> instance,
+		mtpRequestId requestId,
+		mtpBuffer &body) {
+	const auto account = IndexOf(instance);
+	if (!account) {
+		return Filter::Pass;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		const auto result = CallHost(
+			"pre_request",
+			*account,
+			requestId,
+			ToBytes(body));
+		auto &tracked = S().trackedResponses;
+		if (tracked.size() > 5000) {
+			tracked.clear();
+		}
+		tracked.emplace(requestId);
+		if (result.is_none()) {
+			return Filter::Pass;
+		} else if (py::isinstance<py::bool_>(result)) {
+			S().trackedResponses.remove(requestId);
+			return Filter::Cancel;
+		} else if (const auto replaced = FromBytes(result.cast<py::bytes>())) {
+			body = *replaced;
+			return Filter::Replace;
+		}
+	} catch (const std::exception &e) {
+		LogError("pre_request", e);
+	}
+	return Filter::Pass;
+}
+
+bool TracksResponse(mtpRequestId requestId) {
+	return S().trackedResponses.contains(requestId);
+}
+
+Filter FilterResponse(
+		not_null<MTP::Instance*> instance,
+		mtpRequestId requestId,
+		mtpBuffer &reply) {
+	S().trackedResponses.remove(requestId);
+	const auto account = IndexOf(instance);
+	if (!account || !S().running) {
+		return Filter::Pass;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		auto result = py::object();
+		if (!reply.isEmpty() && reply[0] == mtpc_rpc_error) {
+			auto error = MTPRpcError();
+			auto from = reply.constData();
+			if (!error.read(from, from + reply.size())) {
+				return Filter::Pass;
+			}
+			const auto &data = error.c_rpc_error();
+			result = CallHost(
+				"post_request",
+				*account,
+				requestId,
+				py::none(),
+				data.verror_code().v,
+				qs(data.verror_message()).toStdString());
+		} else {
+			result = CallHost(
+				"post_request",
+				*account,
+				requestId,
+				ToBytes(reply),
+				0,
+				std::string());
+		}
+		if (result.is_none()) {
+			return Filter::Pass;
+		} else if (py::isinstance<py::bool_>(result)) {
+			return Filter::Cancel;
+		} else if (const auto replaced = FromBytes(result.cast<py::bytes>())) {
+			reply = *replaced;
+			return Filter::Replace;
+		}
+	} catch (const std::exception &e) {
+		LogError("post_request", e);
+	}
+	return Filter::Pass;
+}
+
+Filter FilterUpdates(
+		not_null<Main::Session*> session,
+		const MTPUpdates &updates,
+		MTPUpdates &replaced) {
+	if (!S().running || !S().updateHooks) {
+		return Filter::Pass;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		const auto result = CallHost(
+			"updates",
+			IndexOf(session),
+			Serialize(updates));
+		if (result.is_none()) {
+			return Filter::Pass;
+		} else if (py::isinstance<py::bool_>(result)) {
+			return Filter::Cancel;
+		} else if (auto parsed = Deserialize<MTPUpdates>(result.cast<py::bytes>())) {
+			replaced = std::move(*parsed);
+			return Filter::Replace;
+		}
+		LOG(("Plugins Error: updates hook returned unparsable data"));
+	} catch (const std::exception &e) {
+		LogError("updates", e);
+	}
+	return Filter::Pass;
+}
+
+Filter FilterSendMessage(
+		not_null<Main::Session*> session,
+		Api::MessageToSend &message) {
+	const auto &s = S();
+	if (!s.running || !s.sendMessageHook || s.sendingFromPlugin) {
+		return Filter::Pass;
+	}
+	const auto peer = message.action.history->peer;
+	py::gil_scoped_acquire gil;
+	try {
+		auto params = py::dict();
+		params["peer"] = DialogId(peer);
+		params["peer_type"] = PeerType(peer);
+		params["message"] = message.textWithTags.text.toStdString();
+		params["entities"] = EntitiesToPython(
+			session,
+			TextUtilities::ConvertTextTagsToEntities(message.textWithTags.tags));
+		params["reply_to_msg_id"] = int64(message.action.replyTo.messageId.msg.bare);
+		params["silent"] = message.action.options.silent;
+		params["schedule_date"] = int64(message.action.options.scheduled);
+		const auto result = CallHost("send_message", IndexOf(session), params);
+		if (result.is_none()) {
+			return Filter::Pass;
+		} else if (py::isinstance<py::bool_>(result)) {
+			return Filter::Cancel;
+		}
+		const auto changes = result.cast<py::dict>();
+		message.textWithTags = TextFromPython(
+			session,
+			QString::fromStdString(changes["message"].cast<std::string>()),
+			changes["entities"].cast<py::bytes>());
+		message.action.options.silent = changes["silent"].cast<bool>();
+		message.action.options.scheduled = TimeId(
+			changes["schedule_date"].cast<int64>());
+		return Filter::Replace;
+	} catch (const std::exception &e) {
+		LogError("send_message", e);
+	}
+	return Filter::Pass;
+}
+
+namespace details {
+
+std::vector<PluginEntry> ListPlugins() {
+	auto result = std::vector<PluginEntry>();
+	if (!S().running) {
+		return result;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		for (const auto &item : CallHost("list_plugins")) {
+			const auto map = ToVariant(item).toMap();
+			result.push_back({
+				.id = map["id"].toString(),
+				.name = map["name"].toString(),
+				.description = map["description"].toString(),
+				.author = map["author"].toString(),
+				.version = map["version"].toString(),
+				.error = map["error"].toString(),
+				.enabled = map["enabled"].toBool(),
+				.loaded = map["loaded"].toBool(),
+				.androidOnly = map["android_only"].toBool(),
+				.hasSettings = map["has_settings"].toBool(),
+			});
+		}
+	} catch (const std::exception &e) {
+		LogError("list_plugins", e);
+	}
+	return result;
+}
+
+bool SetEnabled(const QString &id, bool enabled) {
+	if (!S().running) {
+		return false;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		return CallHost("set_enabled", id.toStdString(), enabled).cast<bool>();
+	} catch (const std::exception &e) {
+		LogError("set_enabled", e);
+	}
+	return false;
+}
+
+QVariantMap InstallPlugin(const QString &path) {
+	if (!S().running) {
+		return { { u"ok"_q, false }, { u"error"_q, u"Plugins are not running"_q } };
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		return ToVariant(CallHost("install", path.toStdString())).toMap();
+	} catch (const std::exception &e) {
+		LogError("install", e);
+		return { { u"ok"_q, false }, { u"error"_q, QString::fromUtf8(e.what()) } };
+	}
+}
+
+QVariantMap InspectPlugin(const QString &path) {
+	if (!S().running) {
+		return {};
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		return ToVariant(CallHost("inspect", path.toStdString())).toMap();
+	} catch (const std::exception &e) {
+		LogError("inspect", e);
+	}
+	return {};
+}
+
+void UninstallPlugin(const QString &id) {
+	if (!S().running) {
+		return;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		CallHost("uninstall", id.toStdString());
+	} catch (const std::exception &e) {
+		LogError("uninstall", e);
+	}
+}
+
+QVariantList DescribeSettings(const QString &id, const std::vector<int> &path) {
+	if (!S().running) {
+		return {};
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		return ToVariant(CallHost("settings_describe", id.toStdString(), path)).toList();
+	} catch (const std::exception &e) {
+		LogError("settings_describe", e);
+	}
+	return {};
+}
+
+void SetSetting(const QString &id, const QString &key, const QVariant &value) {
+	if (!S().running) {
+		return;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		CallHost("settings_set", id.toStdString(), key.toStdString(), FromVariant(value));
+	} catch (const std::exception &e) {
+		LogError("settings_set", e);
+	}
+}
+
+void ClickSetting(const QString &id, const std::vector<int> &path) {
+	if (!S().running) {
+		return;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		CallHost("settings_click", id.toStdString(), path);
+	} catch (const std::exception &e) {
+		LogError("settings_click", e);
+	}
+}
+
+QString PluginsDir() {
+	return cWorkingDir() + u"xogram/plugins"_q;
+}
+
+const std::vector<MenuItem> &MenuItems() {
+	return S().menuItems;
+}
+
+void MenuClick(const QString &itemId, const QVariantMap &context) {
+	if (!S().running) {
+		return;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		CallHost("menu_click", itemId.toStdString(), FromVariant(context));
+	} catch (const std::exception &e) {
+		LogError("menu_click", e);
+	}
+}
+
+QVariantMap MessageContext(not_null<HistoryItem*> item) {
+	const auto peer = item->history()->peer;
+	const auto session = &peer->session();
+	const auto from = item->from();
+	auto message = QVariantMap{
+		{ u"id"_q, qint64(item->id.bare) },
+		{ u"dialog_id"_q, qint64(DialogId(peer)) },
+		{ u"peer_type"_q, QString::fromLatin1(PeerType(peer)) },
+		{ u"out"_q, item->out() },
+		{ u"date"_q, qint64(item->date()) },
+		{ u"from_id"_q, qint64(from ? DialogId(from) : 0) },
+		{ u"text"_q, item->originalText().text },
+	};
+	{
+		py::gil_scoped_acquire gil;
+		const auto entities = EntitiesToPython(
+			session,
+			item->originalText().entities);
+		const auto view = std::string_view(entities);
+		message.insert(u"entities"_q, QByteArray(view.data(), view.size()));
+	}
+	auto result = QVariantMap{
+		{ u"account"_q, IndexOf(session) },
+		{ u"dialog_id"_q, qint64(DialogId(peer)) },
+		{ u"message"_q, message },
+	};
+	if (peer->isUser()) {
+		result.insert(u"user_id"_q, qint64(DialogId(peer)));
+	} else {
+		result.insert(u"chat_id"_q, qint64(-DialogId(peer)));
+	}
+	return result;
+}
+
+QVariantMap PeerContext(not_null<PeerData*> peer) {
+	auto result = QVariantMap{
+		{ u"account"_q, IndexOf(&peer->session()) },
+		{ u"dialog_id"_q, qint64(DialogId(peer)) },
+	};
+	if (peer->isUser()) {
+		result.insert(u"user_id"_q, qint64(DialogId(peer)));
+	} else {
+		result.insert(u"chat_id"_q, qint64(-DialogId(peer)));
+	}
+	return result;
+}
+
+} // namespace details
+} // namespace Xogram::Plugins

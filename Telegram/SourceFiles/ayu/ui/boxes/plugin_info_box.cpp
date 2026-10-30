@@ -35,6 +35,7 @@
 #include "ui/widgets/labels.h"
 #include "ui/widgets/scroll_area.h"
 #include "window/window_session_controller.h"
+#include "xogram/plugins/xogram_plugins.h"
 
 #include <QPainterPath>
 #include <QRegularExpression>
@@ -415,18 +416,12 @@ void FillPluginInfoBox(
 
 	Ui::AddSkip(box->verticalLayout());
 
-	box->verticalLayout()->add(
-		object_ptr<Ui::FlatLabel>(
-			box->verticalLayout(),
-			tr::ayu_PluginsNotAvailable(),
-			st::boxDividerLabel),
-		st::boxRowPadding);
-
-	Ui::AddSkip(box->verticalLayout());
-
 	const auto closeButton = box->addButton(
-		tr::lng_close(),
-		[=] { box->closeBox(); });
+		rpl::single(u"Install"_q),
+		[=] {
+			Xogram::Plugins::InstallFromFile(controller, pluginPath);
+			box->closeBox();
+		});
 	const auto buttonWidth = box->width()
 		- rect::m::sum::h(st::starrefFooterBox.buttonPadding);
 	closeButton->widthValue() | rpl::filter([=]

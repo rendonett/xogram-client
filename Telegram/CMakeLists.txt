@@ -112,6 +112,20 @@ set(xogram_files
         xogram/xogram_branding.h
 )
 
+find_package(Python3 REQUIRED COMPONENTS Interpreter Development.Embed)
+find_package(pybind11 CONFIG REQUIRED)
+list(APPEND xogram_files
+    xogram/plugins/xogram_plugins.cpp
+    xogram/plugins/xogram_plugins.h
+    xogram/plugins/xogram_plugins_internal.h
+    xogram/plugins/xogram_plugins_ui.cpp
+)
+target_link_libraries(Telegram PRIVATE pybind11::embed)
+target_compile_definitions(Telegram
+PRIVATE
+    XOGRAM_PYTHON_SOURCE_DIR="${src_loc}/xogram/python"
+)
+
 set(ayugram_files
         ayu/ayu_worker.cpp
         ayu/ayu_worker.h
@@ -2810,6 +2824,8 @@ if (LINUX AND DESKTOP_APP_USE_PACKAGED)
     configure_file("../lib/xdg/org.xogram.desktop.metainfo.xml" "${CMAKE_CURRENT_BINARY_DIR}/org.xogram.desktop.metainfo.xml" @ONLY)
     generate_appstream_changelog(Telegram "${CMAKE_SOURCE_DIR}/changelog.txt" "${CMAKE_CURRENT_BINARY_DIR}/org.xogram.desktop.metainfo.xml")
     install(TARGETS Telegram RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" BUNDLE DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(DIRECTORY "${src_loc}/xogram/python/" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/xogram/python" PATTERN "__pycache__" EXCLUDE)
+    install(FILES "${src_loc}/mtproto/scheme/api.tl" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/xogram/python/xogram_runtime")
     install(FILES "Resources/art/icon16.png" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/16x16/apps" RENAME "org.xogram.desktop.png")
     install(FILES "Resources/art/icon16@2x.png" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/16x16@2/apps" RENAME "org.xogram.desktop.png")
     install(FILES "Resources/art/icon32.png" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/32x32/apps" RENAME "org.xogram.desktop.png")

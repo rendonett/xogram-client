@@ -1,0 +1,64 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+#pragma once
+
+// Glue between the Python host and the Qt UI, free of Python headers.
+
+class HistoryItem;
+class PeerData;
+
+namespace Window {
+class SessionController;
+} // namespace Window
+
+namespace Xogram::Plugins::details {
+
+struct PluginEntry {
+	QString id;
+	QString name;
+	QString description;
+	QString author;
+	QString version;
+	QString error;
+	bool enabled = false;
+	bool loaded = false;
+	bool androidOnly = false;
+	bool hasSettings = false;
+};
+
+struct MenuItem {
+	QString id;
+	QString plugin;
+	QString type;
+	QString text;
+	QString subtext;
+	QString icon;
+};
+
+using AlertCallback = Fn<void(QString kind, int index)>;
+
+[[nodiscard]] std::vector<PluginEntry> ListPlugins();
+[[nodiscard]] bool SetEnabled(const QString &id, bool enabled);
+[[nodiscard]] QVariantMap InstallPlugin(const QString &path);
+[[nodiscard]] QVariantMap InspectPlugin(const QString &path);
+void UninstallPlugin(const QString &id);
+[[nodiscard]] QVariantList DescribeSettings(
+	const QString &id,
+	const std::vector<int> &path);
+void SetSetting(const QString &id, const QString &key, const QVariant &value);
+void ClickSetting(const QString &id, const std::vector<int> &path);
+[[nodiscard]] QString PluginsDir();
+[[nodiscard]] const std::vector<MenuItem> &MenuItems();
+void MenuClick(const QString &itemId, const QVariantMap &context);
+[[nodiscard]] QVariantMap MessageContext(not_null<HistoryItem*> item);
+[[nodiscard]] QVariantMap PeerContext(not_null<PeerData*> peer);
+
+// Implemented by the UI side, called from Python.
+void ShowToast(const QString &text);
+void ShowAlert(const QVariantMap &spec, AlertCallback callback);
+void ShowPluginSettings(const QString &id);
+[[nodiscard]] Window::SessionController *ActiveController();
+
+} // namespace Xogram::Plugins::details

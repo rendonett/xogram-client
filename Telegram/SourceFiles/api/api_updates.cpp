@@ -76,10 +76,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_worker.h"
+#include "xogram/plugins/xogram_plugins.h"
 
 
 namespace Api {
 namespace {
+
+// Set while applying updates that plugins have already seen.
+bool XogramFiltered = false;
 
 constexpr auto kChannelGetDifferenceLimit = 100;
 
@@ -380,6 +384,10 @@ void Updates::setState(int32 pts, int32 date, int32 qts, int32 seq) {
 				const auto v = _bySeqUpdates.front().second;
 				_bySeqUpdates.erase(_bySeqUpdates.begin());
 				if (s == seq + 1) {
+					XogramFiltered = true;
+					const auto guard = gsl::finally([] {
+						XogramFiltered = false;
+					});
 					return applyUpdates(v);
 				}
 			} else {
@@ -1490,6 +1498,21 @@ void Updates::applyUpdateNoPtsCheck(const MTPUpdate &update) {
 void Updates::applyUpdates(
 		const MTPUpdates &updates,
 		uint64 sentMessageRandomId) {
+	if (!XogramFiltered) {
+		auto replaced = MTPUpdates();
+		const auto result = Xogram::Plugins::FilterUpdates(
+			_session,
+			updates,
+			replaced);
+		if (result == Xogram::Plugins::Filter::Cancel) {
+			return;
+		} else if (result == Xogram::Plugins::Filter::Replace) {
+			XogramFiltered = true;
+			const auto guard = gsl::finally([] { XogramFiltered = false; });
+			applyUpdates(replaced, sentMessageRandomId);
+			return;
+		}
+	}
 	const auto randomId = sentMessageRandomId;
 
 	switch (updates.type()) {
