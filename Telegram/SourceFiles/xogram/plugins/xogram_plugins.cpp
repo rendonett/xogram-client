@@ -21,6 +21,9 @@
 #include "core/version.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
+#include "data/data_document.h"
+#include "data/data_document_media.h"
+#include "data/data_file_origin.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
@@ -65,6 +68,14 @@ struct State {
 	int sendingFromPlugin = 0;
 	std::vector<details::MenuItem> menuItems;
 	QString pythonDir;
+
+	struct PendingFile {
+		int account = 0;
+		DocumentId id = 0;
+		std::shared_ptr<Data::DocumentMedia> media;
+	};
+	std::vector<PendingFile> pendingFiles;
+	base::flat_set<not_null<Main::Session*>> watchedSessions;
 };
 
 State &S() {
@@ -390,6 +401,16 @@ int SendRequest(int account, py::bytes data, py::function callback) {
 	const auto session = SessionByIndex(account);
 	const auto body = FromBytes(data);
 	if (!session || !body) {
+		const auto held = Hold(std::move(callback));
+		const auto reason = session ? "BAD_REQUEST" : "NO_SESSION";
+		crl::on_main([=] {
+			py::gil_scoped_acquire gil;
+			try {
+				(*held)(false, py::none(), 400, reason);
+			} catch (const std::exception &e) {
+				LogError("send_request callback", e);
+			}
+		});
 		return 0;
 	}
 	auto request = MTP::details::SerializedRequest::Prepare(body->size());
@@ -586,6 +607,100 @@ void ProxyEdit(const QVariantMap &spec, bool add) {
 	Core::App().saveSettingsDelayed();
 }
 
+// Downloaded media for plugins: a real file path, writing cache-only
+// documents (voice messages and the like) out to the plugin cache dir.
+[[nodiscard]] QString DocumentFilePath(
+		not_null<DocumentData*> document,
+		const std::shared_ptr<Data::DocumentMedia> &media) {
+	if (const auto path = document->filepath(true); !path.isEmpty()) {
+		return path;
+	}
+	const auto bytes = media ? media->bytes() : QByteArray();
+	if (bytes.isEmpty()) {
+		return QString();
+	}
+	const auto dir = cWorkingDir() + u"xogram/cache/media/"_q;
+	QDir().mkpath(dir);
+	const auto suffix = QFileInfo(document->filename()).suffix();
+	const auto path = dir
+		+ u"doc_%1"_q.arg(document->id)
+		+ (suffix.isEmpty() ? QString() : u"."_q + suffix);
+	if (!QFile::exists(path)) {
+		auto file = QFile(path);
+		if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size()) {
+			return QString();
+		}
+	}
+	return path;
+}
+
+void NotifyFileLoaded(int account, DocumentId id, const QString &path) {
+	py::gil_scoped_acquire gil;
+	try {
+		CallHost("file_loaded", account, int64(id), path.toStdString());
+	} catch (const std::exception &e) {
+		LogError("file_loaded", e);
+	}
+}
+
+void CheckPendingFiles() {
+	auto &pending = S().pendingFiles;
+	for (auto i = pending.begin(); i != pending.end();) {
+		if (!i->media->loaded()) {
+			++i;
+			continue;
+		}
+		const auto entry = *i;
+		i = pending.erase(i);
+		NotifyFileLoaded(
+			entry.account,
+			entry.id,
+			DocumentFilePath(entry.media->owner(), entry.media));
+	}
+}
+
+void WatchDownloads(not_null<Main::Session*> session) {
+	if (!S().watchedSessions.emplace(session).second) {
+		return;
+	}
+	session->downloaderTaskFinished(
+	) | rpl::on_next(CheckPendingFiles, session->lifetime());
+	session->lifetime().add([=] { S().watchedSessions.remove(session); });
+}
+
+// Returns the path right away when the document is already available.
+QString LoadDocument(
+		int account,
+		const mtpBuffer &serialized,
+		int64 dialogId,
+		int64 msgId) {
+	const auto session = SessionByIndex(account);
+	auto parsed = MTPDocument();
+	auto from = serialized.constData();
+	if (!session || !parsed.read(from, from + serialized.size())) {
+		LOG(("Plugins Error: load_document: bad document"));
+		return QString();
+	}
+	const auto document = session->data().processDocument(parsed);
+	const auto id = document->id;
+	if (document->isNull()) {
+		LOG(("Plugins Error: load_document: unknown document %1").arg(id));
+		return QString();
+	}
+	auto media = document->createMediaView();
+	if (media->loaded()) {
+		return DocumentFilePath(document, media);
+	}
+	const auto peer = PeerByDialogId(session, dialogId);
+	const auto origin = (peer && msgId)
+		? Data::FileOrigin(Data::FileOriginMessage(peer->id, MsgId(msgId)))
+		: Data::FileOrigin();
+	WatchDownloads(session);
+	S().pendingFiles.push_back({ account, id, std::move(media) });
+	document->save(origin, QString());
+	return QString();
+}
+
 PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 	m.def("log", [](const std::string &level, const std::string &tag, const std::string &message) {
 		const auto text = u"Plugin [%1] %2: %3"_q.arg(
@@ -703,6 +818,28 @@ PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 			}
 		});
 	});
+	m.def("load_document", [](int account, py::bytes document, int64 dialogId, int64 msgId) {
+		const auto buffer = FromBytes(document);
+		if (!buffer) {
+			return std::string();
+		}
+		return OnMainSync([=] {
+			return LoadDocument(account, *buffer, dialogId, msgId);
+		}).toStdString();
+	});
+	m.def("document_path", [](int account, int64 id) {
+		return OnMainSync([=] {
+			const auto session = SessionByIndex(account);
+			if (!session) {
+				return QString();
+			}
+			const auto document = session->data().document(DocumentId(id));
+			const auto media = document->activeMediaView();
+			return (media && media->loaded())
+				? DocumentFilePath(document, media)
+				: document->filepath(true);
+		}).toStdString();
+	});
 	m.def("send_text", &SendText);
 	m.def("send_file", &SendFile);
 	m.def("toast", [](const std::string &text, const std::string &) {
@@ -813,6 +950,18 @@ void Start() {
 		QCoreApplication::instance(),
 		&QCoreApplication::aboutToQuit,
 		[] { Shutdown(); });
+}
+
+void LoadPlugins() {
+	if (!S().running) {
+		return;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		CallHost("load_plugins");
+	} catch (const std::exception &e) {
+		LogError("load_plugins", e);
+	}
 }
 
 void Shutdown() {

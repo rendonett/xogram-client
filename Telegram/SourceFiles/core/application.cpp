@@ -443,6 +443,7 @@ void Application::run() {
 
 	Xogram::Plugins::Start();
 	startDomain();
+	Xogram::Plugins::LoadPlugins();
 	startTray();
 
 	_lastActivePrimaryWindow->firstShow();

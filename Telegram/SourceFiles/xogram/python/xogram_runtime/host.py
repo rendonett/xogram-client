@@ -55,10 +55,16 @@ def start() -> bool:
     schema()
     manager = Manager()
     manager.discover()
+    manager.push_hooks()
+    return True
+
+
+@_safe()
+def load_plugins():
+    """Called once accounts are up, so plugins can use them in on_plugin_load."""
     manager.load_enabled()
     manager.push_hooks()
     app_event("START")
-    return True
 
 
 @_safe()
@@ -349,6 +355,12 @@ def difference(account: int, data: bytes):
     if not changed:
         return UNCHANGED
     return diff.serialize()
+
+
+@_safe()
+def file_loaded(account: int, document_id: int, path: str):
+    from org.telegram.messenger import file_loaded as notify
+    notify(account, document_id, path)
 
 
 # --- outgoing messages ---------------------------------------------------------

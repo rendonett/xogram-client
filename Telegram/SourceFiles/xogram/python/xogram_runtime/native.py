@@ -100,6 +100,14 @@ except ImportError:
         def open_username(self, username):
             self.opened = username
 
+        def load_document(self, account, document, dialog_id, msg_id):
+            doc_id = int.from_bytes(document[8:16], "little", signed=True)  # ctor, flags, id
+            self.loads = getattr(self, "loads", []) + [(account, doc_id, dialog_id, msg_id)]
+            return ""
+
+        def document_path(self, account, doc_id):
+            return ""
+
         def toast(self, text, kind="info"):
             self.toasts.append(text)
 

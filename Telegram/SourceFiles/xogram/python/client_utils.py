@@ -458,7 +458,10 @@ get_location_controller = _unsupported_getter("LocationController")
 get_notifications_controller = _unsupported_getter("NotificationsController")
 get_messages_storage = _unsupported_getter("MessagesStorage")
 get_send_messages_helper = _unsupported_getter("SendMessagesHelper")
-get_file_loader = _unsupported_getter("FileLoader")
+def get_file_loader(account: Optional[int] = None):
+    from org.telegram.messenger import FileLoader
+    return FileLoader.getInstance(_account(account, "get_file_loader"))
+
 get_secret_chat_helper = _unsupported_getter("SecretChatHelper")
 get_download_controller = _unsupported_getter("DownloadController")
 get_notifications_settings = _unsupported_getter("NotificationsSettings")

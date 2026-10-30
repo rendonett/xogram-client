@@ -48,6 +48,7 @@ enum class Filter {
 };
 
 void Start();
+void LoadPlugins();
 void Shutdown();
 [[nodiscard]] bool Running();
 

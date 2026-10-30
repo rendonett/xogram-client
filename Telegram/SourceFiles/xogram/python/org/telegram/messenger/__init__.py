@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from xogram_runtime import native, schema, tl
 from xogram_runtime.java_compat import stub_class
 
@@ -411,6 +413,100 @@ class SharedConfig(metaclass=_SharedConfigMeta):
         pass
 
     loadProxyList = saveConfig = saveConfigSync = saveProxyList
+
+
+def _document_of(obj):
+    """TLRPC.Document from a Document / Message / MessageObject."""
+    if obj is None:
+        return None
+    if type(obj).__name__ in ("TL_document",):
+        return obj
+    owner = getattr(obj, "messageOwner", obj)
+    media = getattr(owner, "media", None)
+    return getattr(media, "document", None)
+
+
+def _message_ids(parent):
+    if parent is None:
+        return 0, 0
+    if hasattr(parent, "getDialogId"):
+        return parent.getDialogId(), parent.getId()
+    return getattr(parent, "dialog_id", 0), getattr(parent, "id", 0)
+
+
+class FileLoader:
+    """Downloads go through the client; finished ones post
+    ``NotificationCenter.fileLoaded(attach_name, File)``."""
+
+    PRIORITY_LOW, PRIORITY_NORMAL, PRIORITY_HIGH, PRIORITY_STREAM = 0, 1, 3, 4
+    _instances: dict = {}
+
+    def __init__(self, account):
+        self.currentAccount = account
+
+    @classmethod
+    def getInstance(cls, account=None):
+        if account is None:
+            account = native.impl.current_account()
+        if account not in cls._instances:
+            cls._instances[account] = cls(account)
+        return cls._instances[account]
+
+    @staticmethod
+    def getAttachFileName(obj, *args) -> str:
+        document = _document_of(obj)
+        if document is None:
+            return ""
+        name = ""
+        for attr in getattr(document, "attributes", None) or []:
+            if type(attr).__name__ == "TL_documentAttributeFilename":
+                name = attr.file_name
+        ext = name.rsplit(".", 1)[1] if "." in name else ""
+        return f"doc_{document.id}" + (f".{ext}" if ext else "")
+
+    def getPathToAttach(self, obj, *args):
+        from java.io import File
+        document = _document_of(obj)
+        if document is None:
+            return None
+        path = native.impl.document_path(self.currentAccount, int(document.id))
+        if path:
+            return File(path)
+        cache = os.path.join(native.impl.paths()["cache"], "media")
+        return File(cache, self.getAttachFileName(document))
+
+    def getPathToMessage(self, message, *args):
+        return self.getPathToAttach(message)
+
+    def loadFile(self, obj, parent=None, priority=1, cache_type=0, *args):
+        document = _document_of(obj)
+        if document is None:
+            return
+        if parent is None and hasattr(obj, "messageOwner"):
+            parent = obj
+        dialog_id, msg_id = _message_ids(parent)
+        path = native.impl.load_document(self.currentAccount, document.serialize(),
+                                         int(dialog_id or 0), int(msg_id or 0))
+        if path:
+            # Already available: report like a finished download.
+            native.call_on_main(lambda: file_loaded(self.currentAccount, document.id, path), 1)
+
+    def cancelLoadFile(self, *args):
+        pass
+
+    def isLoadingFile(self, *args) -> bool:
+        return False
+
+
+def file_loaded(account: int, document_id: int, path: str):
+    from java.io import File
+    if not path:
+        center = NotificationCenter.getInstance(account)
+        center.postNotificationName(NotificationCenter.fileLoadFailed, f"doc_{document_id}", 0)
+        return
+    name = os.path.basename(path) if os.path.basename(path).startswith("doc_") else f"doc_{document_id}"
+    center = NotificationCenter.getInstance(account)
+    center.postNotificationName(NotificationCenter.fileLoaded, name, File(path))
 
 
 class _EventIds(type):
