@@ -266,6 +266,7 @@ class SendMessageParams:
         self.peer = 0
         self.message = None
         self.caption = None
+        self.caption_entities = None
         self.entities = tl.ArrayList()
         self.replyToMsg = None
         self.replyToTopMsg = None
@@ -332,23 +333,67 @@ class UserConfig:
         return bool(native.impl.self_user(self.currentAccount))
 
 
+def _tl_peer(d: dict):
+    """TLRPC.User / TLRPC.Chat built from the client's cached peer."""
+    TL = schema().by_name
+    kind = d.get("type")
+    if kind == "user":
+        return TL["TL_user"](
+            id=d["id"], access_hash=d.get("access_hash", 0), first_name=d.get("first_name", ""),
+            last_name=d.get("last_name", ""), username=d.get("username") or None,
+            phone=d.get("phone") or None, bot=bool(d.get("bot")), premium=bool(d.get("premium")),
+            self=bool(d.get("is_self")))
+    if kind == "channel":
+        return TL["TL_channel"](
+            id=-d["id"], access_hash=d.get("access_hash", 0), title=d.get("title", ""),
+            username=d.get("username") or None, megagroup=bool(d.get("megagroup")),
+            broadcast=bool(d.get("broadcast")), photo=TL["TL_chatPhotoEmpty"](), date=0)
+    return TL["TL_chat"](id=-d["id"], title=d.get("title", ""), photo=TL["TL_chatPhotoEmpty"](),
+                         participants_count=0, date=0, version=0)
+
+
 class MessagesController:
     def __init__(self, account: int):
         self.currentAccount = account
 
     def _peer(self, peer_id):
         d = native.impl.peer_info(self.currentAccount, int(peer_id))
-        return _User(d) if d else None
+        return _tl_peer(d) if d else None
 
     def getUser(self, user_id):
-        return self._peer(user_id)
+        return self._peer(abs(int(user_id)))
 
     def getChat(self, chat_id):
         return self._peer(-abs(int(chat_id)))
 
     def getInputPeer(self, peer_id):
+        if hasattr(peer_id, "user_id") or hasattr(peer_id, "channel_id"):
+            peer_id = getattr(peer_id, "user_id", 0) or -(getattr(peer_id, "channel_id", 0)
+                                                           or getattr(peer_id, "chat_id", 0))
         data = native.impl.input_peer(self.currentAccount, int(peer_id))
         return schema().parse(data) if data else None
+
+    def getInputUser(self, user_id):
+        peer = self.getInputPeer(abs(int(user_id)))
+        TL = schema().by_name
+        if type(peer).__name__ == "TL_inputPeerUser":
+            return TL["TL_inputUser"](user_id=peer.user_id, access_hash=peer.access_hash)
+        if type(peer).__name__ == "TL_inputPeerSelf":
+            return TL["TL_inputUserSelf"]()
+        return TL["TL_inputUserEmpty"]()
+
+    def getInputChannel(self, channel_id):
+        peer = self.getInputPeer(-abs(int(channel_id)))
+        TL = schema().by_name
+        if type(peer).__name__ == "TL_inputPeerChannel":
+            return TL["TL_inputChannel"](channel_id=peer.channel_id, access_hash=peer.access_hash)
+        return TL["TL_inputChannelEmpty"]()
+
+    def getPeerId(self, peer) -> int:
+        if isinstance(peer, int):
+            return peer
+        return (getattr(peer, "user_id", 0) or -(getattr(peer, "channel_id", 0)
+                                                 or getattr(peer, "chat_id", 0)))
 
 
 class _Unsupported:

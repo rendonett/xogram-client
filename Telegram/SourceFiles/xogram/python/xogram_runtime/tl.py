@@ -167,7 +167,7 @@ class TLObject:
     _schema: "Schema"
     constructor: int = 0
 
-    def __init__(self, **kwargs):
+    def __init__(self, /, **kwargs):
         object.__setattr__(self, "_explicit_flags", set())
         for p in self._combinator.params:
             if p.is_flag_word:

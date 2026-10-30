@@ -209,11 +209,20 @@ template <typename ...Args>
 	result["type"] = PeerType(peer);
 	result["title"] = peer->name().toStdString();
 	result["username"] = peer->username().toStdString();
+	result["is_self"] = peer->isSelf();
 	if (const auto user = peer->asUser()) {
 		result["first_name"] = user->firstName.toStdString();
 		result["last_name"] = user->lastName.toStdString();
 		result["bot"] = user->isBot();
 		result["premium"] = user->isPremium();
+		result["access_hash"] = int64(user->accessHash());
+		result["phone"] = user->phone().toStdString();
+	} else if (const auto channel = peer->asChannel()) {
+		result["first_name"] = peer->name().toStdString();
+		result["last_name"] = "";
+		result["access_hash"] = int64(channel->accessHash());
+		result["megagroup"] = channel->isMegagroup();
+		result["broadcast"] = channel->isBroadcast();
 	} else {
 		result["first_name"] = peer->name().toStdString();
 		result["last_name"] = "";
