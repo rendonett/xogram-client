@@ -16,7 +16,7 @@ import types
 STUB_PREFIXES = (
     "android", "androidx", "dalvik", "kotlin", "javax", "java",
     "org.telegram", "com.exteragram", "com.chaquo", "com.google.android",
-    "com.radolyn", "org.json",
+    "com.radolyn", "org.json", "de.robv", "jnius",
 )
 
 

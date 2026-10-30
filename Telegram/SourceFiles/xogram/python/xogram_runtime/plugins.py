@@ -20,6 +20,15 @@ from . import elyx, native, scope
 
 ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{1,31}$")
 SLOW_CALL_SECONDS = 0.15
+
+# Shipped with exteraGram, so plugins import them without __requirements__:
+# import name -> pip package. Installed on demand if the system lacks them.
+BUNDLED_LIBRARIES = {
+    "requests": "requests", "bs4": "beautifulsoup4", "lxml": "lxml",
+    "packaging": "packaging", "PIL": "pillow", "yaml": "PyYAML", "debugpy": "debugpy",
+}
+# Modules removed from newer Pythons (plugins target 3.11) -> PyPI backports.
+REMOVED_STDLIB = {"audioop": "audioop-lts"}
 SLOW_REPORT_INTERVAL = 60.0
 PLUGIN_EXTENSIONS = (".plugin", ".py")
 META_FIELDS = {
@@ -135,6 +144,24 @@ def elyx_info(refmap: dict, meta: dict, path: str, root: str = "") -> PluginInfo
             setattr(info, key, str(meta[key]))
     info.requirements = elyx.requirements_list(meta.get("requirements"))
     return info
+
+
+def _imported_modules(info: PluginInfo) -> set:
+    """Top-level module names a plugin imports (static, via ast)."""
+    paths = list(_source_files(info.root)) if info.kind == "elyx" else [info.path]
+    names = set()
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names |= {a.name.split(".")[0] for a in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                names.add(node.module.split(".")[0])
+    return names
 
 
 def _source_files(root: str):
@@ -296,6 +323,28 @@ class Manager:
             info.enabled = bool(self._state["enabled"].get(info.id, True))
             self.plugins[info.id] = info
 
+    def _register_library(self, info: PluginInfo, module):
+        """exteraGram lets plugins ``import <other_plugin_id>`` (library plugins)."""
+        import importlib.util
+        import keyword
+        pid = info.id
+        if not pid.isidentifier() or keyword.iskeyword(pid) or pid in sys.modules:
+            return
+        try:
+            if importlib.util.find_spec(pid) is not None:
+                return  # never shadow a real module
+        except (ImportError, ValueError):
+            return
+        sys.modules[pid] = module
+
+    def _load_order(self, infos: list) -> list:
+        """Library plugins (imported by other plugins) load first."""
+        ids = {i.id for i in infos}
+        imported = set()
+        for info in infos:
+            imported |= _imported_modules(info) & ids
+        return sorted(infos, key=lambda i: (i.id not in imported, i.id))
+
     def load_enabled(self):
         crashed = self._state.pop("loading", None)
         if crashed in self.plugins:
@@ -306,7 +355,7 @@ class Manager:
             self._state["enabled"][crashed] = False
             native.log("error", "plugins", f"{crashed}: {info.error}")
         self._save_state()
-        for info in list(self.plugins.values()):
+        for info in self._load_order(list(self.plugins.values())):
             if info.enabled and not info.loaded:
                 self.load(info)
 
@@ -364,6 +413,7 @@ class Manager:
                 module.__package__ = module_name.rsplit(".", 1)[0]
             sys.modules[module_name] = module
             exec(compile(source, path, "exec"), module.__dict__)
+            self._register_library(info, module)
             # Plugins assign __name__ (their display name), which becomes the
             # __module__ of classes defined after it.
             own = {module_name, module.__dict__.get("__name__")}
@@ -405,6 +455,8 @@ class Manager:
             del self.menu_items[item_id]
         if info.module is not None:
             sys.modules.pop(info.module.__name__, None)
+            if sys.modules.get(info.id) is info.module:
+                del sys.modules[info.id]
         if info.kind == "elyx":
             root = os.path.realpath(info.root)
             elyx.ENVIRONMENTS.pop(root, None)
@@ -419,15 +471,25 @@ class Manager:
         info.instance = info.module = None
         info.loaded = False
 
+    def _implicit_requirements(self, info: PluginInfo) -> list[str]:
+        """Bundled exteraGram libraries / stdlib backports the plugin imports."""
+        import importlib.util
+        wanted = []
+        for module in _imported_modules(info):
+            package = BUNDLED_LIBRARIES.get(module) or REMOVED_STDLIB.get(module)
+            if package and importlib.util.find_spec(module) is None:
+                wanted.append(package)
+        return wanted
+
     def _ensure_requirements(self, info: PluginInfo):
+        import importlib.util
         missing = []
         for req in info.requirements:
             name = re.split(r"[<>=!~\[; ]", req, 1)[0].strip()
             mod = name.replace("-", "_").lower()
-            try:
-                __import__(mod)
-            except ImportError:
+            if importlib.util.find_spec(mod) is None:
                 missing.append(req)
+        missing += [p for p in self._implicit_requirements(info) if p not in missing]
         if not missing:
             return
         target = os.path.join(self.data_dir, "site-packages")
