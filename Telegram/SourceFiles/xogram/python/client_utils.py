@@ -5,7 +5,7 @@ from __future__ import annotations
 import queue as _queue
 import threading
 import traceback
-from typing import Any, Callable, Optional
+from typing import Callable, Optional
 
 from xogram_runtime import native, schema, scope, tl
 

@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import time
-
 from xogram_runtime import native, schema, tl
-from xogram_runtime.java_compat import stub_class, StubModule
+from xogram_runtime.java_compat import stub_class
 
 
 class MessageObject:

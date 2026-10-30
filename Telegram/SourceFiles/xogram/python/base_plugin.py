@@ -8,7 +8,7 @@ import traceback
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
-from xogram_runtime import native, scope
+from xogram_runtime import native
 
 
 class HookStrategy(enum.Enum):
