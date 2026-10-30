@@ -67,6 +67,14 @@ void Shutdown();
 	not_null<Main::Session*> session,
 	const MTPUpdates &updates,
 	MTPUpdates &replaced);
+[[nodiscard]] Filter FilterDifference(
+	not_null<Main::Session*> session,
+	const MTPupdates_Difference &difference,
+	MTPupdates_Difference &replaced);
+[[nodiscard]] Filter FilterDifference(
+	not_null<Main::Session*> session,
+	const MTPupdates_ChannelDifference &difference,
+	MTPupdates_ChannelDifference &replaced);
 [[nodiscard]] Filter FilterSendMessage(
 	not_null<Main::Session*> session,
 	Api::MessageToSend &message);

@@ -723,7 +723,14 @@ void Updates::getDifference() {
 		MTP_int(_updatesQts),
 		MTPint() // qts_limit
 	)).done([=](const MTPupdates_Difference &result) {
-		differenceDone(result);
+		auto replaced = MTPupdates_Difference();
+		const auto filtered = Xogram::Plugins::FilterDifference(
+			_session,
+			result,
+			replaced);
+		differenceDone((filtered == Xogram::Plugins::Filter::Replace)
+			? replaced
+			: result);
 	}).fail([=](const MTP::Error &error) {
 		differenceFail(error);
 	}).send();
@@ -760,7 +767,16 @@ void Updates::getChannelDifference(
 		MTP_int(channel->pts()),
 		MTP_int(kChannelGetDifferenceLimit)
 	)).done([=](const MTPupdates_ChannelDifference &result) {
-		channelDifferenceDone(channel, result);
+		auto replaced = MTPupdates_ChannelDifference();
+		const auto filtered = Xogram::Plugins::FilterDifference(
+			_session,
+			result,
+			replaced);
+		channelDifferenceDone(
+			channel,
+			(filtered == Xogram::Plugins::Filter::Replace)
+				? replaced
+				: result);
 	}).fail([=](const MTP::Error &error) {
 		channelDifferenceFail(channel, error);
 	}).send();

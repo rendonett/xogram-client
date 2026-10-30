@@ -238,6 +238,60 @@ def updates(account: int, data: bytes):
     return out if out != data else UNCHANGED
 
 
+_DIFFERENCES = ("TL_updates_difference", "TL_updates_differenceSlice",
+                "TL_updates_channelDifference")
+
+
+@_safe()
+def difference(account: int, data: bytes):
+    """updates.getDifference / getChannelDifference result: messages and
+    updates in it go through on_update_hook like live ones. None or bytes."""
+    s = schema()
+    diff = s.parse(data)
+    if type(diff).__name__ not in _DIFFERENCES:
+        return UNCHANGED
+    changed = False
+    TL = s.by_name
+
+    kept = tl.ArrayList()
+    for msg in diff.new_messages:
+        is_channel = type(getattr(msg, "peer_id", None)).__name__ == "TL_peerChannel"
+        uname = "TL_updateNewChannelMessage" if is_channel else "TL_updateNewMessage"
+        listeners = manager.hooks.listeners(uname)
+        if not listeners or type(msg).__name__ == "TL_messageEmpty":
+            kept.append(msg)
+            continue
+        view = TL[uname](message=msg, pts=0, pts_count=0)
+        cancelled, view, modified = manager.run_chain(
+            listeners, "on_update_hook", uname, account, view, "update")
+        if cancelled:
+            changed = True
+            continue
+        if modified:
+            changed = True
+            msg = getattr(view, "message", msg)
+        kept.append(msg)
+    diff.new_messages = kept
+
+    others = tl.ArrayList()
+    for update in diff.other_updates:
+        uname = type(update).__name__
+        listeners = manager.hooks.listeners(uname)
+        if listeners:
+            cancelled, update, modified = manager.run_chain(
+                listeners, "on_update_hook", uname, account, update, "update")
+            if cancelled:
+                changed = True
+                continue
+            changed |= modified
+        others.append(update)
+    diff.other_updates = others
+
+    if not changed:
+        return UNCHANGED
+    return diff.serialize()
+
+
 # --- outgoing messages ---------------------------------------------------------
 
 @_safe()

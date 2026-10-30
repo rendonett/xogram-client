@@ -783,6 +783,47 @@ Filter FilterUpdates(
 	return Filter::Pass;
 }
 
+template <typename Type>
+Filter FilterDifferenceImpl(
+		not_null<Main::Session*> session,
+		const Type &difference,
+		Type &replaced) {
+	if (!S().running || !S().updateHooks) {
+		return Filter::Pass;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		const py::object result = CallHost(
+			"difference",
+			IndexOf(session),
+			Serialize(difference));
+		if (py::isinstance<py::bytes>(result)) {
+			if (auto parsed = Deserialize<Type>(result.cast<py::bytes>())) {
+				replaced = std::move(*parsed);
+				return Filter::Replace;
+			}
+			LOG(("Plugins Error: difference hook returned unparsable data"));
+		}
+	} catch (const std::exception &e) {
+		LogError("difference", e);
+	}
+	return Filter::Pass;
+}
+
+Filter FilterDifference(
+		not_null<Main::Session*> session,
+		const MTPupdates_Difference &difference,
+		MTPupdates_Difference &replaced) {
+	return FilterDifferenceImpl(session, difference, replaced);
+}
+
+Filter FilterDifference(
+		not_null<Main::Session*> session,
+		const MTPupdates_ChannelDifference &difference,
+		MTPupdates_ChannelDifference &replaced) {
+	return FilterDifferenceImpl(session, difference, replaced);
+}
+
 Filter FilterSendMessage(
 		not_null<Main::Session*> session,
 		Api::MessageToSend &message) {
