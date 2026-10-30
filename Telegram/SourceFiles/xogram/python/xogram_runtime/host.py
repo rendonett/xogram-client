@@ -9,7 +9,7 @@ from __future__ import annotations
 import functools
 import traceback
 
-from . import native, schema, tl
+from . import audit, native, schema, tl
 from .plugins import Manager, PluginError
 
 manager: Manager | None = None
@@ -89,9 +89,10 @@ def pre_request(account: int, request_id: int, data: bytes):
     name = s.name_of(cid)
     if name is None:
         return UNCHANGED
+    audit.check("request", data)
     listeners = manager.hooks.listeners(name)
     filtering = name in MESSAGE_FUNCTIONS and manager.hooks.incoming_message_listeners()
-    if not listeners and not filtering:
+    if not listeners and not filtering and not audit.ENABLED:
         return UNCHANGED
     if len(_pending) > 5000:
         # Requests cancelled by the client never get a response.
@@ -135,6 +136,7 @@ def post_request(account: int, request_id: int, data: bytes | None, err_code: in
     name = _pending.pop(request_id, None)
     if name is None:
         return UNCHANGED
+    audit.check("response", data, name)
     listeners = manager.hooks.listeners(name)
     filtering = (data is not None and name in MESSAGE_FUNCTIONS
                  and manager.hooks.incoming_message_listeners())
@@ -241,6 +243,7 @@ def _process_update(account: int, update):
 @_safe()
 def updates(account: int, data: bytes):
     """An Updates container about to be applied. None, False (drop) or bytes."""
+    audit.check("updates", data)
     s = schema()
     container = s.parse(data)
     cname = type(container).__name__
@@ -296,6 +299,7 @@ _DIFFERENCES = ("TL_updates_difference", "TL_updates_differenceSlice",
 def difference(account: int, data: bytes):
     """updates.getDifference / getChannelDifference result: messages and
     updates in it go through the same hooks as live ones. None or bytes."""
+    audit.check("difference", data)
     s = schema()
     diff = s.parse(data)
     if type(diff).__name__ not in _DIFFERENCES:

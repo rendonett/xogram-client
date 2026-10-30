@@ -44,6 +44,8 @@
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
 
+#include <future>
+
 namespace py = pybind11;
 
 namespace Xogram::Plugins {
@@ -77,6 +79,22 @@ void RunOnMain(Fn<void()> callback) {
 	} else {
 		crl::on_main(std::move(callback));
 	}
+}
+
+// Plugins may call in from their own threads, but client state lives on the
+// main thread: run there and wait, releasing the GIL meanwhile. The callback
+// must return plain C++ data, Python objects are built by the caller.
+template <typename Callback>
+auto OnMainSync(Callback callback) -> decltype(callback()) {
+	if (OnMainThread()) {
+		return callback();
+	}
+	using Result = decltype(callback());
+	auto promise = std::promise<Result>();
+	auto future = promise.get_future();
+	py::gil_scoped_release release;
+	crl::on_main([&] { promise.set_value(callback()); });
+	return future.get();
 }
 
 // A Python object that can be captured by Qt callbacks and destroyed anywhere.
@@ -203,29 +221,30 @@ template <typename ...Args>
 	return peer->isUser() ? "user" : peer->isChannel() ? "channel" : "chat";
 }
 
-[[nodiscard]] py::dict PeerDict(not_null<PeerData*> peer) {
-	auto result = py::dict();
-	result["id"] = DialogId(peer);
-	result["type"] = PeerType(peer);
-	result["title"] = peer->name().toStdString();
-	result["username"] = peer->username().toStdString();
-	result["is_self"] = peer->isSelf();
+[[nodiscard]] QVariantMap PeerMap(not_null<PeerData*> peer) {
+	auto result = QVariantMap{
+		{ u"id"_q, qint64(DialogId(peer)) },
+		{ u"type"_q, QString::fromLatin1(PeerType(peer)) },
+		{ u"title"_q, peer->name() },
+		{ u"username"_q, peer->username() },
+		{ u"is_self"_q, peer->isSelf() },
+	};
 	if (const auto user = peer->asUser()) {
-		result["first_name"] = user->firstName.toStdString();
-		result["last_name"] = user->lastName.toStdString();
-		result["bot"] = user->isBot();
-		result["premium"] = user->isPremium();
-		result["access_hash"] = int64(user->accessHash());
-		result["phone"] = user->phone().toStdString();
+		result.insert(u"first_name"_q, user->firstName);
+		result.insert(u"last_name"_q, user->lastName);
+		result.insert(u"bot"_q, user->isBot());
+		result.insert(u"premium"_q, user->isPremium());
+		result.insert(u"access_hash"_q, qint64(user->accessHash()));
+		result.insert(u"phone"_q, user->phone());
 	} else if (const auto channel = peer->asChannel()) {
-		result["first_name"] = peer->name().toStdString();
-		result["last_name"] = "";
-		result["access_hash"] = int64(channel->accessHash());
-		result["megagroup"] = channel->isMegagroup();
-		result["broadcast"] = channel->isBroadcast();
+		result.insert(u"first_name"_q, peer->name());
+		result.insert(u"last_name"_q, QString());
+		result.insert(u"access_hash"_q, qint64(channel->accessHash()));
+		result.insert(u"megagroup"_q, channel->isMegagroup());
+		result.insert(u"broadcast"_q, channel->isBroadcast());
 	} else {
-		result["first_name"] = peer->name().toStdString();
-		result["last_name"] = "";
+		result.insert(u"first_name"_q, peer->name());
+		result.insert(u"last_name"_q, QString());
 	}
 	return result;
 }
@@ -356,6 +375,10 @@ void SetMenuItems(const py::list &items) {
 }
 
 int SendRequest(int account, py::bytes data, py::function callback) {
+	if (!OnMainThread()) {
+		LOG(("Plugins Error: send_request called off the main thread"));
+		return 0;
+	}
 	const auto session = SessionByIndex(account);
 	const auto body = FromBytes(data);
 	if (!session || !body) {
@@ -404,6 +427,10 @@ bool SendText(
 		int64 replyTo,
 		bool silent,
 		int64 schedule) {
+	if (!OnMainThread()) {
+		LOG(("Plugins Error: send_text called off the main thread"));
+		return false;
+	}
 	const auto session = SessionByIndex(account);
 	const auto peer = session ? PeerByDialogId(session, dialogId) : nullptr;
 	if (!peer) {
@@ -438,6 +465,10 @@ bool SendFile(
 		int64 replyTo,
 		bool silent,
 		bool spoiler) {
+	if (!OnMainThread()) {
+		LOG(("Plugins Error: send_file called off the main thread"));
+		return false;
+	}
 	const auto session = SessionByIndex(account);
 	const auto peer = session ? PeerByDialogId(session, dialogId) : nullptr;
 	if (!peer) {
@@ -514,74 +545,97 @@ PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 	m.def("set_menu_items", &SetMenuItems);
 	m.def("send_request", &SendRequest);
 	m.def("accounts", [] {
-		auto result = std::vector<int>();
-		for (const auto &[index, account] : Core::App().domain().accounts()) {
-			if (account->sessionExists()) {
-				result.push_back(index);
+		return OnMainSync([] {
+			auto result = std::vector<int>();
+			for (const auto &[index, account] : Core::App().domain().accounts()) {
+				if (account->sessionExists()) {
+					result.push_back(index);
+				}
 			}
-		}
-		return result;
+			return result;
+		});
 	});
 	m.def("current_account", [] {
-		if (!Core::App().domain().started()) {
-			return 0;
-		}
-		const auto active = &Core::App().domain().active();
-		for (const auto &[index, account] : Core::App().domain().accounts()) {
-			if (account.get() == active) {
-				return index;
+		return OnMainSync([] {
+			if (!Core::App().domain().started()) {
+				return 0;
 			}
-		}
-		return 0;
+			const auto active = &Core::App().domain().active();
+			for (const auto &[index, account] : Core::App().domain().accounts()) {
+				if (account.get() == active) {
+					return index;
+				}
+			}
+			return 0;
+		});
 	});
 	m.def("self_user", [](int account) -> py::object {
-		const auto session = SessionByIndex(account);
-		return session ? py::object(PeerDict(session->user())) : py::none();
+		const auto map = OnMainSync([=] {
+			const auto session = SessionByIndex(account);
+			return session ? PeerMap(session->user()) : QVariantMap();
+		});
+		return map.isEmpty() ? py::none() : FromVariant(map);
 	});
 	m.def("peer_info", [](int account, int64 dialogId) -> py::object {
-		const auto session = SessionByIndex(account);
-		const auto peer = session ? PeerByDialogId(session, dialogId) : nullptr;
-		return peer ? py::object(PeerDict(peer)) : py::none();
+		const auto map = OnMainSync([=] {
+			const auto session = SessionByIndex(account);
+			const auto peer = session ? PeerByDialogId(session, dialogId) : nullptr;
+			return peer ? PeerMap(peer) : QVariantMap();
+		});
+		return map.isEmpty() ? py::none() : FromVariant(map);
 	});
 	m.def("input_peer", [](int account, int64 dialogId) -> py::object {
-		const auto session = SessionByIndex(account);
-		const auto peer = session ? PeerByDialogId(session, dialogId) : nullptr;
-		return peer ? py::object(Serialize(peer->input())) : py::none();
+		const auto buffer = OnMainSync([=] {
+			const auto session = SessionByIndex(account);
+			const auto peer = session ? PeerByDialogId(session, dialogId) : nullptr;
+			auto result = mtpBuffer();
+			if (peer) {
+				peer->input().write(result);
+			}
+			return result;
+		});
+		return buffer.isEmpty() ? py::none() : py::object(ToBytes(buffer));
 	});
 	m.def("send_text", &SendText);
 	m.def("send_file", &SendFile);
 	m.def("toast", [](const std::string &text, const std::string &) {
-		details::ShowToast(QString::fromStdString(text));
+		const auto value = QString::fromStdString(text);
+		RunOnMain([=] { details::ShowToast(value); });
 	}, py::arg("text"), py::arg("kind") = "info");
 	m.def("current_chat", []() -> py::object {
-		const auto controller = details::ActiveController();
-		const auto peer = controller
-			? controller->activeChatCurrent().peer()
-			: nullptr;
-		if (!peer) {
-			return py::none();
-		}
-		auto result = py::dict();
-		result["account"] = IndexOf(&peer->session());
-		result["peer"] = DialogId(peer);
-		return result;
+		const auto map = OnMainSync([] {
+			const auto controller = details::ActiveController();
+			const auto peer = controller
+				? controller->activeChatCurrent().peer()
+				: nullptr;
+			return peer
+				? QVariantMap{
+					{ u"account"_q, IndexOf(&peer->session()) },
+					{ u"peer"_q, qint64(DialogId(peer)) },
+				}
+				: QVariantMap();
+		});
+		return map.isEmpty() ? py::none() : FromVariant(map);
 	});
 	m.def("set_clipboard", [](const std::string &text) {
-		QGuiApplication::clipboard()->setText(QString::fromStdString(text));
+		const auto value = QString::fromStdString(text);
+		RunOnMain([=] { QGuiApplication::clipboard()->setText(value); });
 	});
 	m.def("open_url", [](const std::string &url) {
-		File::OpenUrl(QString::fromStdString(url));
+		const auto value = QString::fromStdString(url);
+		RunOnMain([=] { File::OpenUrl(value); });
 	});
 	m.def("show_alert", [](py::dict spec, py::function callback) {
 		const auto held = Hold(std::move(callback));
-		details::ShowAlert(ToVariant(spec).toMap(), [=](QString kind, int index) {
+		const auto map = ToVariant(spec).toMap();
+		RunOnMain([=] { details::ShowAlert(map, [=](QString kind, int index) {
 			py::gil_scoped_acquire gil;
 			try {
 				(*held)(kind.toStdString(), index);
 			} catch (const std::exception &e) {
 				LogError("alert callback", e);
 			}
-		});
+		}); });
 	});
 	m.def("open_plugin_settings", [](const std::string &id) {
 		const auto plugin = QString::fromStdString(id);

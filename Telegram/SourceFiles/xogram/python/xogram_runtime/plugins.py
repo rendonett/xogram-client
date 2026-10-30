@@ -708,14 +708,18 @@ class Manager:
 
     def push_hooks(self):
         from . import schema
+        from . import audit
         from .host import MESSAGE_FUNCTIONS
         requests = set(self.hooks.constructor_ids(schema()))
+        if audit.ENABLED:
+            requests |= {cls.constructor for cls in schema().functions.values()}
         if self.hooks.incoming_messages:
             requests |= {schema().by_name[n].constructor for n in MESSAGE_FUNCTIONS
                          if n in schema().by_name}
         native.impl.set_hooks({
             "requests": sorted(requests),
-            "updates": bool(self.hooks.exact or self.hooks.substring or self.hooks.incoming_messages),
+            "updates": bool(self.hooks.exact or self.hooks.substring or self.hooks.incoming_messages
+                            or audit.ENABLED),
             "send_message": bool(self.hooks.send_message),
         })
 
