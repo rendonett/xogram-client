@@ -189,11 +189,16 @@ class TLObject:
         object.__setattr__(self, name, value)
 
     def __repr__(self):
-        fields = ", ".join(
-            f"{p.name}={getattr(self, p.name)!r}"
-            for p in self._combinator.params if not p.is_flag_word
-        )
-        return f"{type(self).__name__}({fields})"
+        # Unset optional fields, false flags and empty vectors are omitted.
+        fields = []
+        for p in self._combinator.params:
+            if p.is_flag_word:
+                continue
+            value = getattr(self, p.name)
+            if value is None or value is False or (isinstance(value, list) and not value):
+                continue
+            fields.append(f"{p.name}={value!r}")
+        return f"{type(self).__name__}({', '.join(fields)})"
 
     def __eq__(self, other):
         return type(self) is type(other) and all(

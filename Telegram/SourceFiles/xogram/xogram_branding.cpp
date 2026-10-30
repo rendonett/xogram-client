@@ -27,9 +27,13 @@ QString RebrandLangValue(const QString &key, QString value) {
 	if (!kAppNameKeys.contains(key)) {
 		return value;
 	}
-	return value
+	value = value
 		.replace(u"AyuGram Desktop"_q, u"xogram"_q)
 		.replace(u"AyuGram"_q, u"xogram"_q);
+	if (key == u"ayu_AyuPreferences"_q && value.startsWith(u"xogram "_q)) {
+		value = u"xogram "_q + value.mid(7, 1).toLower() + value.mid(8);
+	}
+	return value;
 }
 
 } // namespace Xogram
