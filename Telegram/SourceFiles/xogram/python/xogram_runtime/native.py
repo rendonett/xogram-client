@@ -79,6 +79,24 @@ except ImportError:
             self.texts.append((account, peer_id, path, caption, as_photo))
             return True
 
+        def proxy_state(self):
+            return dict(self.__dict__.setdefault("_proxy", {"enabled": False, "current": {}, "list": []}))
+
+        def proxy_apply(self, spec, enabled):
+            st = self.__dict__.setdefault("_proxy", {"enabled": False, "current": {}, "list": []})
+            if spec:
+                st["current"] = spec
+                if spec not in st["list"]:
+                    st["list"].append(spec)
+            st["enabled"] = enabled
+
+        def proxy_edit(self, spec, add):
+            st = self.__dict__.setdefault("_proxy", {"enabled": False, "current": {}, "list": []})
+            if add and spec not in st["list"]:
+                st["list"].append(spec)
+            elif not add and spec in st["list"]:
+                st["list"].remove(spec)
+
         def toast(self, text, kind="info"):
             self.toasts.append(text)
 

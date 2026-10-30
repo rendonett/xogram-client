@@ -19,6 +19,9 @@ def jclass(name: str):
     if name.startswith("org.telegram.tgnet.TLRPC$"):
         from org.telegram.tgnet import TLRPC
         return getattr(TLRPC, name.split("$", 1)[1])
+    if name in ("org.telegram.messenger.SharedConfig$ProxyInfo", "org.telegram.messenger.SharedConfig"):
+        import org.telegram.messenger as messenger
+        return messenger.ProxyInfo if name.endswith("ProxyInfo") else messenger.SharedConfig
     return stub_class(name)
 
 

@@ -15,6 +15,8 @@
 #include "apiwrap.h"
 #include "base/platform/base_platform_info.h"
 #include "core/application.h"
+#include "core/core_settings.h"
+#include "core/core_settings_proxy.h"
 #include "core/file_utilities.h"
 #include "core/version.h"
 #include "data/data_channel.h"
@@ -505,6 +507,84 @@ bool SendFile(
 	return true;
 }
 
+[[nodiscard]] QVariantMap ProxyToMap(const MTP::ProxyData &proxy) {
+	using Type = MTP::ProxyData::Type;
+	const auto type = (proxy.type == Type::Mtproto)
+		? u"mtproto"_q
+		: (proxy.type == Type::Http)
+		? u"http"_q
+		: (proxy.type == Type::Socks5)
+		? u"socks5"_q
+		: u"other"_q;
+	return {
+		{ u"type"_q, type },
+		{ u"host"_q, proxy.host },
+		{ u"port"_q, qint64(proxy.port) },
+		{ u"user"_q, (proxy.type == Type::Mtproto) ? QString() : proxy.user },
+		{ u"password"_q, (proxy.type == Type::Mtproto) ? QString() : proxy.password },
+		{ u"secret"_q, (proxy.type == Type::Mtproto) ? proxy.password : QString() },
+	};
+}
+
+[[nodiscard]] MTP::ProxyData ProxyFromMap(const QVariantMap &map) {
+	using Type = MTP::ProxyData::Type;
+	auto result = MTP::ProxyData();
+	result.host = map.value(u"host"_q).toString();
+	result.port = uint32(map.value(u"port"_q).toLongLong());
+	const auto secret = map.value(u"secret"_q).toString();
+	const auto type = map.value(u"type"_q).toString();
+	if (!secret.isEmpty() || type == u"mtproto"_q) {
+		result.type = Type::Mtproto;
+		result.password = secret;
+	} else {
+		result.type = (type == u"http"_q) ? Type::Http : Type::Socks5;
+		result.user = map.value(u"user"_q).toString();
+		result.password = map.value(u"password"_q).toString();
+	}
+	return result;
+}
+
+QVariantMap ProxyState() {
+	const auto &proxy = Core::App().settings().proxy();
+	auto list = QVariantList();
+	for (const auto &item : proxy.list()) {
+		list.push_back(ProxyToMap(item));
+	}
+	return {
+		{ u"enabled"_q, proxy.isEnabled() },
+		{ u"current"_q, proxy.selected() ? ProxyToMap(proxy.selected()) : QVariantMap() },
+		{ u"list"_q, list },
+	};
+}
+
+void ProxyApply(const QVariantMap &spec, bool enabled) {
+	using Settings = MTP::ProxyData::Settings;
+	auto &proxy = Core::App().settings().proxy();
+	const auto data = spec.isEmpty() ? proxy.selected() : ProxyFromMap(spec);
+	if (data && !data.valid()) {
+		LOG(("Plugins Error: invalid proxy %1:%2").arg(data.host).arg(data.port));
+		return;
+	}
+	auto &list = proxy.list();
+	if (data && ranges::find(list, data) == end(list)) {
+		list.push_back(data);
+	}
+	Core::App().setCurrentProxy(data, enabled ? Settings::Enabled : Settings::Disabled);
+	Core::App().saveSettingsDelayed();
+}
+
+void ProxyEdit(const QVariantMap &spec, bool add) {
+	auto &list = Core::App().settings().proxy().list();
+	const auto data = ProxyFromMap(spec);
+	const auto i = ranges::find(list, data);
+	if (add && i == end(list) && data.valid()) {
+		list.push_back(data);
+	} else if (!add && i != end(list)) {
+		list.erase(i);
+	}
+	Core::App().saveSettingsDelayed();
+}
+
 PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 	m.def("log", [](const std::string &level, const std::string &tag, const std::string &message) {
 		const auto text = u"Plugin [%1] %2: %3"_q.arg(
@@ -600,6 +680,17 @@ PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 			return result;
 		});
 		return buffer.isEmpty() ? py::none() : py::object(ToBytes(buffer));
+	});
+	m.def("proxy_state", [] {
+		return FromVariant(OnMainSync([] { return ProxyState(); }));
+	});
+	m.def("proxy_apply", [](py::object spec, bool enabled) {
+		const auto map = spec.is_none() ? QVariantMap() : ToVariant(spec).toMap();
+		RunOnMain([=] { ProxyApply(map, enabled); });
+	});
+	m.def("proxy_edit", [](py::dict spec, bool add) {
+		const auto map = ToVariant(spec).toMap();
+		RunOnMain([=] { ProxyEdit(map, add); });
 	});
 	m.def("send_text", &SendText);
 	m.def("send_file", &SendFile);

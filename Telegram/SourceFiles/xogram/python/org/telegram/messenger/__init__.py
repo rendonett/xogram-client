@@ -323,6 +323,96 @@ class SendMessagesHelper:
         return SendMessageParams()
 
 
+class ProxyInfo:
+    """SharedConfig.ProxyInfo(address, port, username, password, secret)."""
+
+    def __init__(self, address="", port=0, username="", password="", secret=""):
+        self.address = str(address or "")
+        self.port = int(port or 0)
+        self.username = str(username or "")
+        self.password = str(password or "")
+        self.secret = str(secret or "")
+
+    def to_spec(self) -> dict:
+        return {"host": self.address, "port": self.port, "user": self.username,
+                "password": self.password, "secret": self.secret,
+                "type": "mtproto" if self.secret else "socks5"}
+
+    @classmethod
+    def from_spec(cls, d: dict) -> "ProxyInfo":
+        return cls(d.get("host"), d.get("port"), d.get("user"), d.get("password"), d.get("secret"))
+
+    def __eq__(self, other):
+        return isinstance(other, ProxyInfo) and self.to_spec() == other.to_spec()
+
+    __hash__ = object.__hash__
+
+    def __repr__(self):
+        return f"ProxyInfo({self.address}:{self.port})"
+
+
+class _SharedConfigMeta(type):
+    """Proxy fields of SharedConfig map to the client's real proxy settings."""
+
+    def _state(cls) -> dict:
+        return native.impl.proxy_state()
+
+    @property
+    def proxyEnabled(cls) -> bool:
+        return bool(cls._state().get("enabled"))
+
+    @proxyEnabled.setter
+    def proxyEnabled(cls, value):
+        native.impl.proxy_apply(None, bool(value))
+
+    @property
+    def currentProxy(cls):
+        current = cls._state().get("current")
+        return ProxyInfo.from_spec(current) if current else None
+
+    @currentProxy.setter
+    def currentProxy(cls, proxy):
+        if proxy is None:
+            native.impl.proxy_apply(None, False)
+        else:
+            native.impl.proxy_apply(proxy.to_spec(), cls.proxyEnabled)
+
+    @property
+    def proxyList(cls):
+        from xogram_runtime.tl import ArrayList
+        return ArrayList(ProxyInfo.from_spec(p) for p in cls._state().get("list", []))
+
+    def __getattr__(cls, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return stub_class(f"org.telegram.messenger.SharedConfig.{name}")
+
+
+class SharedConfig(metaclass=_SharedConfigMeta):
+    ProxyInfo = ProxyInfo
+
+    @staticmethod
+    def addProxy(proxy, port=None, username="", password="", secret=""):
+        if not isinstance(proxy, ProxyInfo):
+            proxy = ProxyInfo(proxy, port, username, password, secret)
+        native.impl.proxy_edit(proxy.to_spec(), True)
+        return proxy
+
+    @staticmethod
+    def deleteProxy(proxy):
+        native.impl.proxy_edit(proxy.to_spec(), False)
+
+    @staticmethod
+    def isProxyEnabled() -> bool:
+        return SharedConfig.proxyEnabled
+
+    @staticmethod
+    def saveProxyList():
+        pass
+
+    loadProxyList = saveConfig = saveConfigSync = saveProxyList
+
+
 class _EventIds(type):
     """``NotificationCenter.someEvent`` -> a stable int id, as on Android."""
 
