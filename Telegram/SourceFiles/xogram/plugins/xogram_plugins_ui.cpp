@@ -341,6 +341,35 @@ void PluginDetailsBox(
 	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
 }
 
+void ConsoleBox(not_null<Ui::GenericBox*> box) {
+	box->setTitle(rpl::single(u"Python console"_q));
+	box->setWidth(st::boxWideWidth);
+	const auto input = box->addRow(object_ptr<Ui::InputField>(
+		box,
+		st::defaultInputField,
+		Ui::InputField::Mode::MultiLine,
+		rpl::single(u"TL['TL_help_getConfig']()  — Ctrl+Enter to run"_q),
+		QString()));
+	const auto output = box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		rpl::single(u"Names: TLRPC, TL, schema, manager, plugin(id), native, "
+			"send_request, send_text, get_messages_controller…"_q),
+		st::boxDividerLabel));
+	output->setSelectable(true);
+	box->setFocusCallback([=] { input->setFocusFast(); });
+	const auto run = [=] {
+		const auto code = input->getLastText().trimmed();
+		if (code.isEmpty()) {
+			return;
+		}
+		const auto result = RunConsole(code);
+		output->setText(result.isEmpty() ? u"(no output)"_q : result);
+	};
+	input->submits() | rpl::on_next([=](auto&&) { run(); }, input->lifetime());
+	box->addButton(rpl::single(u"Run"_q), run);
+	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
+}
+
 void PluginsBox(
 		not_null<Ui::GenericBox*> box,
 		not_null<Window::SessionController*> controller) {
@@ -412,6 +441,14 @@ void PluginsBox(
 	devMode->toggledChanges() | rpl::on_next([](bool enabled) {
 		SetDevMode(enabled);
 	}, devMode->lifetime());
+	Settings::AddButtonWithIcon(
+		content,
+		rpl::single(u"Python console"_q),
+		st::settingsButton,
+		{ &st::menuIconCustomize }
+	)->addClickHandler([=] {
+		controller->show(Box(ConsoleBox));
+	});
 	Settings::AddButtonWithIcon(
 		content,
 		rpl::single(u"Open plugins folder"_q),

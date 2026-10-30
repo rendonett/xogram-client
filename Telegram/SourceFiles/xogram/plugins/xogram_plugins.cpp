@@ -1026,6 +1026,19 @@ bool ReloadPlugin(const QString &id) {
 	return false;
 }
 
+QString RunConsole(const QString &code) {
+	if (!S().running) {
+		return u"The plugin runtime is not running."_q;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		return QString::fromStdString(
+			CallHost("console", code.toStdString()).cast<std::string>());
+	} catch (const std::exception &e) {
+		return QString::fromUtf8(e.what());
+	}
+}
+
 bool DevMode() {
 	if (!S().running) {
 		return false;

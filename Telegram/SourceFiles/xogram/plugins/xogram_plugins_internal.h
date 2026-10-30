@@ -58,6 +58,7 @@ void ClickSetting(const QString &id, const std::vector<int> &path);
 [[nodiscard]] QStringList PluginLog(const QString &id);
 [[nodiscard]] bool ReloadPlugin(const QString &id);
 [[nodiscard]] bool DevMode();
+[[nodiscard]] QString RunConsole(const QString &code);
 void SetDevMode(bool enabled);
 [[nodiscard]] const std::vector<MenuItem> &MenuItems();
 void MenuClick(const QString &itemId, const QVariantMap &context);

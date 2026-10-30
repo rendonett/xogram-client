@@ -411,6 +411,12 @@ def inspect(path: str) -> dict:
     return d
 
 
+@_safe(default="console failed")
+def console(code: str) -> str:
+    from . import console as _console
+    return _console.run(code)
+
+
 @_safe(default=[])
 def plugin_log(plugin_id: str) -> list:
     return list(manager.logs.get(plugin_id, []))
