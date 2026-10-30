@@ -412,13 +412,60 @@ class MessagesController:
 
     putChats = putUser = putChat = putUsers
 
-    def getUserFull(self, user_id):
+    def getDialogs(self, folder_id: int = 0):
+        """TLRPC.Dialog list; ``dialog.id`` is the Android dialog id, as in TLRPC."""
+        TL = schema().by_name
+        result = tl.ArrayList()
+        for d in native.impl.dialogs(self.currentAccount, int(folder_id or 0)):
+            did = d["id"]
+            if d["type"] == "user":
+                peer = TL["TL_peerUser"](user_id=did)
+            elif d["type"] == "channel":
+                peer = TL["TL_peerChannel"](channel_id=-did)
+            else:
+                peer = TL["TL_peerChat"](chat_id=-did)
+            dialog = TL["TL_dialog"](peer=peer, unread_count=d["unread_count"], pinned=d["pinned"],
+                                     top_message=d["top_message"],
+                                     folder_id=d["folder_id"] or None,
+                                     notify_settings=TL["TL_peerNotifySettings"]())
+            object.__setattr__(dialog, "id", did)
+            result.append(dialog)
+        return result
+
+    def getAllDialogs(self):
+        return self.getDialogs(0) + self.getDialogs(1)
+
+    def getDialog(self, dialog_id):
+        for dialog in self.getAllDialogs():
+            if dialog.id == int(dialog_id):
+                return dialog
         return None
 
-    getChatFull = getUserFull
+    def getUserFull(self, user_id):
+        d = native.impl.peer_full(self.currentAccount, abs(int(user_id)))
+        if not d or d.get("type") != "user":
+            return None
+        TL = schema().by_name
+        return TL["TL_userFull"](id=d["id"], about=d.get("about") or None,
+                                 common_chats_count=d.get("common_chats_count", 0),
+                                 settings=TL["TL_peerSettings"](),
+                                 notify_settings=TL["TL_peerNotifySettings"]())
+
+    def getChatFull(self, chat_id):
+        d = native.impl.peer_full(self.currentAccount, -abs(int(chat_id)))
+        if not d or d.get("type") == "user":
+            return None
+        TL = schema().by_name
+        cls = TL["TL_channelFull"] if d["type"] == "channel" else TL["TL_chatFull"]
+        full = cls(id=-d["id"], about=d.get("about") or "",
+                   notify_settings=TL["TL_peerNotifySettings"]())
+        if "participants_count" in d:
+            full.participants_count = d["participants_count"]
+        return full
 
     def isDialogMuted(self, dialog_id, *args) -> bool:
-        return False
+        d = native.impl.peer_full(self.currentAccount, int(dialog_id))
+        return bool(d and d.get("muted"))
 
     def getPeerId(self, peer) -> int:
         if isinstance(peer, int):

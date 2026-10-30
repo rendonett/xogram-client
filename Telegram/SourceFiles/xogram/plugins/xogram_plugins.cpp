@@ -24,6 +24,11 @@
 #include "data/data_document.h"
 #include "data/data_document_media.h"
 #include "data/data_file_origin.h"
+#include "data/data_folder.h"
+#include "data/notify/data_notify_settings.h"
+#include "dialogs/dialogs_indexed_list.h"
+#include "dialogs/dialogs_main_list.h"
+#include "dialogs/dialogs_row.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
@@ -701,6 +706,58 @@ QString LoadDocument(
 	return QString();
 }
 
+QVariantList DialogsList(int account, int folderId) {
+	auto result = QVariantList();
+	const auto session = SessionByIndex(account);
+	if (!session) {
+		return result;
+	}
+	auto &owner = session->data();
+	const auto folder = folderId ? owner.folderLoaded(FolderId(folderId)) : nullptr;
+	if (folderId && !folder) {
+		return result;
+	}
+	for (const auto &row : *owner.chatsList(folder)->indexed()) {
+		const auto history = row->history();
+		if (!history) {
+			continue;
+		}
+		const auto peer = history->peer;
+		result.push_back(QVariantMap{
+			{ u"id"_q, qint64(DialogId(peer)) },
+			{ u"type"_q, QString::fromLatin1(PeerType(peer)) },
+			{ u"unread_count"_q, history->unreadCount() },
+			{ u"pinned"_q, history->isPinnedDialog(FilterId()) },
+			{ u"folder_id"_q, history->folder() ? int(history->folder()->id()) : 0 },
+			{ u"muted"_q, owner.notifySettings().isMuted(peer) },
+			{ u"top_message"_q, qint64(history->lastMessage()
+				? history->lastMessage()->id.bare
+				: 0) },
+		});
+	}
+	return result;
+}
+
+QVariantMap PeerFull(int account, int64 dialogId) {
+	const auto session = SessionByIndex(account);
+	const auto peer = session ? PeerByDialogId(session, dialogId) : nullptr;
+	if (!peer) {
+		return {};
+	}
+	auto result = QVariantMap{
+		{ u"id"_q, qint64(DialogId(peer)) },
+		{ u"type"_q, QString::fromLatin1(PeerType(peer)) },
+		{ u"about"_q, peer->about() },
+		{ u"muted"_q, session->data().notifySettings().isMuted(peer) },
+	};
+	if (const auto user = peer->asUser()) {
+		result.insert(u"common_chats_count"_q, user->commonChatsCount());
+	} else if (const auto channel = peer->asChannel()) {
+		result.insert(u"participants_count"_q, channel->membersCount());
+	}
+	return result;
+}
+
 PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 	m.def("log", [](const std::string &level, const std::string &tag, const std::string &message) {
 		const auto text = u"Plugin [%1] %2: %3"_q.arg(
@@ -839,6 +896,15 @@ PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 				? DocumentFilePath(document, media)
 				: document->filepath(true);
 		}).toStdString();
+	});
+	m.def("dialogs", [](int account, int folderId) {
+		return FromVariant(OnMainSync([=] {
+			return DialogsList(account, folderId);
+		}));
+	});
+	m.def("peer_full", [](int account, int64 dialogId) -> py::object {
+		const auto map = OnMainSync([=] { return PeerFull(account, dialogId); });
+		return map.isEmpty() ? py::none() : FromVariant(map);
 	});
 	m.def("send_text", &SendText);
 	m.def("send_file", &SendFile);

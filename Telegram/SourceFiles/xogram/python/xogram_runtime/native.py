@@ -108,6 +108,16 @@ except ImportError:
         def document_path(self, account, doc_id):
             return ""
 
+        def dialogs(self, account, folder_id):
+            return [{"id": 5, "type": "user", "unread_count": 2, "pinned": True,
+                     "folder_id": 0, "muted": False, "top_message": 10},
+                    {"id": -7, "type": "channel", "unread_count": 0, "pinned": False,
+                     "folder_id": 0, "muted": True, "top_message": 3}]
+
+        def peer_full(self, account, dialog_id):
+            return {"id": dialog_id, "type": "user" if dialog_id > 0 else "channel",
+                    "about": "bio", "muted": dialog_id < 0, "common_chats_count": 1}
+
         def toast(self, text, kind="info"):
             self.toasts.append(text)
 
