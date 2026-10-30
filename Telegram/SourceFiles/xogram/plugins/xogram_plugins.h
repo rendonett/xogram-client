@@ -87,5 +87,9 @@ void ShowPluginsBox(not_null<Window::SessionController*> controller);
 void InstallFromFile(
 	not_null<Window::SessionController*> controller,
 	const QString &path);
+[[nodiscard]] bool IsPluginFile(const QString &name);
+void ConfirmInstall(
+	not_null<Window::SessionController*> controller,
+	const QString &path);
 
 } // namespace Xogram::Plugins

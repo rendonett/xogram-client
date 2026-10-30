@@ -40,6 +40,9 @@ except ImportError:
         def paths(self):
             return dict(self._paths)
 
+        def language(self):
+            return "en"
+
         def app_version(self):
             return "0.0.0-fake"
 

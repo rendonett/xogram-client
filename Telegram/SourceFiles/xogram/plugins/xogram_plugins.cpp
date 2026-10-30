@@ -24,6 +24,7 @@
 #include "data/data_user.h"
 #include "history/history.h"
 #include "history/history_item.h"
+#include "lang/lang_keys.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
@@ -481,6 +482,7 @@ PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 		return result;
 	});
 	m.def("app_version", [] { return std::string(AppVersionStr); });
+	m.def("language", [] { return Lang::Id().toStdString(); });
 	m.def("call_on_main", [](py::function fn, int delayMs) {
 		const auto held = Hold(std::move(fn));
 		const auto run = [=] {

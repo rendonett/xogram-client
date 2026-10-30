@@ -13,7 +13,7 @@ import types
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import native, scope
+from . import elyx, native, scope
 
 ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{1,31}$")
 PLUGIN_EXTENSIONS = (".plugin", ".py")
@@ -59,13 +59,18 @@ class PluginInfo:
     android_only: bool = False
     instance: Any = None
     module: Any = None
+    kind: str = "single"          # "single" (.plugin / .py) or "elyx"
+    root: str = ""                # extracted Elyx directory
+    refmap: dict = field(default_factory=dict)
+    metainfo: dict = field(default_factory=dict)
+    sys_paths: list = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return {
             "id": self.id, "name": self.name, "description": self.description,
             "author": self.author, "version": self.version, "icon": self.icon,
             "path": self.path, "enabled": self.enabled, "loaded": self.loaded,
-            "error": self.error, "android_only": self.android_only,
+            "error": self.error, "android_only": self.android_only, "kind": self.kind,
             "has_settings": bool(self.instance is not None and _overrides(
                 self.instance, "create_settings")),
         }
@@ -107,6 +112,42 @@ def parse_metadata(source: str, path: str = "") -> PluginInfo:
     info.requirements = [str(r) for r in reqs] if isinstance(reqs, (list, tuple)) else [str(reqs)]
     info.android_only = any(m in source for m in ANDROID_MARKERS)
     return info
+
+
+def elyx_info(refmap: dict, meta: dict, path: str, root: str = "") -> PluginInfo:
+    pid = meta.get("id")
+    if not isinstance(pid, str) or not ID_RE.match(pid):
+        raise PluginError("metainfo id is missing or invalid")
+    if not meta.get("name"):
+        raise PluginError("metainfo name is missing")
+    info = PluginInfo(id=pid, name=str(meta["name"]), path=path, kind="elyx", root=root,
+                      refmap=dict(refmap or {}), metainfo=dict(meta))
+    for key in ("description", "author", "version", "icon", "app_version",
+                "min_version", "sdk_version"):
+        if meta.get(key) is not None:
+            setattr(info, key, str(meta[key]))
+    info.requirements = elyx.requirements_list(meta.get("requirements"))
+    return info
+
+
+def _source_files(root: str):
+    for base, _, files in os.walk(root):
+        for f in files:
+            if f.endswith(".py"):
+                yield os.path.join(base, f)
+
+
+def _scan_android(info: PluginInfo):
+    if info.kind != "elyx":
+        return
+    for path in _source_files(info.root):
+        try:
+            with open(path, encoding="utf-8") as f:
+                if any(m in f.read() for m in ANDROID_MARKERS):
+                    info.android_only = True
+                    return
+        except (OSError, UnicodeDecodeError):
+            continue
 
 
 class HookRegistry:
@@ -192,13 +233,18 @@ class Manager:
 
     def discover(self):
         for entry in sorted(os.listdir(self.plugins_dir)):
-            if not entry.endswith(PLUGIN_EXTENSIONS):
-                continue
             path = os.path.join(self.plugins_dir, entry)
+            is_elyx = elyx.is_plugin_dir(path)
+            if not is_elyx and not entry.endswith(PLUGIN_EXTENSIONS):
+                continue
             try:
-                with open(path, encoding="utf-8") as f:
-                    info = parse_metadata(f.read(), path)
-            except (OSError, PluginError) as e:
+                if is_elyx:
+                    info = elyx_info(*elyx.read_dir_meta(path), path, path)
+                    _scan_android(info)
+                else:
+                    with open(path, encoding="utf-8") as f:
+                        info = parse_metadata(f.read(), path)
+            except (OSError, PluginError, ValueError) as e:
                 native.log("error", "plugins", f"{entry}: {e}")
                 continue
             if info.id in self.plugins:
@@ -211,18 +257,50 @@ class Manager:
             if info.enabled and not info.loaded:
                 self.load(info)
 
+    def _prepare_elyx(self, info: PluginInfo, module_name: str):
+        """Environment, sys.path and the package for an Elyx plugin."""
+        root = os.path.realpath(info.root)
+        locale = (getattr(native.impl, "language", lambda: "en")() or "en").split("-")[0]
+        env = elyx.make_environment(info.id, root, info.refmap, info.metainfo, locale)
+        info.description = elyx.resolve_placeholders(info.description, env)
+        elyx.ENVIRONMENTS[root] = env
+        lib_dir = os.path.join(self.data_dir, "elyx-libs", info.id)
+        info.sys_paths = elyx.extract_wheels(root, info.refmap, lib_dir) + elyx.module_roots(root, info.refmap)
+        for p in reversed(info.sys_paths):
+            if p not in sys.path:
+                sys.path.insert(0, p)
+        if "ElyxPlugins" not in sys.modules:
+            pkg = types.ModuleType("ElyxPlugins")
+            pkg.__path__ = []
+            sys.modules["ElyxPlugins"] = pkg
+        package = types.ModuleType(module_name)
+        package.__path__ = [root]
+        sys.modules[module_name] = package
+        main = os.path.join(root, info.refmap.get("main") or "main.py")
+        if not os.path.isfile(main):
+            raise PluginError(f"entry module {info.refmap.get('main') or 'main.py'} not found")
+        return main
+
     def load(self, info: PluginInfo) -> bool:
         from base_plugin import BasePlugin
         info.error = ""
         try:
-            with open(info.path, encoding="utf-8") as f:
-                source = f.read()
             self._ensure_requirements(info)
-            module_name = f"xogram_plugin_{info.id.replace('-', '_')}"
+            if info.kind == "elyx":
+                package_name = f"ElyxPlugins.{info.id}"
+                path = self._prepare_elyx(info, package_name)
+                module_name = f"{package_name}.main"
+            else:
+                path = info.path
+                module_name = f"xogram_plugin_{info.id.replace('-', '_')}"
+            with open(path, encoding="utf-8") as f:
+                source = f.read()
             module = types.ModuleType(module_name)
-            module.__file__ = info.path
+            module.__file__ = path
+            if info.kind == "elyx":
+                module.__package__ = module_name.rsplit(".", 1)[0]
             sys.modules[module_name] = module
-            exec(compile(source, info.path, "exec"), module.__dict__)
+            exec(compile(source, path, "exec"), module.__dict__)
             # Plugins assign __name__ (their display name), which becomes the
             # __module__ of classes defined after it.
             own = {module_name, module.__dict__.get("__name__")}
@@ -264,6 +342,17 @@ class Manager:
             del self.menu_items[item_id]
         if info.module is not None:
             sys.modules.pop(info.module.__name__, None)
+        if info.kind == "elyx":
+            root = os.path.realpath(info.root)
+            elyx.ENVIRONMENTS.pop(root, None)
+            for p in info.sys_paths:
+                while p in sys.path:
+                    sys.path.remove(p)
+            elyx.purge_modules(info.sys_paths)
+            prefix = f"ElyxPlugins.{info.id}"
+            for name in [n for n in sys.modules if n == prefix or n.startswith(prefix + ".")]:
+                del sys.modules[name]
+            info.sys_paths = []
         info.instance = info.module = None
         info.loaded = False
 
@@ -303,22 +392,42 @@ class Manager:
             self.unload(info)
         return True
 
+    def _remove_files(self, info: PluginInfo):
+        try:
+            if info.kind == "elyx":
+                shutil.rmtree(info.root, ignore_errors=True)
+            else:
+                os.remove(info.path)
+        except OSError:
+            pass
+
     def install(self, source_path: str) -> PluginInfo:
-        with open(source_path, encoding="utf-8") as f:
-            source = f.read()
-        info = parse_metadata(source, source_path)
+        archive = elyx.is_archive(source_path)
+        if archive:
+            try:
+                refmap, meta = elyx.read_archive_meta(source_path)
+            except Exception as e:  # noqa: BLE001 — zip / yaml / json errors
+                raise PluginError(f"bad Elyx archive: {e}") from None
+            info = elyx_info(refmap, meta, source_path)
+        else:
+            with open(source_path, encoding="utf-8") as f:
+                source = f.read()
+            info = parse_metadata(source, source_path)
         old = self.plugins.get(info.id)
         if old is not None:
             if old.loaded:
                 self.unload(old)
             if os.path.abspath(old.path) != os.path.abspath(source_path):
-                try:
-                    os.remove(old.path)
-                except OSError:
-                    pass
-        dest = os.path.join(self.plugins_dir, info.id + ".plugin")
-        if os.path.abspath(dest) != os.path.abspath(source_path):
-            shutil.copyfile(source_path, dest)
+                self._remove_files(old)
+        if archive:
+            dest = os.path.join(self.plugins_dir, info.id)
+            elyx.extract(source_path, dest)
+            info.root = dest
+            _scan_android(info)
+        else:
+            dest = os.path.join(self.plugins_dir, info.id + ".plugin")
+            if os.path.abspath(dest) != os.path.abspath(source_path):
+                shutil.copyfile(source_path, dest)
         info.path = dest
         info.enabled = True
         self._state["enabled"][info.id] = True
@@ -333,11 +442,11 @@ class Manager:
             return
         if info.loaded:
             self.unload(info)
-        for path in (info.path, self.settings_path(plugin_id)):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+        self._remove_files(info)
+        try:
+            os.remove(self.settings_path(plugin_id))
+        except OSError:
+            pass
         self._state["enabled"].pop(plugin_id, None)
         self._save_state()
 

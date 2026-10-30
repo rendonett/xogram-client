@@ -40,6 +40,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ui/boxes/plugin_info_box.h"
+#include "xogram/plugins/xogram_plugins.h"
 #include <QtCore/QFile>
 
 
@@ -257,6 +258,15 @@ void ResolveDocument(
 
 	const auto media = document->createMediaView();
 	const auto openPluginInfo = [&] {
+		if (controller
+			&& Xogram::Plugins::IsPluginFile(document->filename())
+			&& !document->filename().endsWith(u".plugin"_q, Qt::CaseInsensitive)
+			&& !document->filepath(true).isEmpty()) {
+			Xogram::Plugins::ConfirmInstall(
+				controller,
+				document->location(true).name());
+			return true;
+		}
 		if (document->size >= Images::kReadBytesLimit) {
 			return false;
 		}

@@ -303,11 +303,15 @@ def install(path: str) -> dict:
 @_safe(default={})
 def inspect(path: str) -> dict:
     """Metadata of a .plugin file without installing it."""
-    from .plugins import parse_metadata
+    from . import elyx
+    from .plugins import elyx_info, parse_metadata
     try:
-        with open(path, encoding="utf-8") as f:
-            info = parse_metadata(f.read(), path)
-    except (OSError, PluginError, UnicodeDecodeError) as e:
+        if elyx.is_archive(path):
+            info = elyx_info(*elyx.read_archive_meta(path), path)
+        else:
+            with open(path, encoding="utf-8") as f:
+                info = parse_metadata(f.read(), path)
+    except (OSError, PluginError, UnicodeDecodeError, ValueError) as e:
         return {"error": str(e)}
     d = info.as_dict()
     installed = manager.plugins.get(info.id)

@@ -350,7 +350,7 @@ void PluginsBox(
 		FileDialog::GetOpenPath(
 			box.get(),
 			u"Choose a plugin"_q,
-			u"Plugins (*.plugin *.py);;All files (*)"_q,
+			u"Plugins (*.plugin *.py *.elyx *.eaf *.zip);;All files (*)"_q,
 			crl::guard(box, [=](FileDialog::OpenResult &&result) {
 				if (!result.paths.isEmpty()) {
 					InstallFromFile(controller, result.paths.front());
@@ -495,6 +495,56 @@ void InstallFromFile(
 	} else {
 		ShowToast(u"Plugin install failed: %1"_q.arg(result[u"error"_q].toString()));
 	}
+}
+
+bool IsPluginFile(const QString &name) {
+	const auto lower = name.toLower();
+	return lower.endsWith(u".plugin"_q)
+		|| lower.endsWith(u".elyx"_q)
+		|| lower.endsWith(u".eaf"_q)
+		|| lower.endsWith(u".elyx.zip"_q)
+		|| lower.endsWith(u".eaf.zip"_q);
+}
+
+void ConfirmInstall(
+		not_null<Window::SessionController*> controller,
+		const QString &path) {
+	const auto info = InspectPlugin(path);
+	if (info.isEmpty() || info.contains(u"error"_q)) {
+		ShowToast(u"Not a valid plugin: %1"_q.arg(info[u"error"_q].toString()));
+		return;
+	}
+	auto lines = QStringList{
+		u"%1 %2"_q.arg(info[u"name"_q].toString(), info[u"version"_q].toString()),
+	};
+	if (!info[u"author"_q].toString().isEmpty()) {
+		lines.push_back(u"by %1"_q.arg(info[u"author"_q].toString()));
+	}
+	if (!info[u"description"_q].toString().isEmpty()) {
+		lines.push_back(QString());
+		lines.push_back(info[u"description"_q].toString());
+	}
+	const auto installed = info[u"installed_version"_q].toString();
+	if (!installed.isEmpty()) {
+		lines.push_back(QString());
+		lines.push_back(u"Installed version: %1"_q.arg(installed));
+	}
+	if (info[u"android_only"_q].toBool()) {
+		lines.push_back(QString());
+		lines.push_back(u"Some features rely on Android APIs and won't work in xogram."_q);
+	}
+	lines.push_back(QString());
+	lines.push_back(u"Plugins run with full access to your account. "
+		"Install only plugins you trust."_q);
+	controller->show(Ui::MakeConfirmBox({
+		.text = lines.join('\n'),
+		.confirmed = [=](Fn<void()> close) {
+			InstallFromFile(controller, path);
+			close();
+		},
+		.confirmText = installed.isEmpty() ? u"Install"_q : u"Update"_q,
+		.title = u"Install plugin"_q,
+	}));
 }
 
 void FillMessageMenu(
