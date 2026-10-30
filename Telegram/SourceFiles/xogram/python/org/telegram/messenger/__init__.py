@@ -323,18 +323,71 @@ class SendMessagesHelper:
         return SendMessageParams()
 
 
-class NotificationCenter:
-    @staticmethod
-    def getInstance(account):
-        from client_utils import get_notification_center
-        return get_notification_center(account)
+class _EventIds(type):
+    """``NotificationCenter.someEvent`` -> a stable int id, as on Android."""
+
+    _ids: dict = {}
+
+    def __getattr__(cls, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return cls._ids.setdefault(name, 1000 + len(cls._ids))
+
+
+class NotificationCenter(metaclass=_EventIds):
+    """Observers per account. xogram posts ``didReceiveNewMessages``;
+    plugins can talk to each other through ``postNotificationName``."""
+
+    _instances: dict = {}
+
+    def __init__(self, account):
+        self.currentAccount = account
+        self._observers: dict = {}
+
+    @classmethod
+    def getInstance(cls, account):
+        if account not in cls._instances:
+            cls._instances[account] = cls(account)
+        return cls._instances[account]
+
+    @classmethod
+    def getGlobalInstance(cls):
+        return cls.getInstance(-1)
+
+    def addObserver(self, observer, event_id):
+        bucket = self._observers.setdefault(event_id, [])
+        if observer not in bucket:
+            bucket.append(observer)
+            self._hooks_changed()
+
+    def removeObserver(self, observer, event_id):
+        bucket = self._observers.get(event_id, [])
+        if observer in bucket:
+            bucket.remove(observer)
+            self._hooks_changed()
 
     @staticmethod
-    def getGlobalInstance():
-        return NotificationCenter.getInstance(0)
+    def _hooks_changed():
+        from xogram_runtime import host
+        if host.manager is not None:
+            host.manager.push_hooks()
 
-    def __class_getitem__(cls, item):
-        return cls
+    def hasObservers(self, event_id) -> bool:
+        return bool(self._observers.get(event_id))
+
+    def postNotificationName(self, event_id, *args):
+        for observer in list(self._observers.get(event_id, [])):
+            try:
+                observer.didReceivedNotification(event_id, self.currentAccount, list(args))
+            except Exception:  # noqa: BLE001
+                import traceback
+                native.log("error", "NotificationCenter", traceback.format_exc())
+
+    postNotificationNameOnUIThread = postNotificationName
+
+    @classmethod
+    def any_observers(cls, event_id) -> bool:
+        return any(i.hasObservers(event_id) for i in cls._instances.values())
 
 
 def __getattr__(name):

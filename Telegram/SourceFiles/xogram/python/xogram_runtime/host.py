@@ -219,6 +219,22 @@ def _filter_message(account: int, message):
                              account, message, "message")
 
 
+def _notify_new_message(account: int, update):
+    """NotificationCenter.didReceiveNewMessages(dialog_id, [MessageObject], scheduled)."""
+    from org.telegram.messenger import MessageObject, NotificationCenter
+    event = NotificationCenter.didReceiveNewMessages
+    if not NotificationCenter.any_observers(event):
+        return
+    if type(update).__name__ not in ("TL_updateNewMessage", "TL_updateNewChannelMessage"):
+        return
+    message = update.message
+    obj = MessageObject(account, message)
+    obj._dialog_id = message.dialog_id
+    center = NotificationCenter.getInstance(account)
+    native.call_on_main(lambda: center.postNotificationName(
+        event, message.dialog_id, tl.ArrayList([obj]), False), 1)
+
+
 def _process_update(account: int, update):
     """on_update_hook + message filter for one update: (dropped, update, changed)."""
     uname = type(update).__name__
@@ -237,6 +253,7 @@ def _process_update(account: int, update):
         if modified:
             update.message = message
             changed = True
+        _notify_new_message(account, update)
     return False, update, changed
 
 

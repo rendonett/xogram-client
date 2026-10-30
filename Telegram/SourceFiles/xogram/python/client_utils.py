@@ -431,7 +431,10 @@ get_file_loader = _unsupported_getter("FileLoader")
 get_secret_chat_helper = _unsupported_getter("SecretChatHelper")
 get_download_controller = _unsupported_getter("DownloadController")
 get_notifications_settings = _unsupported_getter("NotificationsSettings")
-get_notification_center = _unsupported_getter("NotificationCenter")
+def get_notification_center(account: Optional[int] = None):
+    from org.telegram.messenger import NotificationCenter
+    return NotificationCenter.getInstance(_account(account, "get_notification_center"))
+
 get_media_controller = _unsupported_getter("MediaController", has_account=False)
 
 

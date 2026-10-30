@@ -726,7 +726,7 @@ class Manager:
         native.impl.set_hooks({
             "requests": sorted(requests),
             "updates": bool(self.hooks.exact or self.hooks.substring or self.hooks.incoming_messages
-                            or audit.ENABLED),
+                            or audit.ENABLED or _observes_messages()),
             "send_message": bool(self.hooks.send_message),
         })
 
@@ -812,6 +812,12 @@ class Manager:
             })
         items.sort(key=lambda x: -x["priority"])
         native.impl.set_menu_items(items)
+
+
+def _observes_messages() -> bool:
+    messenger = sys.modules.get("org.telegram.messenger")
+    center = getattr(messenger, "NotificationCenter", None) if messenger else None
+    return bool(center and center.any_observers(center.didReceiveNewMessages))
 
 
 def _python_executable() -> str:
