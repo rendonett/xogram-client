@@ -46,6 +46,7 @@ notesNewIconOver: icon {{ "xogram/notes_new-24x24", menuIconFgOver }};
 notesSettingsIcon: icon {{ "menu/settings", menuIconFg }};
 notesSettingsIconOver: icon {{ "menu/settings", menuIconFgOver }};
 notesCloseIcon: icon {{ "info/info_close", menuIconFg }};
+notesSendIcon: icon {{ "menu/send", menuIconFg }};
 notesCloseIconOver: icon {{ "info/info_close", menuIconFgOver }};
 
 notesTitleFont: font(14px semibold);

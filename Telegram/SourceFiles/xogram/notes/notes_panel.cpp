@@ -4,9 +4,21 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/notes/notes_panel.h"
 
+#include "xogram/notes/notes_markdown.h"
 #include "xogram/notes/notes_settings.h"
 
+#include "api/api_common.h"
+#include "apiwrap.h"
 #include "base/timer.h"
+#include "chat_helpers/compose/compose_show.h"
+#include "data/data_peer.h"
+#include "data/data_session.h"
+#include "data/data_thread.h"
+#include "history/history.h"
+#include "history/view/history_view_schedule_box.h"
+#include "main/main_session.h"
+#include "menu/menu_send.h"
+#include "window/window_peer_menu.h"
 #include "core/file_utilities.h"
 #include "settings/settings_common.h"
 #include "ui/abstract_button.h"
@@ -1965,6 +1977,14 @@ private:
 	void renameCurrent(const QString &title);
 
 	void showMenu(const QString &rel, bool dir, QPoint global);
+	void showSendMenu();
+	[[nodiscard]] QString textToSend() const;
+	void chooseAndSend(bool scheduled);
+	void schedule(not_null<Data::Thread*> thread, const QString &markdown);
+	void send(
+		not_null<Data::Thread*> thread,
+		const QString &markdown,
+		Api::SendOptions options);
 	void newNote();
 	void newFolder();
 	bool rename(const QString &rel, QString name);
@@ -1978,6 +1998,7 @@ private:
 
 	object_ptr<ToolButton> _treeToggle;
 	object_ptr<ToolButton> _new;
+	object_ptr<ToolButton> _send;
 	object_ptr<ToolButton> _settings;
 	object_ptr<ToolButton> _close;
 	object_ptr<ToolButton> _treeNew;
@@ -2018,6 +2039,7 @@ Panel::Panel(
 , _controller(controller)
 , _treeToggle(this, st::notesIconNotesTree, st::notesHeaderButtonSize)
 , _new(this, st::notesIconNotesNew, st::notesHeaderButtonSize)
+, _send(this, st::notesSendIcon, st::notesHeaderButtonSize)
 , _settings(this, st::notesSettingsIcon, st::notesHeaderButtonSize)
 , _close(this, st::notesCloseIcon, st::notesHeaderButtonSize)
 , _treeNew(this, st::notesIconNotesNew, st::notesToolButtonSize)
@@ -2037,6 +2059,8 @@ Panel::Panel(
 
 	_treeToggle->setToolTip(u"Show or hide the list"_q);
 	_new->setToolTip(u"New note"_q);
+	_send->setToolTip(u"Send the note (or the selected text) to a chat"_q);
+	_send->setClickedCallback([=] { showSendMenu(); });
 	_settings->setToolTip(u"Notes settings"_q);
 	_close->setToolTip(u"Close notes"_q);
 	_treeNew->setToolTip(u"New note"_q);
@@ -2271,6 +2295,7 @@ void Panel::applyAppearance() {
 	for (const auto button : {
 			_treeToggle.data(),
 			_new.data(),
+			_send.data(),
 			_settings.data(),
 			_close.data(),
 			_treeNew.data(),
@@ -2307,7 +2332,8 @@ void Panel::updateGeometries() {
 	_treeToggle->moveToLeft(left + skip, buttonTop);
 	_close->moveToRight(skip, buttonTop);
 	_settings->moveToRight(skip + _close->width(), buttonTop);
-	_new->moveToRight(skip + _close->width() + _settings->width(), buttonTop);
+	const auto rightButtons = skip + _close->width() + _settings->width();
+	_new->moveToRight(rightButtons, buttonTop);
 	_treeToggle->setActive(treeShown());
 
 	const auto tree = treeShown();
@@ -2320,6 +2346,10 @@ void Panel::updateGeometries() {
 		button->setVisible(tree);
 	}
 	_new->setVisible(!tree);
+	_send->setVisible(!_current.isEmpty());
+	_send->moveToRight(
+		rightButtons + (tree ? 0 : _new->width()),
+		buttonTop);
 	_treeScroll->setVisible(tree);
 	if (tree) {
 		const auto top = header + (treeHeader - st::notesToolButtonSize) / 2;
@@ -2462,8 +2492,11 @@ void Panel::paintEvent(QPaintEvent *e) {
 	const auto titleLeft = _treeToggle->x()
 		+ _treeToggle->width()
 		+ st::notesHeaderSkip;
-	const auto titleRight = (_new->isVisible() ? _new->x() : _settings->x())
-		- st::notesHeaderSkip;
+	const auto titleRight = (_send->isVisible()
+		? _send->x()
+		: _new->isVisible()
+		? _new->x()
+		: _settings->x()) - st::notesHeaderSkip;
 	if (titleRight > titleLeft) {
 		const auto folder = ParentOf(_current);
 		const auto name = _current.isEmpty() ? u"Notes"_q : Title(_current);
@@ -2718,6 +2751,97 @@ void Panel::showMenu(const QString &rel, bool dir, QPoint global) {
 		}, &st::menuIconDelete);
 	}
 	_menu->popup(global);
+}
+
+QString Panel::textToSend() const {
+	const auto cursor = _editor->textCursor();
+	return cursor.hasSelection()
+		? cursor.selectedText().replace(QChar::ParagraphSeparator, QChar('\n'))
+		: _editor->toPlainText();
+}
+
+void Panel::showSendMenu() {
+	saveNow();
+	if (textToSend().trimmed().isEmpty()) {
+		_controller->showToast(u"The note is empty"_q);
+		return;
+	}
+	const auto selection = _editor->textCursor().hasSelection();
+	const auto saved = [=]() -> not_null<Data::Thread*> {
+		const auto session = &_controller->session();
+		return session->data().history(session->userPeerId());
+	};
+	_menu = base::make_unique_q<Ui::PopupMenu>(
+		this,
+		st::popupMenuWithIcons);
+	_menu->addAction(
+		selection ? u"Send selection to Saved Messages"_q : u"Send to Saved Messages"_q,
+		[=] { send(saved(), textToSend(), {}); },
+		&st::menuIconSavedMessages);
+	_menu->addAction(u"Remind me in Saved Messages…"_q, [=] {
+		schedule(saved(), textToSend());
+	}, &st::menuIconSchedule);
+	_menu->addSeparator();
+	_menu->addAction(u"Send to a chat…"_q, [=] {
+		chooseAndSend(false);
+	}, &st::menuIconForward);
+	_menu->addAction(u"Schedule to a chat…"_q, [=] {
+		chooseAndSend(true);
+	}, &st::menuIconSchedule);
+	_menu->popup(_send->mapToGlobal(QPoint(0, _send->height())));
+}
+
+void Panel::chooseAndSend(bool scheduled) {
+	const auto markdown = textToSend();
+	const auto weak = base::make_weak(this);
+	Window::ShowChooseRecipientBox(
+		_controller,
+		[=](not_null<Data::Thread*> thread) {
+			if (const auto strong = weak.get()) {
+				if (scheduled) {
+					strong->schedule(thread, markdown);
+				} else {
+					strong->send(thread, markdown, {});
+				}
+			}
+			return true;
+		},
+		rpl::single(scheduled ? u"Schedule the note to…"_q : u"Send the note to…"_q));
+}
+
+void Panel::schedule(not_null<Data::Thread*> thread, const QString &markdown) {
+	const auto self = thread->peer()->isSelf();
+	const auto details = SendMenu::Details{
+		.type = self ? SendMenu::Type::Reminder : SendMenu::Type::Scheduled,
+	};
+	_controller->show(HistoryView::PrepareScheduleBox(
+		this,
+		_controller->uiShow(),
+		details,
+		[=](Api::SendOptions options) { send(thread, markdown, options); }));
+}
+
+void Panel::send(
+		not_null<Data::Thread*> thread,
+		const QString &markdown,
+		Api::SendOptions options) {
+	const auto text = MarkdownToTelegram(markdown);
+	if (text.text.trimmed().isEmpty()) {
+		return;
+	}
+	auto message = Api::MessageToSend(Api::SendAction(thread, options));
+	message.textWithTags = TextWithTags{
+		text.text,
+		TextUtilities::ConvertEntitiesToTextTags(text.entities),
+	};
+	message.webPage.removed = true;
+	thread->session().api().sendMessage(std::move(message));
+	const auto name = thread->peer()->isSelf()
+		? u"Saved Messages"_q
+		: thread->peer()->name();
+	_controller->showToast(options.scheduled
+		? u"Scheduled to %1"_q.arg(name)
+		: u"Sent to %1"_q.arg(name));
 }
 
 void Panel::newNote() {

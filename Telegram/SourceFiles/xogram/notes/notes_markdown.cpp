@@ -1,0 +1,200 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+#include "xogram/notes/notes_markdown.h"
+
+#include <QtCore/QRegularExpression>
+
+namespace Xogram::Notes {
+namespace {
+
+class Builder final {
+public:
+	void appendPlain(const QString &text) {
+		_result.text.append(text);
+	}
+
+	void appendInline(const QString &text) {
+		static const auto token = QRegularExpression(
+			u"\\\\[\\\\`*_{}\\[\\]()#+\\-.!~=|>]"
+			"|`([^`]+)`"
+			"|!?\\[\\[([^\\]|]+)(?:\\|([^\\]]+))?\\]\\]"
+			"|\\[([^\\]]+)\\]\\(([^)\\s]+)\\)"
+			"|(\\*\\*|__)(?=\\S)(.+?)(?<=\\S)\\6"
+			"|~~(?=\\S)(.+?)(?<=\\S)~~"
+			"|==(?=\\S)(.+?)(?<=\\S)=="
+			"|(?<![\\*\\w])([*_])(?=\\S)([^*_]+?)(?<=\\S)\\10(?![\\*\\w])"_q);
+		auto from = 0;
+		auto it = token.globalMatch(text);
+		while (it.hasNext()) {
+			const auto m = it.next();
+			appendPlain(text.mid(from, m.capturedStart() - from));
+			from = int(m.capturedEnd());
+			const auto whole = m.captured();
+			if (whole.startsWith('\\')) {
+				appendPlain(whole.mid(1));
+			} else if (m.capturedLength(1)) {
+				wrap(EntityType::Code, [&] { appendPlain(m.captured(1)); });
+			} else if (m.capturedLength(2)) {
+				appendPlain(m.capturedLength(3)
+					? m.captured(3)
+					: m.captured(2).section('/', -1));
+			} else if (m.capturedLength(4)) {
+				wrap(EntityType::CustomUrl, [&] {
+					appendInline(m.captured(4));
+				}, m.captured(5));
+			} else if (m.capturedLength(7)) {
+				wrap(EntityType::Bold, [&] { appendInline(m.captured(7)); });
+			} else if (m.capturedLength(8)) {
+				wrap(EntityType::StrikeOut, [&] { appendInline(m.captured(8)); });
+			} else if (m.capturedLength(9)) {
+				wrap(EntityType::Underline, [&] { appendInline(m.captured(9)); });
+			} else if (m.capturedLength(11)) {
+				wrap(EntityType::Italic, [&] { appendInline(m.captured(11)); });
+			} else {
+				appendPlain(whole);
+			}
+		}
+		appendPlain(text.mid(from));
+	}
+
+	template <typename Callback>
+	void wrap(EntityType type, Callback &&callback, const QString &data = {}) {
+		const auto start = int(_result.text.size());
+		callback();
+		const auto length = int(_result.text.size()) - start;
+		if (length > 0) {
+			_result.entities.push_back({ type, start, length, data });
+		}
+	}
+
+	[[nodiscard]] int size() const {
+		return int(_result.text.size());
+	}
+
+	void add(EntityType type, int start, int length, const QString &data = {}) {
+		if (length > 0) {
+			_result.entities.push_back({ type, start, length, data });
+		}
+	}
+
+	[[nodiscard]] TextWithEntities finish() {
+		while (_result.text.endsWith('\n')) {
+			_result.text.chop(1);
+		}
+		const auto size = int(_result.text.size());
+		auto &entities = _result.entities;
+		for (auto i = entities.begin(); i != entities.end();) {
+			const auto till = std::min(i->offset() + i->length(), size);
+			if (i->offset() >= size || till <= i->offset()) {
+				i = entities.erase(i);
+			} else {
+				i->shrinkFromRight(i->offset() + i->length() - till);
+				++i;
+			}
+		}
+		std::stable_sort(entities.begin(), entities.end(), [](
+				const EntityInText &a,
+				const EntityInText &b) {
+			return (a.offset() < b.offset())
+				|| (a.offset() == b.offset() && a.length() > b.length());
+		});
+		return std::move(_result);
+	}
+
+private:
+	TextWithEntities _result;
+
+};
+
+} // namespace
+
+TextWithEntities MarkdownToTelegram(const QString &markdown) {
+	static const auto fence = QRegularExpression(u"^\\s*(```|~~~)\\s*(\\S*)"_q);
+	static const auto heading = QRegularExpression(u"^#{1,6}\\s+(.*)$"_q);
+	static const auto rule = QRegularExpression(u"^\\s*([-*_])(\\s*\\1){2,}\\s*$"_q);
+	static const auto quote = QRegularExpression(u"^\\s*>\\s?(.*)$"_q);
+	static const auto check = QRegularExpression(
+		u"^(\\s*)[-*+]\\s+\\[([ xX])\\]\\s+(.*)$"_q);
+	static const auto bullet = QRegularExpression(u"^(\\s*)[-*+]\\s+(.*)$"_q);
+	static const auto comment = QRegularExpression(u"%%.*?%%"_q);
+
+	auto builder = Builder();
+	auto lines = markdown;
+	lines.replace(comment, QString());
+	lines.replace(u"\r\n"_q, u"\n"_q);
+	auto inCode = false;
+	auto codeStart = 0;
+	auto language = QString();
+	auto quoteStart = -1;
+	const auto closeQuote = [&] {
+		if (quoteStart >= 0) {
+			const auto end = builder.size() - 1; // without the line break
+			builder.add(EntityType::Blockquote, quoteStart, end - quoteStart);
+			quoteStart = -1;
+		}
+	};
+	for (const auto &line : lines.split('\n')) {
+		if (const auto m = fence.match(line); m.hasMatch()) {
+			if (!inCode) {
+				closeQuote();
+				inCode = true;
+				codeStart = builder.size();
+				language = m.captured(2);
+			} else {
+				inCode = false;
+				builder.add(
+					EntityType::Pre,
+					codeStart,
+					builder.size() - codeStart - 1,
+					language);
+			}
+			continue;
+		} else if (inCode) {
+			builder.appendPlain(line + '\n');
+			continue;
+		}
+		const auto quoted = quote.match(line);
+		if (!quoted.hasMatch()) {
+			closeQuote();
+		} else if (quoteStart < 0) {
+			quoteStart = builder.size();
+		}
+		const auto body = quoted.hasMatch() ? quoted.captured(1) : line;
+		if (const auto m = heading.match(body); m.hasMatch()) {
+			builder.wrap(EntityType::Bold, [&] {
+				builder.appendInline(m.captured(1));
+			});
+		} else if (rule.match(body).hasMatch()) {
+			builder.appendPlain(u"———"_q);
+		} else if (const auto m = check.match(body); m.hasMatch()) {
+			const auto done = (m.captured(2) != u" "_q);
+			builder.appendPlain(m.captured(1) + (done ? u"☑ "_q : u"☐ "_q));
+			if (done) {
+				builder.wrap(EntityType::StrikeOut, [&] {
+					builder.appendInline(m.captured(3));
+				});
+			} else {
+				builder.appendInline(m.captured(3));
+			}
+		} else if (const auto m = bullet.match(body); m.hasMatch()) {
+			builder.appendPlain(m.captured(1) + u"• "_q);
+			builder.appendInline(m.captured(2));
+		} else {
+			builder.appendInline(body);
+		}
+		builder.appendPlain(u"\n"_q);
+	}
+	closeQuote();
+	if (inCode) {
+		builder.add(
+			EntityType::Pre,
+			codeStart,
+			builder.size() - codeStart - 1,
+			language);
+	}
+	return builder.finish();
+}
+
+} // namespace Xogram::Notes
