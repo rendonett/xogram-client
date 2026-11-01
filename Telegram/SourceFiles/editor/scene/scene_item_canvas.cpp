@@ -64,7 +64,14 @@ void ItemCanvas::applyBrush(const QColor &color, float size, Brush::Tool tool) {
 	const auto extra = (tool == Brush::Tool::Arrow)
 		? arrowHeadLength()
 		: 0.;
-	const auto margin = width + extra;
+	auto margin = width + extra;
+	if (tool == Brush::Tool::Pen) {
+		if (const auto custom = Xogram::EditorExt::ActiveBrush()) {
+			margin = size * (custom->sizeScale * 0.75
+				+ custom->scatter
+				+ custom->glow * 1.5) + 4.;
+		}
+	}
 	_brushMargins = QMarginsF(margin, margin, margin, margin);
 }
 
@@ -207,7 +214,18 @@ void ItemCanvas::renderSegment(
 	_rectToUpdate |= outline.boundingRect() + _brushMargins;
 }
 
+bool ItemCanvas::customBrushActive() const {
+	return _custom.active();
+}
+
 void ItemCanvas::drawIncrementalStroke() {
+	if (customBrushActive()) {
+		for (; _customIndex < int(_currentStroke.size()); ++_customIndex) {
+			const auto &point = _currentStroke[_customIndex];
+			_rectToUpdate |= _custom.add(point.pos, point.time);
+		}
+		return;
+	}
 	if (_currentStroke.size() < 2) {
 		return;
 	}
@@ -366,6 +384,20 @@ void ItemCanvas::handleMousePressEvent(
 	_contentRect = QRectF(_lastPoint, _lastPoint) + _brushMargins;
 	_drawing = true;
 	_dragging = false;
+	_customBrush = std::nullopt;
+	if (_brushData.tool == Brush::Tool::Pen) {
+		if (const auto custom = Xogram::EditorExt::ActiveBrush()) {
+			_customBrush = *custom;
+			_custom.begin(
+				_p.get(),
+				*custom,
+				_brushData.color,
+				_brushData.size,
+				_lastPoint,
+				now);
+			_customIndex = 1;
+		}
+	}
 }
 
 void ItemCanvas::handleMouseMoveEvent(
@@ -402,20 +434,38 @@ void ItemCanvas::handleMouseReleaseEvent(
 	_drawing = false;
 	drawIncrementalStroke();
 	drawArrowHead();
+	const auto custom = customBrushActive();
+	if (custom) {
+		_rectToUpdate |= _custom.finishSingle(); // a click stamps once
+	}
 	update(_rectToUpdate);
-	if ((_currentStroke.size() >= 2) && _contentRect.isValid()) {
+	if (((_currentStroke.size() >= 2) || custom) && _contentRect.isValid()) {
 		const auto scaledContentRect = QRectF(
 			_contentRect.x() * style::DevicePixelRatio(),
 			_contentRect.y() * style::DevicePixelRatio(),
 			_contentRect.width() * style::DevicePixelRatio(),
 			_contentRect.height() * style::DevicePixelRatio());
+		auto pixmap = _pixmap.copy(scaledContentRect.toRect());
+		auto composition = QPainter::CompositionMode_SourceOver;
+		if (custom && _customBrush) {
+			pixmap = Xogram::EditorExt::StrokeRenderer::Finalize(
+				std::move(pixmap),
+				*_customBrush,
+				_brushData.color,
+				_brushData.size);
+			composition = Xogram::EditorExt::CompositionFor(
+				_customBrush->blend);
+		}
 		_grabContentRequests.fire({
-			.pixmap = _pixmap.copy(scaledContentRect.toRect()),
+			.pixmap = std::move(pixmap),
 			.position = _contentRect.topLeft(),
 			.clear = (_brushData.tool == Brush::Tool::Eraser),
 			.blur = (_brushData.tool == Brush::Tool::Blur),
+			.composition = composition,
 		});
 	}
+	_custom.end();
+	_customBrush = std::nullopt;
 	_currentStroke.clear();
 	_lastRenderedIndex = 0;
 	_lastPointTime = 0;
@@ -437,6 +487,13 @@ void ItemCanvas::paint(
 	} else if (_brushData.tool == Brush::Tool::Blur) {
 		p->save();
 		p->setOpacity(st::photoEditorBlurPreviewOpacity);
+		p->drawPixmap(0, 0, _pixmap);
+		p->restore();
+	} else if (_customBrush) {
+		p->save();
+		p->setOpacity(_customBrush->opacity);
+		p->setCompositionMode(
+			Xogram::EditorExt::CompositionFor(_customBrush->blend));
 		p->drawPixmap(0, 0, _pixmap);
 		p->restore();
 	} else {
@@ -462,6 +519,8 @@ bool ItemCanvas::collidesWithPath(
 }
 
 void ItemCanvas::cancelDrawing() {
+	_custom.end();
+	_customBrush = std::nullopt;
 	_drawing = false;
 	_dragging = false;
 	_currentStroke.clear();

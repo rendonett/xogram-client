@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "editor/editor_paint.h"
 
+// xogram includes
+#include "xogram/editor/text_look.h"
+
 #include "base/platform/base_platform_haptic.h"
 #include "core/file_utilities.h"
 #include "core/mime_type.h"
@@ -91,6 +94,7 @@ Paint::Paint(
 , _imageSize(imageSize)
 , _fixedCrop(data.fixedCrop)
 , _composeAnimated(data.composeAnimated) {
+	Xogram::EditorExt::SetActiveScene(_scene.get());
 	Expects(modifications.paint != nullptr);
 
 	_scene->setBlurSource(std::move(blurSource));
@@ -369,6 +373,9 @@ QPointF Paint::mapWidgetDeltaToScene(QPoint delta) const {
 }
 
 Paint::~Paint() {
+	if (Xogram::EditorExt::ActiveScene() == _scene.get()) {
+		Xogram::EditorExt::SetActiveScene(nullptr);
+	}
 	_scene->setPendingShape(std::nullopt);
 	_scene->cancelTextEditing();
 	_scene->releaseAnimations();

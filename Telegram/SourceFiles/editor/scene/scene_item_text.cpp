@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "editor/scene/scene_item_text.h"
 
+// xogram includes
+#include "xogram/editor/text_look.h"
+
 #include "editor/scene/scene.h"
 #include "editor/scene/scene_emoji_document.h"
 #include "lang/lang_keys.h"
@@ -74,6 +77,7 @@ QFont TextFont(float64 fontSize, TextTypeface typeface) {
 		font.setFamily(u"monospace"_q);
 		break;
 	}
+	Xogram::EditorExt::ApplyLookToFont(font);
 	return font;
 }
 
@@ -510,7 +514,30 @@ ItemText::ItemText(
 , _typeface(typeface)
 , _alignment(alignment)
 , _imageSize(imageSize) {
+	static const auto registered = [] {
+		Xogram::EditorExt::SetTextRefresher([](
+				not_null<QGraphicsItem*> item,
+				std::optional<QColor> color) {
+			if (item->type() != ItemText::Type) {
+				return false;
+			}
+			const auto text = static_cast<ItemText*>(item.get());
+			if (color) {
+				text->setColor(*color);
+			}
+			text->xogramRestyle();
+			return true;
+		});
+		return true;
+	}();
+	(void)registered;
+	Xogram::EditorExt::StoreLook(this, Xogram::EditorExt::CurrentTextLook());
 	renderContent();
+}
+
+void ItemText::xogramRestyle() {
+	renderContent();
+	update();
 }
 
 void ItemText::renderContent() {
@@ -519,6 +546,10 @@ void ItemText::renderContent() {
 		setAspectRatio(1.);
 		return;
 	}
+	const auto look = Xogram::EditorExt::LookOf(this).value_or(
+		Xogram::EditorExt::TextLook());
+	const auto lookGuard = Xogram::EditorExt::LookGuard(&look);
+	const auto extra = Xogram::EditorExt::EffectMargin(look, _fontSize);
 
 	const auto font = TextFont(_fontSize, _typeface);
 
@@ -563,8 +594,8 @@ void ItemText::renderContent() {
 		emojiFormats);
 	const auto &m = prepared.metrics;
 	const auto &layout = *prepared.layout;
-	const auto pixWidth = m.contentWidth + 2 * m.padding;
-	const auto pixHeight = m.contentHeight + 2 * m.padding;
+	const auto pixWidth = m.contentWidth + 2 * m.padding + 2 * extra;
+	const auto pixHeight = m.contentHeight + 2 * m.padding + 2 * extra;
 
 	const auto textColor = EffectiveTextColor(_color, _textStyle);
 	const auto bgColor = TextBackgroundColor(_color, _textStyle);
@@ -578,6 +609,7 @@ void ItemText::renderContent() {
 	{
 		auto p = QPainter(&pixmap);
 		auto hq = PainterHighQualityEnabler(p);
+		p.translate(extra, extra);
 
 		if (hasBackground) {
 			const auto bgPath = BuildConnectedBackground(
@@ -592,14 +624,33 @@ void ItemText::renderContent() {
 		}
 
 		const auto lineCount = layout.lineCount();
-		p.setPen(textColor);
-		for (auto i = 0; i < lineCount; ++i) {
-			const auto line = layout.lineAt(i);
-			const auto xOffset = AlignOffset(
-				m.contentWidth,
-				line.naturalTextWidth(),
-				_alignment);
-			line.draw(&p, QPointF(m.padding + xOffset, m.padding));
+		const auto drawLines = [&](QPainter &q) {
+			q.setPen(textColor);
+			for (auto i = 0; i < lineCount; ++i) {
+				const auto line = layout.lineAt(i);
+				const auto xOffset = AlignOffset(
+					m.contentWidth,
+					line.naturalTextWidth(),
+					_alignment);
+				line.draw(&q, QPointF(m.padding + xOffset, m.padding));
+			}
+		};
+		if (look.hasEffects()) {
+			p.save();
+			p.resetTransform();
+			Xogram::EditorExt::PaintStyledText(
+				p,
+				QSize(pixWidth, pixHeight),
+				look,
+				textColor,
+				_fontSize,
+				[&](QPainter &q) {
+					q.translate(extra, extra);
+					drawLines(q);
+				});
+			p.restore();
+		} else {
+			drawLines(p);
 		}
 
 		p.setRenderHint(QPainter::SmoothPixmapTransform, true);
@@ -674,9 +725,12 @@ QSize ItemText::computeContentSize(
 		imageSize,
 		style,
 		typeface).metrics;
+	const auto extra = Xogram::EditorExt::EffectMargin(
+		Xogram::EditorExt::LookForFont(),
+		fontSize);
 	return QSize(
-		m.contentWidth + 2 * m.padding,
-		m.contentHeight + 2 * m.padding);
+		m.contentWidth + 2 * m.padding + 2 * extra,
+		m.contentHeight + 2 * m.padding + 2 * extra);
 }
 
 void ItemText::paint(
@@ -753,6 +807,9 @@ void ItemText::setFontSize(float64 fontSize) {
 }
 
 float64 ItemText::editScale() const {
+	const auto look = Xogram::EditorExt::LookOf(
+		const_cast<ItemText*>(this)).value_or(Xogram::EditorExt::TextLook());
+	const auto lookGuard = Xogram::EditorExt::LookGuard(&look);
 	const auto natural = computeContentSize(
 		_text,
 		_fontSize,
@@ -932,6 +989,10 @@ void ItemText::contextMenuEvent(QGraphicsSceneContextMenuEvent *event) {
 		tr::lng_photo_editor_font(tr::now),
 		std::move(fonts),
 		&st::mediaMenuIconFont);
+	_contextMenu->addAction(
+		u"Font & effects…"_q,
+		[] { Xogram::EditorExt::OpenStudio(true); },
+		&st::mediaMenuIconFont);
 
 	auto align = base::make_unique_q<AlignAction>(
 		_contextMenu->menu(),
@@ -970,7 +1031,8 @@ void ItemText::performFlip() {
 }
 
 std::shared_ptr<ItemBase> ItemText::duplicate(ItemBase::Data data) const {
-	return std::make_shared<ItemText>(
+	const auto look = Xogram::EditorExt::LookOf(const_cast<ItemText*>(this));
+	auto result = std::make_shared<ItemText>(
 		_text,
 		_color,
 		_fontSize,
@@ -979,6 +1041,11 @@ std::shared_ptr<ItemBase> ItemText::duplicate(ItemBase::Data data) const {
 		_alignment,
 		_imageSize,
 		std::move(data));
+	if (look) {
+		Xogram::EditorExt::StoreLook(result.get(), *look);
+		result->xogramRestyle();
+	}
+	return result;
 }
 
 void ItemText::save(SaveState state) {

@@ -322,6 +322,7 @@ Scene::Scene(const QRectF &rect)
 		const auto item = std::make_shared<ItemLine>(
 			std::move(content.pixmap));
 		item->setPos(content.position);
+		item->setCompositionMode(content.composition);
 		addItem(item);
 		_canvas->setZValue(++_lastLineZ);
 	}, _lifetime);

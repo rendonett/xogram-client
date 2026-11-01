@@ -7,6 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "editor/color_picker.h"
 
+// xogram includes
+#include "xogram/editor/color_panel.h"
+#include "xogram/editor/studio.h"
+
 #include "base/basic_types.h"
 #include "lang/lang_keys.h"
 #include "lottie/lottie_icon.h"
@@ -385,7 +389,7 @@ ColorPicker::ColorPicker(
 	moveSizeControl(_parent->size());
 
 	_colorButton->setClickedCallback([=] {
-		setPaletteVisible(!_paletteVisible);
+		xogramShowColorPanel();
 	});
 
 	_sizeControl->paintOn([=](QPainter &p) {
@@ -398,6 +402,7 @@ ColorPicker::ColorPicker(
 		if (_paletteVisible) {
 			rebuildPalette();
 		}
+		xogramPlace();
 	}, _sizeControl->lifetime());
 
 	_sizeControlHoverArea->events(
@@ -471,6 +476,137 @@ ColorPicker::ColorPicker(
 	}, _sizeControl->lifetime());
 
 	rebuildPalette();
+	xogramInit();
+}
+
+ColorPicker::~ColorPicker() {
+	Xogram::EditorExt::SetStudioOpener(nullptr);
+}
+
+void ColorPicker::xogramInit() {
+	using namespace Xogram::EditorExt;
+	if (!ActiveBrush()) {
+		const auto id = SavedBrushId();
+		auto all = BuiltinBrushes();
+		const auto user = UserBrushes();
+		all.insert(all.end(), user.begin(), user.end());
+		for (const auto &brush : all) {
+			if (!id.isEmpty() && brush.id == id) {
+				SetActiveBrush(brush);
+				break;
+			}
+		}
+	}
+	_studioButton = base::make_unique_q<Ui::AbstractButton>(_parent);
+	_studioButton->resize(
+		st::photoEditorToolButtonSize + 2 * st::photoEditorToolButtonSelectedExtra,
+		st::photoEditorToolButtonSize + 2 * st::photoEditorToolButtonSelectedExtra);
+	_studioButton->setCursor(style::cur_pointer);
+	_studioButton->paintOn([=](QPainter &p) {
+		// A palette: the brush library and text styles.
+		auto hq = PainterHighQualityEnabler(p);
+		const auto rect = QRectF(_studioButton->rect()).marginsRemoved(
+			QMarginsF(5.5, 5.5, 5.5, 5.5));
+		p.setPen(QPen(st::photoEditorToolButtonSelectedFg, 1.8));
+		p.setBrush(Qt::NoBrush);
+		p.drawEllipse(rect);
+		const auto r = rect.width() / 2.;
+		const auto c = rect.center();
+		p.setPen(Qt::NoPen);
+		const auto dots = std::array<QColor, 3>{
+			QColor(255, 90, 90),
+			QColor(90, 200, 120),
+			QColor(80, 160, 255),
+		};
+		for (auto i = 0; i != 3; ++i) {
+			const auto a = (-150 + i * 60) * M_PI / 180.;
+			p.setBrush(dots[i]);
+			p.drawEllipse(
+				c + QPointF(std::cos(a), std::sin(a)) * r * 0.5,
+				r * 0.2,
+				r * 0.2);
+		}
+		if (ActiveBrush()) {
+			p.setBrush(st::photoEditorToolButtonSelectedFg);
+			p.drawEllipse(c + QPointF(0, r * 0.45), r * 0.16, r * 0.16);
+		}
+	});
+	_studioButton->setClickedCallback([=] {
+		if (_studio && _studio->isVisible()) {
+			_studio->hide();
+		} else if (_studio) {
+			_studio->showTab(false);
+			xogramPlace();
+		}
+	});
+	_studioButton->show();
+	_studio = base::make_unique_q<Studio>(_parent, Studio::Callbacks{
+		.color = [=] { return _brush.color; },
+		.setColor = [=](QColor color) { xogramSetColor(color); },
+		.brushChanged = [=] {
+			if (_brush.tool != Brush::Tool::Pen) {
+				setTool(Brush::Tool::Pen);
+			} else {
+				_saveBrushRequests.fire_copy(_brush);
+			}
+			_studioButton->update();
+		},
+		.grab = [=] { return _parent->grab().toImage(); },
+		.show = _show,
+	});
+	SetStudioOpener([=](bool text) {
+		if (_studio) {
+			_studio->showTab(text);
+			xogramPlace();
+		}
+	});
+	xogramPlace();
+}
+
+void ColorPicker::xogramPlace() {
+	if (!_studio) {
+		return;
+	}
+	const auto margin = st::photoEditorToolButtonGap;
+	const auto width = std::min(
+		style::ConvertScale(340),
+		_parent->width() / 2);
+	const auto bottom = style::ConvertScale(150);
+	_studio->place(QRect(
+		_parent->width() - width - margin,
+		margin,
+		width,
+		std::max(_parent->height() - margin - bottom, style::ConvertScale(200))));
+	_studio->raise();
+}
+
+void ColorPicker::xogramSetColor(const QColor &color) {
+	_brush.color = color;
+	storeCurrentBrush();
+	updateColorButtonColor(_brush.color, true);
+	_colorButton->update();
+	_saveBrushRequests.fire_copy(_brush);
+}
+
+void ColorPicker::xogramShowColorPanel() {
+	using namespace Xogram::EditorExt;
+	if (!_colorPanel) {
+		_colorPanel = base::make_unique_q<ColorPanel>(
+			_parent,
+			_brush.color,
+			[=](QColor color) { xogramSetColor(color); });
+		_colorPanel->setEyedropperSource([=] {
+			return _parent->grab().toImage();
+		});
+	}
+	if (_colorPanel->isVisible()) {
+		_colorPanel->hide();
+		return;
+	}
+	_colorPanel->setColor(_brush.color);
+	_colorPanel->showAt(QPoint(
+		_colorButton->x() + _colorButton->width() / 2,
+		_colorButton->y() - st::photoEditorToolButtonGap));
 }
 
 void ColorPicker::moveLine(const QPoint &position) {
@@ -479,7 +615,7 @@ void ColorPicker::moveLine(const QPoint &position) {
 	const auto colorWidth = _colorButton->width();
 	const auto colorHeight = _colorButton->height();
 	const auto toolSize = st::photoEditorToolButtonSize;
-	const auto tools = int(_toolButtons.size());
+	const auto tools = int(_toolButtons.size()) + 1; // xogram studio
 	const auto totalWidth = colorWidth + tools * toolSize + tools * gap;
 	const auto left = position.x() - totalWidth / 2;
 	const auto top = position.y() - colorHeight / 2;
@@ -506,6 +642,10 @@ void ColorPicker::updateToolButtonsGeometry() {
 		button->resize(hit, hit);
 		button->move(x - extra, y - extra);
 		x += size + gap;
+	}
+	if (_studioButton) {
+		_studioButton->resize(hit, hit);
+		_studioButton->move(x - extra, y - extra);
 	}
 }
 
@@ -657,6 +797,17 @@ void ColorPicker::setVisible(bool visible) {
 	_toolSelection->setVisible(showTools);
 	for (const auto &button : _toolButtons) {
 		button->setVisible(visible && !_paletteVisible);
+	}
+	if (_studioButton) {
+		_studioButton->setVisible(visible && !_paletteVisible);
+	}
+	if (!visible) {
+		if (_studio) {
+			_studio->hide();
+		}
+		if (_colorPanel) {
+			_colorPanel->hide();
+		}
 	}
 	if (showTools) {
 		updateToolSelection(false);

@@ -1,0 +1,138 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+#pragma once
+
+#include <QtGui/QPainter>
+
+namespace Xogram::EditorExt {
+
+// A stamp ("dab") brush, close to what Krita or Procreate call a brush
+// engine: a tip image is stamped along the stroke with spacing, scatter
+// and jitter. Saved as a .xobrush JSON file, the tip as base64 PNG.
+struct BrushPreset {
+	enum class Tip {
+		Round,
+		Image,
+	};
+	enum class Blend {
+		Normal,
+		Multiply,
+		Screen,
+		Overlay,
+		Darken,
+		Lighten,
+		Add,
+	};
+
+	QString id;
+	QString name;
+	QString author;
+	bool builtin = false;
+
+	Tip tip = Tip::Round;
+	QImage tipImage; // white with alpha
+	double hardness = 0.9; // round tip edge, 0 is soft
+	double roundness = 1.; // tip squash
+	double angle = 0.; // degrees
+	bool followDirection = false;
+
+	double sizeScale = 1.; // dab size relative to the chosen size
+	double spacing = 0.1; // relative to the dab size
+	int count = 1; // dabs per step
+	double scatter = 0.; // relative to the chosen size
+
+	double opacity = 1.; // the whole stroke
+	double flow = 1.; // each dab
+
+	double sizeJitter = 0.;
+	double angleJitter = 0.; // degrees
+	double opacityJitter = 0.;
+	double hueJitter = 0.; // degrees
+	double saturationJitter = 0.;
+	double valueJitter = 0.;
+	double rainbow = 0.; // hue degrees per 100 px of the stroke
+
+	double taper = 0.; // thin start
+	double velocity = 0.; // thinner when fast, negative is thicker
+	double glow = 0.; // neon halo around the stroke
+
+	Blend blend = Blend::Normal;
+};
+
+[[nodiscard]] const std::vector<BrushPreset> &BuiltinBrushes();
+[[nodiscard]] std::vector<BrushPreset> UserBrushes();
+[[nodiscard]] QString UserBrushesFolder();
+
+[[nodiscard]] QByteArray SerializeBrush(const BrushPreset &brush);
+[[nodiscard]] std::optional<BrushPreset> ParseBrush(const QByteArray &data);
+bool SaveUserBrush(BrushPreset &brush); // assigns an id if needed
+void RemoveUserBrush(const QString &id);
+[[nodiscard]] std::optional<BrushPreset> BrushFromTipImage(
+	const QString &path);
+
+// The brush the pen tool draws with, none means the classic pen.
+[[nodiscard]] const BrushPreset *ActiveBrush();
+void SetActiveBrush(std::optional<BrushPreset> brush);
+[[nodiscard]] rpl::producer<> ActiveBrushChanges();
+
+[[nodiscard]] QPainter::CompositionMode CompositionFor(
+	BrushPreset::Blend blend);
+
+class StrokeRenderer final {
+public:
+	void begin(
+		QPainter *p,
+		const BrushPreset &brush,
+		QColor color,
+		double size,
+		QPointF position,
+		crl::time time);
+	[[nodiscard]] QRectF add(QPointF position, crl::time time);
+	[[nodiscard]] QRectF finishSingle(); // a click without moving
+	void end();
+
+	[[nodiscard]] bool active() const;
+	[[nodiscard]] double margin() const;
+
+	// Applies the stroke opacity and the glow to the grabbed stroke.
+	[[nodiscard]] static QPixmap Finalize(
+		QPixmap stroke,
+		const BrushPreset &brush,
+		QColor color,
+		double size);
+
+private:
+	QRectF dab(QPointF position, double direction, double speed);
+	[[nodiscard]] double random();
+	[[nodiscard]] const QImage &coloredTip(QColor color);
+
+	QPainter *_p = nullptr;
+	std::optional<BrushPreset> _brush;
+	QImage _tip;
+	QColor _color;
+	double _size = 0.;
+	QPointF _last;
+	crl::time _lastTime = 0;
+	double _carry = 0.;
+	double _length = 0.;
+	double _speed = 0.;
+	double _direction = 0.;
+	uint32 _seed = 1;
+	bool _placed = false;
+	base::flat_map<QRgb, QImage> _colored;
+
+};
+
+// Gaussian-like blur of a premultiplied image, radius in pixels.
+[[nodiscard]] QImage BlurImage(QImage image, int radius);
+
+// Small preview of a brush stroke, for the library.
+[[nodiscard]] QImage BrushPreview(
+	const BrushPreset &brush,
+	QSize size,
+	QColor color,
+	QColor background);
+
+} // namespace Xogram::EditorExt

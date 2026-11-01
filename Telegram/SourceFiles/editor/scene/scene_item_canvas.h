@@ -12,6 +12,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QGraphicsItem>
 
+// xogram includes
+#include "xogram/editor/brushes.h"
+
 class QGraphicsSceneMouseEvent;
 
 namespace Editor {
@@ -23,6 +26,8 @@ public:
 		QPointF position;
 		bool clear = false;
 		bool blur = false;
+		QPainter::CompositionMode composition // xogram brushes
+			= QPainter::CompositionMode_SourceOver;
 	};
 
 	ItemCanvas();
@@ -99,6 +104,12 @@ private:
 	} _brushData;
 
 	rpl::event_stream<Content> _grabContentRequests;
+
+	// xogram: stamp brushes from the library replace the pen.
+	[[nodiscard]] bool customBrushActive() const;
+	Xogram::EditorExt::StrokeRenderer _custom;
+	std::optional<Xogram::EditorExt::BrushPreset> _customBrush;
+	int _customIndex = 0;
 
 };
 

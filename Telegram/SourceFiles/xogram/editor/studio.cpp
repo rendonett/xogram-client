@@ -1,0 +1,1212 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+#include "xogram/editor/studio.h"
+
+#include "xogram/editor/color_panel.h"
+
+#include "core/file_utilities.h"
+#include "ui/layers/show.h"
+#include "ui/painter.h"
+#include "ui/widgets/scroll_area.h"
+#include "ui/wrap/vertical_layout.h"
+#include "styles/style_widgets.h"
+
+#include <QtCore/QRegularExpression>
+#include <QtCore/QSaveFile>
+#include <QtGui/QFontDatabase>
+#include <QtGui/QMouseEvent>
+#include <QtWidgets/QLineEdit>
+
+#include <cmath>
+
+namespace Xogram::EditorExt {
+namespace {
+
+[[nodiscard]] int Px(int value) {
+	return style::ConvertScale(value);
+}
+
+[[nodiscard]] QFont Font(int size, int weight = QFont::Normal) {
+	auto result = st::normalFont->f;
+	result.setPixelSize(Px(size));
+	result.setWeight(QFont::Weight(weight));
+	return result;
+}
+
+// --- small widgets -----------------------------------------------------------
+
+class Label final : public Ui::RpWidget {
+public:
+	Label(QWidget *parent, QString text, bool title)
+	: RpWidget(parent)
+	, _text(std::move(text))
+	, _title(title) {
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		return Px(_title ? 30 : 22);
+	}
+
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		p.setFont(Font(_title ? 13 : 12, _title ? QFont::DemiBold : QFont::Normal));
+		p.setPen(_title ? Look::Text() : Look::Sub());
+		p.drawText(rect(), Qt::AlignLeft | Qt::AlignBottom, _text);
+	}
+
+private:
+	QString _text;
+	bool _title = false;
+
+};
+
+// A row of pill buttons, wrapping to new lines.
+class Chips final : public Ui::RpWidget {
+public:
+	struct Chip {
+		QString text;
+		Fn<void()> click;
+		bool active = false;
+		QColor swatch; // a color dot before the text when valid
+	};
+
+	Chips(QWidget *parent, std::vector<Chip> chips)
+	: RpWidget(parent)
+	, _chips(std::move(chips)) {
+		setCursor(style::cur_pointer);
+		setMouseTracking(true);
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		layout(newWidth);
+		return _height;
+	}
+
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setFont(Font(12, QFont::DemiBold));
+		for (auto i = 0; i != int(_chips.size()); ++i) {
+			const auto &chip = _chips[i];
+			const auto rect = _rects[i];
+			p.setPen(Qt::NoPen);
+			p.setBrush(chip.active
+				? Look::Accent()
+				: (i == _over)
+				? Look::CardOver()
+				: Look::Card());
+			p.drawRoundedRect(rect, rect.height() / 2., rect.height() / 2.);
+			auto textRect = rect;
+			if (chip.swatch.isValid()) {
+				const auto size = Px(12);
+				const auto dot = QRect(
+					rect.x() + Px(10),
+					rect.y() + (rect.height() - size) / 2,
+					size,
+					size);
+				p.setBrush(chip.swatch);
+				p.setPen(QPen(QColor(255, 255, 255, 120), 1));
+				p.drawEllipse(dot);
+				textRect.setLeft(dot.right() + Px(2));
+			}
+			p.setPen(Look::Text());
+			p.drawText(textRect, Qt::AlignCenter, chip.text);
+		}
+	}
+
+	void mouseMoveEvent(QMouseEvent *e) override {
+		const auto over = indexAt(e->pos());
+		if (_over != over) {
+			_over = over;
+			update();
+		}
+	}
+
+	void leaveEventHook(QEvent *e) override {
+		_over = -1;
+		update();
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		const auto index = indexAt(e->pos());
+		if (index >= 0 && _chips[index].click) {
+			const auto click = _chips[index].click;
+			click();
+		}
+	}
+
+private:
+	[[nodiscard]] int indexAt(QPoint point) const {
+		for (auto i = 0; i != int(_rects.size()); ++i) {
+			if (_rects[i].contains(point)) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	void layout(int width) {
+		_rects.clear();
+		const auto metrics = QFontMetrics(Font(12, QFont::DemiBold));
+		const auto height = Px(30);
+		const auto skip = Px(6);
+		auto x = 0;
+		auto y = 0;
+		for (const auto &chip : _chips) {
+			const auto w = metrics.horizontalAdvance(chip.text)
+				+ Px(chip.swatch.isValid() ? 40 : 24);
+			if (x > 0 && x + w > width) {
+				x = 0;
+				y += height + skip;
+			}
+			_rects.push_back(QRect(x, y, std::min(w, width), height));
+			x += w + skip;
+		}
+		_height = _rects.empty() ? 0 : (y + height);
+	}
+
+	std::vector<Chip> _chips;
+	std::vector<QRect> _rects;
+	int _height = 0;
+	int _over = -1;
+
+};
+
+// "Label ........ value" with a track under it; an optional color dot.
+class Slider final : public Ui::RpWidget {
+public:
+	struct Args {
+		QString label;
+		double value = 0.;
+		double min = 0.;
+		double max = 1.;
+		int decimals = 2;
+		QString suffix;
+		double display = 1.; // shown value = value * display
+		Fn<void(double)> changed;
+		std::optional<QColor> color;
+		Fn<void(QPoint global)> colorClick;
+	};
+
+	Slider(QWidget *parent, Args args)
+	: RpWidget(parent)
+	, _args(std::move(args)) {
+		setCursor(style::cur_pointer);
+	}
+
+	void setColor(QColor color) {
+		_args.color = color;
+		update();
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		return Px(44);
+	}
+
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setFont(Font(12));
+		p.setPen(Look::Text());
+		const auto top = QRect(0, 0, width(), Px(22));
+		p.drawText(top, Qt::AlignLeft | Qt::AlignVCenter, _args.label);
+		const auto shown = _args.value * _args.display;
+		p.setPen(Look::Sub());
+		p.drawText(
+			top,
+			Qt::AlignRight | Qt::AlignVCenter,
+			QString::number(shown, 'f', _args.decimals) + _args.suffix);
+		if (_args.color) {
+			const auto dot = colorRect();
+			p.setPen(QPen(QColor(255, 255, 255, 140), 1));
+			p.setBrush(*_args.color);
+			p.drawEllipse(dot);
+		}
+		const auto track = trackRect();
+		p.setPen(Qt::NoPen);
+		p.setBrush(Look::Card());
+		p.drawRoundedRect(track, track.height() / 2., track.height() / 2.);
+		const auto ratio = (_args.value - _args.min)
+			/ std::max(_args.max - _args.min, 1e-9);
+		auto filled = track;
+		filled.setWidth(int(track.width() * std::clamp(ratio, 0., 1.)));
+		p.setBrush(Look::Accent());
+		p.drawRoundedRect(filled, track.height() / 2., track.height() / 2.);
+		p.setBrush(Look::Text());
+		p.drawEllipse(
+			QPointF(filled.right(), track.center().y() + 0.5),
+			Px(7),
+			Px(7));
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		if (_args.color && colorRect().marginsAdded({ 6, 6, 6, 6 }).contains(e->pos())) {
+			if (_args.colorClick) {
+				_args.colorClick(e->globalPosition().toPoint());
+			}
+			return;
+		}
+		_dragging = true;
+		dragTo(e->pos().x());
+	}
+
+	void mouseMoveEvent(QMouseEvent *e) override {
+		if (_dragging) {
+			dragTo(e->pos().x());
+		}
+	}
+
+	void mouseReleaseEvent(QMouseEvent *e) override {
+		_dragging = false;
+	}
+
+private:
+	[[nodiscard]] QRect trackRect() const {
+		return QRect(Px(4), Px(30), width() - Px(8), Px(6));
+	}
+
+	[[nodiscard]] QRect colorRect() const {
+		const auto metrics = QFontMetrics(Font(12));
+		const auto x = metrics.horizontalAdvance(_args.label) + Px(10);
+		return QRect(x, Px(4), Px(14), Px(14));
+	}
+
+	void dragTo(int x) {
+		const auto track = trackRect();
+		const auto ratio = std::clamp(
+			(x - track.x()) / double(std::max(track.width(), 1)),
+			0.,
+			1.);
+		auto value = _args.min + ratio * (_args.max - _args.min);
+		const auto precision = std::pow(10., _args.decimals)
+			/ std::max(_args.display, 1e-9);
+		value = std::round(value * precision) / precision;
+		if (value != _args.value) {
+			_args.value = value;
+			update();
+			if (_args.changed) {
+				_args.changed(value);
+			}
+		}
+	}
+
+	Args _args;
+	bool _dragging = false;
+
+};
+
+// Grid of tiles with an image and a caption.
+class Tiles final : public Ui::RpWidget {
+public:
+	struct Tile {
+		QString caption;
+		Fn<QImage(QSize)> image;
+		Fn<void()> click;
+		bool selected = false;
+	};
+
+	Tiles(QWidget *parent, std::vector<Tile> tiles, int columns, int imageHeight)
+	: RpWidget(parent)
+	, _tiles(std::move(tiles))
+	, _columns(columns)
+	, _imageHeight(imageHeight) {
+		setCursor(style::cur_pointer);
+		setMouseTracking(true);
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		const auto rows = (int(_tiles.size()) + _columns - 1) / _columns;
+		return rows * (tileHeight() + Px(8));
+	}
+
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto clip = e->rect();
+		for (auto i = 0; i != int(_tiles.size()); ++i) {
+			const auto rect = tileRect(i);
+			if (!rect.intersects(clip)) {
+				continue;
+			}
+			auto &tile = _tiles[i];
+			p.setPen(Qt::NoPen);
+			p.setBrush((i == _over) ? Look::CardOver() : Look::Card());
+			p.drawRoundedRect(rect, Px(10), Px(10));
+			const auto imageRect = QRect(
+				rect.x() + Px(6),
+				rect.y() + Px(6),
+				rect.width() - Px(12),
+				_imageHeight);
+			auto &cache = _cache[i];
+			if (cache.isNull() || cache.size() != imageRect.size() * style::DevicePixelRatio()) {
+				cache = tile.image(imageRect.size());
+			}
+			{
+				auto path = QPainterPath();
+				path.addRoundedRect(imageRect, Px(6), Px(6));
+				p.save();
+				p.setClipPath(path);
+				p.drawImage(imageRect, cache);
+				p.restore();
+			}
+			p.setFont(Font(11));
+			p.setPen(Look::Text());
+			p.drawText(
+				QRect(rect.x() + Px(6), imageRect.bottom() + Px(2), rect.width() - Px(12), Px(18)),
+				Qt::AlignLeft | Qt::AlignVCenter,
+				QFontMetrics(Font(11)).elidedText(
+					tile.caption,
+					Qt::ElideRight,
+					rect.width() - Px(12)));
+			if (tile.selected) {
+				p.setBrush(Qt::NoBrush);
+				p.setPen(QPen(Look::Accent(), Px(2)));
+				p.drawRoundedRect(rect.marginsRemoved({ 1, 1, 1, 1 }), Px(10), Px(10));
+			}
+		}
+	}
+
+	void mouseMoveEvent(QMouseEvent *e) override {
+		const auto over = indexAt(e->pos());
+		if (_over != over) {
+			_over = over;
+			update();
+		}
+	}
+
+	void leaveEventHook(QEvent *e) override {
+		_over = -1;
+		update();
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		const auto index = indexAt(e->pos());
+		if (index >= 0) {
+			for (auto i = 0; i != int(_tiles.size()); ++i) {
+				_tiles[i].selected = (i == index);
+			}
+			update();
+			if (_tiles[index].click) {
+				const auto click = _tiles[index].click;
+				click();
+			}
+		}
+	}
+
+private:
+	[[nodiscard]] int tileHeight() const {
+		return _imageHeight + Px(30);
+	}
+
+	[[nodiscard]] QRect tileRect(int index) const {
+		const auto skip = Px(8);
+		const auto w = (width() - (_columns - 1) * skip) / _columns;
+		const auto row = index / _columns;
+		const auto column = index % _columns;
+		return QRect(
+			column * (w + skip),
+			row * (tileHeight() + skip),
+			w,
+			tileHeight());
+	}
+
+	[[nodiscard]] int indexAt(QPoint point) const {
+		for (auto i = 0; i != int(_tiles.size()); ++i) {
+			if (tileRect(i).contains(point)) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	std::vector<Tile> _tiles;
+	base::flat_map<int, QImage> _cache;
+	int _columns = 2;
+	int _imageHeight = 0;
+	int _over = -1;
+
+};
+
+class Preview final : public Ui::RpWidget {
+public:
+	Preview(QWidget *parent, Fn<QImage(QSize)> render)
+	: RpWidget(parent)
+	, _render(std::move(render)) {
+	}
+
+	void refresh() {
+		_cache = QImage();
+		update();
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		return Px(90);
+	}
+
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		if (_cache.isNull() || _cache.size() != size() * style::DevicePixelRatio()) {
+			_cache = _render(size());
+		}
+		auto path = QPainterPath();
+		path.addRoundedRect(rect(), Px(10), Px(10));
+		p.setClipPath(path);
+		p.drawImage(rect(), _cache);
+	}
+
+private:
+	Fn<QImage(QSize)> _render;
+	QImage _cache;
+
+};
+
+class LineField final : public Ui::RpWidget {
+public:
+	LineField(QWidget *parent, QString text, QString placeholder, Fn<void(QString)> changed)
+	: RpWidget(parent)
+	, _field(Ui::CreateChild<QLineEdit>(this)) {
+		_field->setText(text);
+		_field->setPlaceholderText(placeholder);
+		_field->setFrame(false);
+		_field->setStyleSheet(u"QLineEdit{background:#2e2e32;color:white;"
+			"border-radius:8px;padding:4px 10px;}"_q);
+		QObject::connect(_field, &QLineEdit::textChanged, [=](const QString &value) {
+			changed(value);
+		});
+	}
+
+	void setFocusInside() {
+		_field->setFocus();
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		_field->setGeometry(0, Px(4), newWidth, Px(30));
+		return Px(38);
+	}
+
+private:
+	not_null<QLineEdit*> _field;
+
+};
+
+class FontList final : public Ui::RpWidget {
+public:
+	FontList(QWidget *parent, QStringList families, QString current, Fn<void(QString)> chosen)
+	: RpWidget(parent)
+	, _families(std::move(families))
+	, _current(std::move(current))
+	, _chosen(std::move(chosen)) {
+		setCursor(style::cur_pointer);
+		setMouseTracking(true);
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		return int(_families.size()) * rowHeight();
+	}
+
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		const auto clip = e->rect();
+		const auto from = std::max(clip.top() / rowHeight(), 0);
+		const auto till = std::min(
+			clip.bottom() / rowHeight() + 1,
+			int(_families.size()) - 1);
+		for (auto i = from; i <= till; ++i) {
+			const auto rect = QRect(0, i * rowHeight(), width(), rowHeight());
+			const auto &family = _families[i];
+			if (i == _over || family == _current) {
+				p.setPen(Qt::NoPen);
+				p.setBrush(family == _current ? Look::Accent() : Look::Card());
+				p.drawRoundedRect(rect.marginsRemoved({ 0, 1, 0, 1 }), Px(8), Px(8));
+			}
+			auto font = QFont(family);
+			font.setPixelSize(Px(17));
+			p.setFont(font);
+			p.setPen(Look::Text());
+			const auto text = family.isEmpty() ? u"Default"_q : family;
+			p.drawText(
+				rect.marginsRemoved({ Px(10), 0, Px(10), 0 }),
+				Qt::AlignLeft | Qt::AlignVCenter,
+				QFontMetrics(font).elidedText(text, Qt::ElideRight, rect.width() - Px(20)));
+		}
+	}
+
+	void mouseMoveEvent(QMouseEvent *e) override {
+		const auto over = e->pos().y() / rowHeight();
+		if (_over != over) {
+			_over = over;
+			update();
+		}
+	}
+
+	void leaveEventHook(QEvent *e) override {
+		_over = -1;
+		update();
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		const auto index = e->pos().y() / rowHeight();
+		if (index >= 0 && index < int(_families.size())) {
+			_chosen(_families[index]);
+		}
+	}
+
+private:
+	[[nodiscard]] int rowHeight() const {
+		return Px(36);
+	}
+
+	QStringList _families;
+	QString _current;
+	Fn<void(QString)> _chosen;
+	int _over = -1;
+
+};
+
+[[nodiscard]] QImage StyleSample(
+		const TextStylePreset &preset,
+		QSize size,
+		QColor fallback) {
+	const auto ratio = style::DevicePixelRatio();
+	auto result = QImage(size * ratio, QImage::Format_ARGB32_Premultiplied);
+	result.setDevicePixelRatio(ratio);
+	const auto color = preset.color.value_or(fallback);
+	const auto dark = (color.lightnessF() < 0.35);
+	result.fill(dark ? QColor(235, 235, 240) : QColor(70, 70, 78));
+	auto p = QPainter(&result);
+	auto hq = PainterHighQualityEnabler(p);
+	const auto fontSize = size.height() * 0.52;
+	auto font = QFont();
+	font.setPixelSize(int(fontSize));
+	font.setWeight(QFont::DemiBold);
+	{
+		const auto guard = LookGuard(&preset.look);
+		ApplyLookToFont(font);
+	}
+	const auto draw = [&](QPainter &q) {
+		q.setFont(font);
+		q.drawText(QRect(QPoint(), size), Qt::AlignCenter, u"Abc"_q);
+	};
+	if (preset.look.hasEffects()) {
+		PaintStyledText(p, size, preset.look, color, fontSize, draw);
+	} else {
+		p.setPen(color);
+		draw(p);
+	}
+	return result;
+}
+
+[[nodiscard]] QString BlendName(BrushPreset::Blend blend) {
+	using Blend = BrushPreset::Blend;
+	switch (blend) {
+	case Blend::Multiply: return u"Multiply"_q;
+	case Blend::Screen: return u"Screen"_q;
+	case Blend::Overlay: return u"Overlay"_q;
+	case Blend::Darken: return u"Darken"_q;
+	case Blend::Lighten: return u"Lighten"_q;
+	case Blend::Add: return u"Add (glow)"_q;
+	case Blend::Normal: break;
+	}
+	return u"Normal"_q;
+}
+
+} // namespace
+
+Studio::Studio(QWidget *parent, Callbacks callbacks)
+: RpWidget(parent)
+, _callbacks(std::move(callbacks))
+, _scroll(Ui::CreateChild<Ui::ScrollArea>(this, st::defaultSolidScroll)) {
+	_look = CurrentTextLook();
+	hide();
+}
+
+Studio::~Studio() = default;
+
+void Studio::place(QRect area) {
+	setGeometry(area);
+}
+
+void Studio::showTab(bool text) {
+	if (text) {
+		_look = SelectedTextLook().value_or(CurrentTextLook());
+	}
+	setPage(text ? Page::Text : Page::Brushes);
+	show();
+	raise();
+}
+
+void Studio::toast(const QString &text) {
+	if (_callbacks.show) {
+		_callbacks.show->showToast(text);
+	}
+}
+
+QRect Studio::tabRect(bool text) const {
+	const auto pad = Px(12);
+	const auto w = (width() - 2 * pad - Px(40)) / 2;
+	return QRect(pad + (text ? w : 0), pad, w, Px(32));
+}
+
+QRect Studio::closeRect() const {
+	return QRect(width() - Px(12) - Px(32), Px(12), Px(32), Px(32));
+}
+
+void Studio::resizeEvent(QResizeEvent *e) {
+	const auto top = Px(12) + Px(32) + Px(10);
+	_scroll->setGeometry(Px(12), top, width() - Px(24), height() - top - Px(12));
+	if (const auto content = _scroll->widget()) {
+		static_cast<Ui::RpWidget*>(content)->resizeToWidth(_scroll->width() - Px(6));
+	}
+}
+
+void Studio::paintEvent(QPaintEvent *e) {
+	auto p = QPainter(this);
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(Qt::NoPen);
+	p.setBrush(Look::Background());
+	p.drawRoundedRect(rect(), Px(16), Px(16));
+	const auto textPage = (_page == Page::Text || _page == Page::Fonts);
+	for (const auto text : { false, true }) {
+		const auto rect = tabRect(text);
+		const auto active = (text == textPage);
+		if (active) {
+			p.setBrush(Look::Card());
+			p.drawRoundedRect(rect, Px(10), Px(10));
+		}
+		p.setFont(Font(13, QFont::DemiBold));
+		p.setPen(active ? Look::Text() : Look::Sub());
+		p.drawText(rect, Qt::AlignCenter, text ? u"Text"_q : u"Brushes"_q);
+	}
+	const auto close = closeRect();
+	p.setPen(QPen(Look::Sub(), Px(2), Qt::SolidLine, Qt::RoundCap));
+	const auto c = QPointF(close.center());
+	const auto r = Px(6);
+	p.drawLine(c + QPointF(-r, -r), c + QPointF(r, r));
+	p.drawLine(c + QPointF(-r, r), c + QPointF(r, -r));
+}
+
+void Studio::mousePressEvent(QMouseEvent *e) {
+	if (closeRect().contains(e->pos())) {
+		hide();
+		if (_colorPanel) {
+			_colorPanel->hide();
+		}
+	} else if (tabRect(false).contains(e->pos())) {
+		setPage(Page::Brushes);
+	} else if (tabRect(true).contains(e->pos())) {
+		_look = SelectedTextLook().value_or(CurrentTextLook());
+		setPage(Page::Text);
+	}
+}
+
+void Studio::setPage(Page page) {
+	_page = page;
+	rebuild();
+	update();
+}
+
+void Studio::rebuild() {
+	const auto position = _scroll->scrollTop();
+	auto content = object_ptr<Ui::VerticalLayout>(_scroll);
+	const auto raw = content.data();
+	switch (_page) {
+	case Page::Brushes: fillBrushes(raw); break;
+	case Page::BrushEditor: fillBrushEditor(raw); break;
+	case Page::Text: fillText(raw); break;
+	case Page::Fonts: fillFonts(raw); break;
+	}
+	_scroll->setOwnedWidget(std::move(content));
+	raw->resizeToWidth(_scroll->width() - Px(6));
+	_scroll->scrollToY(position);
+}
+
+void Studio::selectBrush(const std::optional<BrushPreset> &brush) {
+	SetActiveBrush(brush);
+	SetSavedBrushId(brush ? brush->id : QString());
+	if (_callbacks.brushChanged) {
+		_callbacks.brushChanged();
+	}
+}
+
+void Studio::fillBrushes(not_null<Ui::VerticalLayout*> content) {
+	const auto color = _callbacks.color ? _callbacks.color() : Qt::white;
+	const auto active = ActiveBrush();
+	const auto activeId = active ? active->id : QString();
+	auto tiles = std::vector<Tiles::Tile>();
+	const auto background = QColor(250, 250, 250);
+	tiles.push_back({
+		.caption = u"Classic pen"_q,
+		.image = [=](QSize size) {
+			auto pen = BrushPreset();
+			pen.hardness = 1.;
+			pen.spacing = 0.04;
+			return BrushPreview(pen, size, color, background);
+		},
+		.click = [=] { selectBrush(std::nullopt); },
+		.selected = !active,
+	});
+	auto all = BuiltinBrushes();
+	const auto user = UserBrushes();
+	all.insert(all.end(), user.begin(), user.end());
+	for (const auto &brush : all) {
+		tiles.push_back({
+			.caption = brush.builtin ? brush.name : (u"★ "_q + brush.name),
+			.image = [=](QSize size) {
+				return BrushPreview(brush, size, color, background);
+			},
+			.click = [=] { selectBrush(brush); },
+			.selected = (brush.id == activeId),
+		});
+	}
+	content->add(object_ptr<Label>(content, u"Brush library"_q, true));
+	content->add(
+		object_ptr<Tiles>(content, std::move(tiles), 2, Px(52)),
+		style::margins(0, Px(6), 0, Px(10)));
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"Edit"_q, [=] {
+			if (const auto brush = ActiveBrush()) {
+				editBrush(*brush);
+			} else {
+				toast(u"Pick a brush to edit, the classic pen has no settings."_q);
+			}
+		} },
+		{ u"New from picture…"_q, [=] { importBrush(); } },
+		{ u"Import .xobrush…"_q, [=] { importBrush(); } },
+		{ u"Export…"_q, [=] { exportBrush(); } },
+	}), style::margins(0, 0, 0, Px(10)));
+	content->add(object_ptr<Label>(
+		content,
+		u"Brushes are .xobrush files: share them in the xogram chat."_q,
+		false));
+}
+
+void Studio::editBrush(BrushPreset brush) {
+	_editing = std::move(brush);
+	setPage(Page::BrushEditor);
+}
+
+void Studio::fillBrushEditor(not_null<Ui::VerticalLayout*> content) {
+	if (!_editing) {
+		_page = Page::Brushes;
+		fillBrushes(content);
+		return;
+	}
+	const auto color = _callbacks.color ? _callbacks.color() : Qt::white;
+	const auto preview = content->add(object_ptr<Preview>(content, [=](QSize size) {
+		return _editing
+			? BrushPreview(*_editing, size, color, QColor(250, 250, 250))
+			: QImage();
+	}), style::margins(0, 0, 0, Px(8)));
+	const auto changed = [=] {
+		preview->refresh();
+		SetActiveBrush(_editing); // draw with it right away
+		if (_callbacks.brushChanged) {
+			_callbacks.brushChanged();
+		}
+	};
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"‹ Library"_q, [=] { setPage(Page::Brushes); } },
+		{ u"Save"_q, [=] {
+			if (_editing && SaveUserBrush(*_editing)) {
+				selectBrush(_editing);
+				toast(u"Saved to your brushes."_q);
+				setPage(Page::Brushes);
+			}
+		} },
+		{ u"Delete"_q, [=] {
+			if (_editing && !_editing->builtin && !_editing->id.isEmpty()) {
+				RemoveUserBrush(_editing->id);
+				selectBrush(std::nullopt);
+				setPage(Page::Brushes);
+			} else {
+				toast(u"Built-in brushes can't be deleted."_q);
+			}
+		} },
+	}), style::margins(0, 0, 0, Px(8)));
+	content->add(object_ptr<LineField>(
+		content,
+		_editing->name,
+		u"Brush name"_q,
+		[=](QString name) {
+			if (_editing) {
+				_editing->name = name.trimmed().isEmpty() ? u"Brush"_q : name.trimmed();
+			}
+		}));
+
+	const auto addSlider = [&](
+			QString label,
+			double BrushPreset::*field,
+			double min,
+			double max,
+			int decimals = 2,
+			QString suffix = QString(),
+			double display = 1.) {
+		content->add(object_ptr<Slider>(content, Slider::Args{
+			.label = std::move(label),
+			.value = (*_editing).*field,
+			.min = min,
+			.max = max,
+			.decimals = decimals,
+			.suffix = std::move(suffix),
+			.display = display,
+			.changed = [=](double value) {
+				if (_editing) {
+					(*_editing).*field = value;
+					if (field == &BrushPreset::hardness
+						&& _editing->tip == BrushPreset::Tip::Round) {
+						_editing->tipImage = QImage(); // regenerated
+						auto copy = *_editing;
+						copy.tipImage = QImage();
+						auto fresh = ParseBrush(SerializeBrush(copy));
+						if (fresh) {
+							_editing->tipImage = fresh->tipImage;
+						}
+					}
+					changed();
+				}
+			},
+		}));
+	};
+	content->add(object_ptr<Label>(content, u"Shape"_q, true));
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"Round tip"_q, [=] {
+			if (_editing) {
+				_editing->tip = BrushPreset::Tip::Round;
+				auto copy = *_editing;
+				copy.tipImage = QImage();
+				if (auto fresh = ParseBrush(SerializeBrush(copy))) {
+					_editing->tipImage = fresh->tipImage;
+				}
+				changed();
+			}
+		}, _editing->tip == BrushPreset::Tip::Round },
+		{ u"Picture tip…"_q, [=] {
+			FileDialog::GetOpenPath(
+				this,
+				u"Brush tip"_q,
+				u"Images (*.png *.jpg *.jpeg *.webp *.bmp)"_q,
+				crl::guard(this, [=](FileDialog::OpenResult &&result) {
+					if (result.paths.isEmpty() || !_editing) {
+						return;
+					}
+					if (const auto tip = BrushFromTipImage(result.paths.front())) {
+						_editing->tip = BrushPreset::Tip::Image;
+						_editing->tipImage = tip->tipImage;
+						rebuild();
+						changed();
+					}
+				}));
+		}, _editing->tip == BrushPreset::Tip::Image },
+		{ u"Follow stroke"_q, [=] {
+			if (_editing) {
+				_editing->followDirection = !_editing->followDirection;
+				rebuild();
+				changed();
+			}
+		}, _editing->followDirection },
+		{ u"Blend: "_q + BlendName(_editing->blend), [=] {
+			if (_editing) {
+				_editing->blend = BrushPreset::Blend(
+					(int(_editing->blend) + 1) % 7);
+				rebuild();
+				changed();
+			}
+		} },
+	}), style::margins(0, Px(4), 0, Px(4)));
+	addSlider(u"Size"_q, &BrushPreset::sizeScale, 0.05, 6., 0, u"%"_q, 100.);
+	addSlider(u"Hardness"_q, &BrushPreset::hardness, 0., 1., 0, u"%"_q, 100.);
+	addSlider(u"Roundness"_q, &BrushPreset::roundness, 0.05, 1., 0, u"%"_q, 100.);
+	addSlider(u"Angle"_q, &BrushPreset::angle, -180., 180., 0, u"°"_q);
+	content->add(object_ptr<Label>(content, u"Stroke"_q, true));
+	addSlider(u"Spacing"_q, &BrushPreset::spacing, 0.01, 3., 0, u"%"_q, 100.);
+	addSlider(u"Flow"_q, &BrushPreset::flow, 0.01, 1., 0, u"%"_q, 100.);
+	addSlider(u"Opacity"_q, &BrushPreset::opacity, 0.05, 1., 0, u"%"_q, 100.);
+	addSlider(u"Scatter"_q, &BrushPreset::scatter, 0., 3., 0, u"%"_q, 100.);
+	content->add(object_ptr<Slider>(content, Slider::Args{
+		.label = u"Count"_q,
+		.value = double(_editing->count),
+		.min = 1.,
+		.max = 30.,
+		.decimals = 0,
+		.changed = [=](double value) {
+			if (_editing) {
+				_editing->count = int(value);
+				changed();
+			}
+		},
+	}));
+	addSlider(u"Taper"_q, &BrushPreset::taper, 0., 1., 0, u"%"_q, 100.);
+	addSlider(u"Speed thins"_q, &BrushPreset::velocity, -1., 1., 0, u"%"_q, 100.);
+	addSlider(u"Glow"_q, &BrushPreset::glow, 0., 2., 0, u"%"_q, 100.);
+	content->add(object_ptr<Label>(content, u"Randomness"_q, true));
+	addSlider(u"Size jitter"_q, &BrushPreset::sizeJitter, 0., 1., 0, u"%"_q, 100.);
+	addSlider(u"Angle jitter"_q, &BrushPreset::angleJitter, 0., 180., 0, u"°"_q);
+	addSlider(u"Opacity jitter"_q, &BrushPreset::opacityJitter, 0., 1., 0, u"%"_q, 100.);
+	addSlider(u"Hue jitter"_q, &BrushPreset::hueJitter, 0., 180., 0, u"°"_q);
+	addSlider(u"Saturation jitter"_q, &BrushPreset::saturationJitter, 0., 1., 0, u"%"_q, 100.);
+	addSlider(u"Brightness jitter"_q, &BrushPreset::valueJitter, 0., 1., 0, u"%"_q, 100.);
+	addSlider(u"Rainbow"_q, &BrushPreset::rainbow, 0., 360., 0, u"°"_q);
+}
+
+void Studio::importBrush() {
+	FileDialog::GetOpenPath(
+		this,
+		u"Import a brush"_q,
+		u"Brushes and pictures (*.xobrush *.png *.jpg *.jpeg *.webp *.bmp)"_q,
+		crl::guard(this, [=](FileDialog::OpenResult &&result) {
+			if (result.paths.isEmpty()) {
+				return;
+			}
+			const auto path = result.paths.front();
+			if (path.endsWith(u".xobrush"_q, Qt::CaseInsensitive)) {
+				auto file = QFile(path);
+				auto brush = file.open(QIODevice::ReadOnly)
+					? ParseBrush(file.readAll())
+					: std::nullopt;
+				if (!brush) {
+					toast(u"This is not a valid brush file."_q);
+					return;
+				}
+				if (SaveUserBrush(*brush)) {
+					selectBrush(brush);
+					toast(u"Brush \"%1\" added."_q.arg(brush->name));
+					rebuild();
+				}
+			} else if (auto brush = BrushFromTipImage(path)) {
+				editBrush(std::move(*brush));
+			} else {
+				toast(u"Could not read the picture."_q);
+			}
+		}));
+}
+
+void Studio::exportBrush() {
+	const auto brush = ActiveBrush();
+	if (!brush) {
+		toast(u"Pick a brush to export."_q);
+		return;
+	}
+	const auto data = SerializeBrush(*brush);
+	auto name = brush->name;
+	name.replace(QRegularExpression(u"[\\\\/:*?\"<>|]"_q), u"_"_q);
+	FileDialog::GetWritePath(
+		this,
+		u"Export the brush"_q,
+		u"xogram brush (*.xobrush)"_q,
+		name + u".xobrush"_q,
+		crl::guard(this, [=](QString &&path) {
+			if (path.isEmpty()) {
+				return;
+			}
+			auto file = QSaveFile(path);
+			if (file.open(QIODevice::WriteOnly)
+				&& file.write(data) > 0
+				&& file.commit()) {
+				toast(u"Saved. Send the file to friends: opening it in "
+					"the studio adds the brush."_q);
+			}
+		}));
+}
+
+void Studio::pickColor(QColor current, QPoint global, Fn<void(QColor)> done) {
+	const auto parent = parentWidget();
+	if (!_colorPanel) {
+		_colorPanel = base::make_unique_q<ColorPanel>(
+			parent,
+			current,
+			[=](QColor color) {
+				if (_colorTarget) {
+					_colorTarget(color);
+				}
+			});
+		_colorPanel->setEyedropperSource(_callbacks.grab);
+	}
+	_colorTarget = std::move(done);
+	_colorPanel->setColor(current);
+	const auto local = parent->mapFromGlobal(global);
+	_colorPanel->showAt(QPoint(
+		std::min(local.x(), x() - _colorPanel->width() / 2 - Px(8)),
+		local.y() + _colorPanel->height() / 2));
+}
+
+void Studio::applyLook() {
+	ApplyLookToSelection(_look, std::nullopt);
+}
+
+void Studio::fillText(not_null<Ui::VerticalLayout*> content) {
+	const auto color = _callbacks.color ? _callbacks.color() : Qt::white;
+	auto tiles = std::vector<Tiles::Tile>();
+	for (const auto &preset : TextStylePresets()) {
+		tiles.push_back({
+			.caption = preset.name,
+			.image = [=](QSize size) {
+				return StyleSample(preset, size, color);
+			},
+			.click = [=] {
+				_look = preset.look;
+				if (preset.color && _callbacks.setColor) {
+					_callbacks.setColor(*preset.color);
+				}
+				ApplyLookToSelection(_look, preset.color);
+				rebuild();
+			},
+			.selected = (preset.look == _look),
+		});
+	}
+	content->add(object_ptr<Label>(content, u"Styles"_q, true));
+	content->add(
+		object_ptr<Tiles>(content, std::move(tiles), 3, Px(44)),
+		style::margins(0, Px(6), 0, Px(6)));
+	content->add(object_ptr<Label>(content, u"Font"_q, true));
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ _look.family.isEmpty() ? u"Default font"_q : _look.family, [=] {
+			_fontFilter = QString();
+			setPage(Page::Fonts);
+		}, true },
+		{ u"Italic"_q, [=] {
+			_look.italic = !_look.italic;
+			applyLook();
+			rebuild();
+		}, _look.italic },
+		{ u"Underline"_q, [=] {
+			_look.underline = !_look.underline;
+			applyLook();
+			rebuild();
+		}, _look.underline },
+		{ u"Reset"_q, [=] {
+			_look = TextLook();
+			applyLook();
+			rebuild();
+		} },
+	}), style::margins(0, Px(4), 0, Px(4)));
+	const auto addSlider = [&](
+			QString label,
+			auto field,
+			double min,
+			double max,
+			int decimals,
+			QString suffix,
+			double display) {
+		content->add(object_ptr<Slider>(content, Slider::Args{
+			.label = std::move(label),
+			.value = double(_look.*field),
+			.min = min,
+			.max = max,
+			.decimals = decimals,
+			.suffix = std::move(suffix),
+			.display = display,
+			.changed = [=](double value) {
+				using Type = std::remove_reference_t<decltype(_look.*field)>;
+				_look.*field = Type(value);
+				applyLook();
+			},
+		}));
+	};
+	const auto withColor = [&](
+			QString label,
+			double TextLook::*field,
+			double max,
+			QColor TextLook::*colorField) {
+		content->add(object_ptr<Slider>(content, Slider::Args{
+			.label = std::move(label),
+			.value = _look.*field,
+			.min = 0.,
+			.max = max,
+			.decimals = 0,
+			.suffix = u"%"_q,
+			.display = 100.,
+			.changed = [=](double value) {
+				_look.*field = value;
+				applyLook();
+			},
+			.color = _look.*colorField,
+			.colorClick = [=](QPoint global) {
+				pickColor(_look.*colorField, global, [=](QColor color) {
+					_look.*colorField = color;
+					applyLook();
+				});
+			},
+		}));
+	};
+	addSlider(u"Weight"_q, &TextLook::weight, 100., 900., 0, QString(), 1.);
+	addSlider(u"Letter spacing"_q, &TextLook::letterSpacing, -20., 60., 0, u"%"_q, 1.);
+	content->add(object_ptr<Label>(content, u"Effects"_q, true));
+	withColor(u"Outline"_q, &TextLook::outline, 0.25, &TextLook::outlineColor);
+	withColor(u"Shadow"_q, &TextLook::shadow, 0.5, &TextLook::shadowColor);
+	withColor(u"Glow"_q, &TextLook::glow, 0.6, &TextLook::glowColor);
+	withColor(u"3D depth"_q, &TextLook::depth, 0.3, &TextLook::depthColor);
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ _look.gradient ? u"Gradient on"_q : u"Gradient off"_q, [=] {
+			_look.gradient = !_look.gradient;
+			applyLook();
+			rebuild();
+		}, _look.gradient },
+		{ u"Gradient color"_q, [=] {
+			pickColor(_look.gradientColor, QCursor::pos(), [=](QColor color) {
+				_look.gradientColor = color;
+				_look.gradient = true;
+				applyLook();
+			});
+		}, false, _look.gradientColor },
+	}), style::margins(0, Px(6), 0, Px(4)));
+	addSlider(u"Gradient angle"_q, &TextLook::gradientAngle, 0., 360., 0, u"°"_q, 1.);
+	content->add(object_ptr<Label>(
+		content,
+		u"Changes apply to the selected text and to new text."_q,
+		false), style::margins(0, Px(4), 0, 0));
+}
+
+void Studio::fillFonts(not_null<Ui::VerticalLayout*> content) {
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"‹ Text"_q, [=] { setPage(Page::Text); } },
+	}), style::margins(0, 0, 0, Px(6)));
+	const auto list = std::make_shared<QPointer<FontList>>();
+	const auto fill = [=](QString filter) {
+		auto filtered = QStringList{ QString() };
+		for (const auto &family : QFontDatabase::families()) {
+			if (filter.isEmpty() || family.contains(filter, Qt::CaseInsensitive)) {
+				filtered.push_back(family);
+			}
+		}
+		return filtered;
+	};
+	const auto field = content->add(object_ptr<LineField>(
+		content,
+		_fontFilter,
+		u"Search fonts"_q,
+		[=](QString text) {
+			_fontFilter = text;
+			crl::on_main(this, [=] {
+				if (_page == Page::Fonts) {
+					rebuild();
+					if (const auto content = _scroll->widget()) {
+						for (const auto child : content->findChildren<QLineEdit*>()) {
+							child->setFocus();
+							child->setCursorPosition(child->text().size());
+						}
+					}
+				}
+			});
+		}));
+	Q_UNUSED(field);
+	*list = content->add(object_ptr<FontList>(
+		content,
+		fill(_fontFilter),
+		_look.family,
+		[=](QString family) {
+			_look.family = family;
+			applyLook();
+			setPage(Page::Text);
+		}), style::margins(0, Px(6), 0, 0));
+}
+
+} // namespace Xogram::EditorExt

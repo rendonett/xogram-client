@@ -17,6 +17,11 @@ class RpWidget;
 class Show;
 } // namespace Ui
 
+namespace Xogram::EditorExt {
+class ColorPanel;
+class Studio;
+} // namespace Xogram::EditorExt
+
 namespace Editor {
 
 class ColorPicker final {
@@ -36,6 +41,8 @@ public:
 
 	rpl::producer<Brush> saveBrushRequests() const;
 	rpl::producer<> toolClicks() const;
+
+	~ColorPicker();
 
 private:
 	void paintSizeControl(QPainter &p);
@@ -104,6 +111,15 @@ private:
 	base::unique_qptr<Ui::AbstractButton> _palettePlus;
 	QPoint _toolSelectionFrom;
 	QPoint _toolSelectionTo;
+
+	// xogram: modern color chooser, brush library and text styles.
+	void xogramInit();
+	void xogramSetColor(const QColor &color);
+	void xogramShowColorPanel();
+	void xogramPlace();
+	base::unique_qptr<Ui::AbstractButton> _studioButton;
+	base::unique_qptr<Xogram::EditorExt::Studio> _studio;
+	base::unique_qptr<Xogram::EditorExt::ColorPanel> _colorPanel;
 
 };
 

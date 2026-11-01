@@ -1,0 +1,81 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+#pragma once
+
+#include "ui/rp_widget.h"
+#include "xogram/editor/brushes.h"
+#include "xogram/editor/text_look.h"
+
+namespace Ui {
+class ScrollArea;
+class VerticalLayout;
+class Show;
+} // namespace Ui
+
+namespace Xogram::EditorExt {
+
+class ColorPanel;
+
+// The side panel of the photo editor's paint mode: the brush library and
+// brush settings, text styles, fonts and effects.
+class Studio final : public Ui::RpWidget {
+public:
+	struct Callbacks {
+		Fn<QColor()> color;
+		Fn<void(QColor)> setColor;
+		Fn<void()> brushChanged;
+		Fn<QImage()> grab; // for the eyedropper
+		std::shared_ptr<Ui::Show> show;
+	};
+
+	Studio(QWidget *parent, Callbacks callbacks);
+	~Studio();
+
+	void showTab(bool text);
+	void place(QRect area); // in parent coordinates
+
+protected:
+	void paintEvent(QPaintEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
+	void resizeEvent(QResizeEvent *e) override;
+
+private:
+	enum class Page {
+		Brushes,
+		BrushEditor,
+		Text,
+		Fonts,
+	};
+
+	void setPage(Page page);
+	void rebuild();
+	void fillBrushes(not_null<Ui::VerticalLayout*> content);
+	void fillBrushEditor(not_null<Ui::VerticalLayout*> content);
+	void fillText(not_null<Ui::VerticalLayout*> content);
+	void fillFonts(not_null<Ui::VerticalLayout*> content);
+
+	void selectBrush(const std::optional<BrushPreset> &brush);
+	void editBrush(BrushPreset brush);
+	void importBrush();
+	void exportBrush();
+	void applyLook();
+	void pickColor(QColor current, QPoint global, Fn<void(QColor)> done);
+	void toast(const QString &text);
+
+	[[nodiscard]] QRect tabRect(bool text) const;
+	[[nodiscard]] QRect closeRect() const;
+
+	const Callbacks _callbacks;
+	Page _page = Page::Brushes;
+	not_null<Ui::ScrollArea*> _scroll;
+	base::unique_qptr<ColorPanel> _colorPanel;
+	Fn<void(QColor)> _colorTarget;
+	std::optional<BrushPreset> _editing;
+	TextLook _look;
+	QString _fontFilter;
+
+};
+
+} // namespace Xogram::EditorExt

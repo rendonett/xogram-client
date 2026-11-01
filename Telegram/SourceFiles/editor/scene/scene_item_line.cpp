@@ -25,7 +25,19 @@ void ItemLine::paint(
 		QPainter *p,
 		const QStyleOptionGraphicsItem *,
 		QWidget *) {
+	if (_composition != QPainter::CompositionMode_SourceOver) {
+		p->save();
+		p->setCompositionMode(_composition);
+		p->drawPixmap(0, 0, _pixmap);
+		p->restore();
+		return;
+	}
 	p->drawPixmap(0, 0, _pixmap);
+}
+
+void ItemLine::setCompositionMode(QPainter::CompositionMode mode) {
+	_composition = mode;
+	update();
 }
 
 const QPixmap &ItemLine::pixmap() const {

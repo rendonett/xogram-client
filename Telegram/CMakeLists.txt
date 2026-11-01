@@ -110,8 +110,16 @@ PRIVATE
 set(xogram_files
         xogram/xogram_branding.cpp
         xogram/xogram_branding.h
+        xogram/editor/brushes.cpp
+        xogram/editor/brushes.h
+        xogram/editor/color_panel.cpp
+        xogram/editor/color_panel.h
         xogram/editor/erase_effect.cpp
         xogram/editor/erase_effect.h
+        xogram/editor/studio.cpp
+        xogram/editor/studio.h
+        xogram/editor/text_look.cpp
+        xogram/editor/text_look.h
         xogram/notes/notes_ai.cpp
         xogram/notes/notes_ai.h
         xogram/notes/notes_ai_panel.cpp

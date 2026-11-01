@@ -22,6 +22,7 @@ public:
 	[[nodiscard]] const QPixmap &pixmap() const;
 	void setPixmap(QPixmap pixmap);
 	bool applyEraser(const QPixmap &mask, const QPointF &maskPos);
+	void setCompositionMode(QPainter::CompositionMode mode); // xogram
 
 	bool hasState(SaveState state) const override;
 	void save(SaveState state) override;
@@ -35,6 +36,7 @@ protected:
 		Qt::ItemSelectionMode) const override;
 private:
 	QPixmap _pixmap;
+	QPainter::CompositionMode _composition = QPainter::CompositionMode_SourceOver;
 	const QRectF _rect;
 
 	struct {

@@ -99,6 +99,8 @@ public:
 	void save(SaveState state) override;
 	void restore(SaveState state) override;
 
+	void xogramRestyle(); // the look (font, effects) changed
+
 protected:
 	void mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) override;
 	void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override;
