@@ -554,6 +554,18 @@ void ColorPicker::xogramInit() {
 		.grab = [=] { return _parent->grab().toImage(); },
 		.show = _show,
 	});
+	// A right click on the pen tunes the current brush.
+	if (!_toolButtons.empty()) {
+		_toolButtons[0]->events(
+		) | rpl::on_next([=](not_null<QEvent*> event) {
+			if (event->type() == QEvent::MouseButtonPress) {
+				const auto mouse = static_cast<QMouseEvent*>(event.get());
+				if (mouse->button() == Qt::RightButton && _studio) {
+					_studio->showQuickBrush(mouse->globalPosition().toPoint());
+				}
+			}
+		}, _toolButtons[0]->lifetime());
+	}
 	SetStudioOpener([=](bool text) {
 		if (_studio) {
 			_studio->showTab(text);

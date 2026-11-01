@@ -129,7 +129,7 @@ std::vector<ItemCanvas::StrokePoint> ItemCanvas::smoothStroke(
 }
 
 float64 ItemCanvas::strokeWidth(float64 pressure) const {
-	auto width = _brushData.size * pressure;
+	auto width = _brushData.size * std::max(pressure, 0.08);
 	if (_brushData.tool == Brush::Tool::Marker) {
 		width *= st::photoEditorMarkerSizeMultiplier;
 	} else if (_brushData.tool == Brush::Tool::Blur) {
@@ -222,7 +222,7 @@ void ItemCanvas::drawIncrementalStroke() {
 	if (customBrushActive()) {
 		for (; _customIndex < int(_currentStroke.size()); ++_customIndex) {
 			const auto &point = _currentStroke[_customIndex];
-			_rectToUpdate |= _custom.add(point.pos, point.time);
+			_rectToUpdate |= _custom.add(point.pos, point.time, point.pressure);
 		}
 		return;
 	}
@@ -308,6 +308,7 @@ void ItemCanvas::addStrokePoint(const QPointF &point, int64 time) {
 	if (!IsValidPoint(point)) {
 		return;
 	}
+	const auto pressure = Xogram::EditorExt::CurrentPressure();
 	if ((_currentStroke.size() == 1)
 		&& (_currentStroke.front().pos == QPointF())
 		&& (point != QPointF())) {
@@ -319,7 +320,7 @@ void ItemCanvas::addStrokePoint(const QPointF &point, int64 time) {
 				> maxStartJump) {
 				_currentStroke.front() = {
 					.pos = point,
-					.pressure = 1.0,
+					.pressure = pressure,
 					.time = time,
 				};
 				_lastPointTime = time;
@@ -352,7 +353,7 @@ void ItemCanvas::addStrokePoint(const QPointF &point, int64 time) {
 					+ int64((time - _lastPointTime) * t);
 				_currentStroke.push_back({
 					.pos = interpolated,
-					.pressure = lastPressure,
+					.pressure = lastPressure * (1.0 - t) + pressure * t,
 					.time = interpTime,
 				});
 			}
@@ -360,7 +361,7 @@ void ItemCanvas::addStrokePoint(const QPointF &point, int64 time) {
 	}
 	_currentStroke.push_back({
 		.pos = point,
-		.pressure = 1.0,
+		.pressure = pressure,
 		.time = time,
 	});
 	_lastPointTime = time;

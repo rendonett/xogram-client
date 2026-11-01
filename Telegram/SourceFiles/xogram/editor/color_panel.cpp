@@ -102,6 +102,7 @@ ColorPanel::ColorPanel(
 			_changed(_color);
 		}
 	});
+	setMouseTracking(true);
 	setColor(color);
 	resize(Px(280), Px(440));
 	const auto all = swatches();
@@ -341,15 +342,21 @@ void ColorPanel::paintEvent(QPaintEvent *e) {
 	p.setBrush(Look::Card());
 	p.drawRoundedRect(dropper, Px(8), Px(8));
 	{
-		// A simple pipette glyph.
+		// Pipette: a bulb, a collar and a thin glass tube with a drop.
 		p.save();
 		p.translate(dropper.center());
 		p.rotate(45);
-		p.setPen(QPen(Look::Text(), Px(2), Qt::SolidLine, Qt::RoundCap));
-		p.drawLine(QPointF(0, -Px(9)), QPointF(0, Px(5)));
+		const auto u = Px(1);
+		p.setPen(Qt::NoPen);
 		p.setBrush(Look::Text());
-		p.drawRoundedRect(QRectF(-Px(3), -Px(11), Px(6), Px(6)), Px(2), Px(2));
-		p.drawLine(QPointF(0, Px(5)), QPointF(0, Px(9)));
+		p.drawRoundedRect(QRectF(-3.5 * u, -12 * u, 7 * u, 7 * u), 3 * u, 3 * u);
+		p.drawRect(QRectF(-4.5 * u, -5.5 * u, 9 * u, 2 * u));
+		p.setBrush(Qt::NoBrush);
+		p.setPen(QPen(Look::Text(), 1.5 * u));
+		p.drawRoundedRect(QRectF(-2 * u, -3.5 * u, 4 * u, 11 * u), 1.5 * u, 1.5 * u);
+		p.setPen(Qt::NoPen);
+		p.setBrush(_color.alpha() ? _color : Look::Text());
+		p.drawEllipse(QPointF(0, 10.5 * u), 1.6 * u, 1.6 * u);
 		p.restore();
 	}
 
@@ -391,7 +398,13 @@ void ColorPanel::mousePressEvent(QMouseEvent *e) {
 void ColorPanel::mouseMoveEvent(QMouseEvent *e) {
 	if (_drag != Drag::None) {
 		dragTo(e->pos());
+		return;
 	}
+	const auto dropper = dropperRect().contains(e->pos());
+	setToolTip(dropper
+		? u"Eyedropper: click, then click anywhere on the picture"_q
+		: QString());
+	setCursor(dropper ? style::cur_pointer : style::cur_default);
 }
 
 void ColorPanel::mouseReleaseEvent(QMouseEvent *e) {

@@ -12,6 +12,8 @@
 #include <QtCore/QJsonObject>
 #include <QtCore/QSaveFile>
 #include <QtGui/QPainterPath>
+#include <QtGui/QTabletEvent>
+#include <QtWidgets/QWidget>
 
 #include <cmath>
 
@@ -587,6 +589,8 @@ QByteArray SerializeBrush(const BrushPreset &b) {
 		{ u"taper"_q, b.taper },
 		{ u"velocity"_q, b.velocity },
 		{ u"glow"_q, b.glow },
+		{ u"pressure_size"_q, b.pressureSize },
+		{ u"pressure_opacity"_q, b.pressureOpacity },
 		{ u"blend"_q, BlendKey(b.blend) },
 	};
 	if (b.tip == BrushPreset::Tip::Image && !b.tipImage.isNull()) {
@@ -642,6 +646,8 @@ std::optional<BrushPreset> ParseBrush(const QByteArray &data) {
 	b.taper = number("taper", 0., 0., 1.);
 	b.velocity = number("velocity", 0., -1., 1.);
 	b.glow = number("glow", 0., 0., 2.);
+	b.pressureSize = number("pressure_size", 1., 0., 1.);
+	b.pressureOpacity = number("pressure_opacity", 0., 0., 1.);
 	b.blend = BlendFromKey(o.value(u"blend"_q).toString());
 	const auto tip = o.value(u"tip"_q).toString();
 	if (tip == u"image"_q) {
@@ -743,6 +749,52 @@ rpl::producer<> ActiveBrushChanges() {
 	return Active().changes.events();
 }
 
+namespace {
+
+struct PressureState {
+	double pressure = 1.;
+	crl::time when = 0;
+};
+
+PressureState &Pressure() {
+	static auto result = PressureState();
+	return result;
+}
+
+class PressureFilter final : public QObject {
+public:
+	using QObject::QObject;
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *e) override {
+		const auto type = e->type();
+		if (type == QEvent::TabletPress || type == QEvent::TabletMove) {
+			const auto tablet = static_cast<QTabletEvent*>(e);
+			Pressure() = {
+				.pressure = std::clamp(double(tablet->pressure()), 0., 1.),
+				.when = crl::now(),
+			};
+		}
+		return false; // Qt turns it into mouse events for the scene
+	}
+
+};
+
+} // namespace
+
+void TrackPressure(not_null<QWidget*> viewport) {
+	viewport->setAttribute(Qt::WA_TabletTracking);
+	viewport->installEventFilter(new PressureFilter(viewport));
+}
+
+double CurrentPressure() {
+	constexpr auto kFresh = crl::time(150);
+	const auto &state = Pressure();
+	return (state.when && crl::now() - state.when < kFresh)
+		? std::max(state.pressure, 0.05)
+		: 1.;
+}
+
 QPainter::CompositionMode CompositionFor(BrushPreset::Blend blend) {
 	using Blend = BrushPreset::Blend;
 	switch (blend) {
@@ -815,6 +867,7 @@ void StrokeRenderer::begin(
 	_speed = 0.;
 	_direction = 0.;
 	_seed = base::RandomValue<uint32>() | 1;
+	_pressure = CurrentPressure();
 	_colored.clear();
 	_placed = false;
 }
@@ -833,10 +886,14 @@ void StrokeRenderer::end() {
 	_colored.clear();
 }
 
-QRectF StrokeRenderer::add(QPointF position, crl::time time) {
+QRectF StrokeRenderer::add(
+		QPointF position,
+		crl::time time,
+		double pressure) {
 	if (!_brush || !_p) {
 		return QRectF();
 	}
+	_pressure = std::clamp(pressure, 0.05, 1.);
 	const auto delta = position - _last;
 	const auto distance = std::hypot(delta.x(), delta.y());
 	if (distance <= 0.) {
@@ -868,6 +925,7 @@ QRectF StrokeRenderer::add(QPointF position, crl::time time) {
 QRectF StrokeRenderer::dab(QPointF position, double direction, double speed) {
 	const auto &b = *_brush;
 	auto base = _size * b.sizeScale;
+	base *= 1. - b.pressureSize * (1. - _pressure);
 	if (b.taper > 0.) {
 		const auto ramp = b.taper * 10. * _size;
 		base *= std::clamp(0.12 + 0.88 * (_length / ramp), 0.12, 1.);
@@ -923,7 +981,9 @@ QRectF StrokeRenderer::dab(QPointF position, double direction, double speed) {
 			color = QColor::fromHsvF(h, s, v, a);
 		}
 		const auto alpha = std::clamp(
-			b.flow * (1. - b.opacityJitter * random()),
+			b.flow
+				* (1. - b.opacityJitter * random())
+				* (1. - b.pressureOpacity * (1. - _pressure)),
 			0.,
 			1.);
 		const auto center = position + offset;

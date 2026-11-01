@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "editor/editor_paint.h"
 
 // xogram includes
+#include "xogram/editor/brushes.h"
 #include "xogram/editor/text_look.h"
 
 #include "base/platform/base_platform_haptic.h"
@@ -95,6 +96,7 @@ Paint::Paint(
 , _fixedCrop(data.fixedCrop)
 , _composeAnimated(data.composeAnimated) {
 	Xogram::EditorExt::SetActiveScene(_scene.get());
+	Xogram::EditorExt::TrackPressure(_view->viewport());
 	Expects(modifications.paint != nullptr);
 
 	_scene->setBlurSource(std::move(blurSource));

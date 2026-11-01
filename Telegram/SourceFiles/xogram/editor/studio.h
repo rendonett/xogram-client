@@ -34,6 +34,7 @@ public:
 	~Studio();
 
 	void showTab(bool text);
+	void showQuickBrush(QPoint global); // right click on a brush
 	void place(QRect area); // in parent coordinates
 
 protected:
@@ -73,6 +74,7 @@ private:
 	Page _page = Page::Brushes;
 	not_null<Ui::ScrollArea*> _scroll;
 	base::unique_qptr<ColorPanel> _colorPanel;
+	base::unique_qptr<Ui::RpWidget> _quick;
 	Fn<void(QColor)> _colorTarget;
 	std::optional<BrushPreset> _editing;
 	TextLook _look;

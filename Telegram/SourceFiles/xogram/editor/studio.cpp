@@ -19,6 +19,7 @@
 #include <QtCore/QSaveFile>
 #include <QtGui/QFontDatabase>
 #include <QtGui/QMouseEvent>
+#include <QtWidgets/QApplication>
 #include <QtWidgets/QLineEdit>
 
 #include <cmath>
@@ -285,8 +286,9 @@ private:
 			0.,
 			1.);
 		auto value = _args.min + ratio * (_args.max - _args.min);
+		// Round to what is shown: "45%" of 0..1 is 0.45.
 		const auto precision = std::pow(10., _args.decimals)
-			/ std::max(_args.display, 1e-9);
+			* std::max(_args.display, 1e-9);
 		value = std::round(value * precision) / precision;
 		if (value != _args.value) {
 			_args.value = value;
@@ -310,6 +312,7 @@ public:
 		Fn<QImage(QSize)> image;
 		Fn<void()> click;
 		bool selected = false;
+		Fn<void(QPoint global)> context; // right click
 	};
 
 	Tiles(QWidget *parent, std::vector<Tile> tiles, int columns, int imageHeight)
@@ -394,9 +397,12 @@ protected:
 				_tiles[i].selected = (i == index);
 			}
 			update();
-			if (_tiles[index].click) {
-				const auto click = _tiles[index].click;
-				click();
+			const auto tile = _tiles[index];
+			if (tile.click) {
+				tile.click();
+			}
+			if (e->button() == Qt::RightButton && tile.context) {
+				tile.context(e->globalPosition().toPoint());
 			}
 		}
 	}
@@ -621,6 +627,114 @@ private:
 	return u"Normal"_q;
 }
 
+
+// The small window on a right click: the main settings of the brush.
+class QuickBrush final : public Ui::RpWidget {
+public:
+	struct Callbacks {
+		Fn<void(const BrushPreset&)> changed;
+		Fn<void(BrushPreset)> save;
+		Fn<void(BrushPreset)> more;
+	};
+
+	QuickBrush(QWidget *parent, BrushPreset brush, Callbacks callbacks)
+	: RpWidget(parent)
+	, _brush(std::move(brush))
+	, _callbacks(std::move(callbacks))
+	, _content(Ui::CreateChild<Ui::VerticalLayout>(this)) {
+		const auto add = [&](
+				QString label,
+				double BrushPreset::*field,
+				double min,
+				double max,
+				QString suffix,
+				double display) {
+			_content->add(object_ptr<Slider>(_content, Slider::Args{
+				.label = std::move(label),
+				.value = _brush.*field,
+				.min = min,
+				.max = max,
+				.decimals = 0,
+				.suffix = std::move(suffix),
+				.display = display,
+				.changed = [=](double value) {
+					_brush.*field = value;
+					if (field == &BrushPreset::hardness
+						&& _brush.tip == BrushPreset::Tip::Round) {
+						auto copy = _brush;
+						copy.tipImage = QImage();
+						if (auto fresh = ParseBrush(SerializeBrush(copy))) {
+							_brush.tipImage = fresh->tipImage;
+						}
+					}
+					_callbacks.changed(_brush);
+				},
+			}));
+		};
+		_content->add(object_ptr<Label>(_content, _brush.name, true));
+		add(u"Size"_q, &BrushPreset::sizeScale, 0.05, 6., u"%"_q, 100.);
+		add(u"Opacity"_q, &BrushPreset::opacity, 0.05, 1., u"%"_q, 100.);
+		add(u"Flow"_q, &BrushPreset::flow, 0.01, 1., u"%"_q, 100.);
+		add(u"Spacing"_q, &BrushPreset::spacing, 0.01, 3., u"%"_q, 100.);
+		if (_brush.tip == BrushPreset::Tip::Round) {
+			add(u"Hardness"_q, &BrushPreset::hardness, 0., 1., u"%"_q, 100.);
+		}
+		add(u"Scatter"_q, &BrushPreset::scatter, 0., 3., u"%"_q, 100.);
+		add(u"Pressure → size"_q, &BrushPreset::pressureSize, 0., 1., u"%"_q, 100.);
+		add(u"Pressure → opacity"_q, &BrushPreset::pressureOpacity, 0., 1., u"%"_q, 100.);
+		add(u"Glow"_q, &BrushPreset::glow, 0., 2., u"%"_q, 100.);
+		_content->add(object_ptr<Chips>(_content, std::vector<Chips::Chip>{
+			{ u"All settings…"_q, [=] { _callbacks.more(_brush); } },
+			{ u"Save"_q, [=] { _callbacks.save(_brush); }, true },
+		}), style::margins(0, Px(8), 0, 0));
+		const auto width = Px(260);
+		_content->resizeToWidth(width - 2 * Px(14));
+		_content->move(Px(14), Px(10));
+		resize(width, _content->height() + Px(24));
+		qApp->installEventFilter(this);
+	}
+
+	~QuickBrush() {
+		qApp->removeEventFilter(this);
+	}
+
+	rpl::producer<> closeRequests() const {
+		return _close.events();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(Look::Background());
+		p.drawRoundedRect(rect(), Px(14), Px(14));
+	}
+
+	bool eventFilter(QObject *o, QEvent *e) override {
+		const auto type = e->type();
+		if (type == QEvent::MouseButtonPress) {
+			const auto global = static_cast<QMouseEvent*>(e)
+				->globalPosition().toPoint();
+			if (!rect().contains(mapFromGlobal(global))) {
+				_close.fire({});
+			}
+		} else if (type == QEvent::KeyPress
+			&& static_cast<QKeyEvent*>(e)->key() == Qt::Key_Escape) {
+			_close.fire({});
+			return true;
+		}
+		return false;
+	}
+
+private:
+	BrushPreset _brush;
+	const Callbacks _callbacks;
+	not_null<Ui::VerticalLayout*> _content;
+	rpl::event_stream<> _close;
+
+};
+
 } // namespace
 
 Studio::Studio(QWidget *parent, Callbacks callbacks)
@@ -768,6 +882,7 @@ void Studio::fillBrushes(not_null<Ui::VerticalLayout*> content) {
 			},
 			.click = [=] { selectBrush(brush); },
 			.selected = (brush.id == activeId),
+			.context = [=](QPoint global) { showQuickBrush(global); },
 		});
 	}
 	content->add(object_ptr<Label>(content, u"Brush library"_q, true));
@@ -951,6 +1066,9 @@ void Studio::fillBrushEditor(not_null<Ui::VerticalLayout*> content) {
 	addSlider(u"Taper"_q, &BrushPreset::taper, 0., 1., 0, u"%"_q, 100.);
 	addSlider(u"Speed thins"_q, &BrushPreset::velocity, -1., 1., 0, u"%"_q, 100.);
 	addSlider(u"Glow"_q, &BrushPreset::glow, 0., 2., 0, u"%"_q, 100.);
+	content->add(object_ptr<Label>(content, u"Pen pressure"_q, true));
+	addSlider(u"Pressure → size"_q, &BrushPreset::pressureSize, 0., 1., 0, u"%"_q, 100.);
+	addSlider(u"Pressure → opacity"_q, &BrushPreset::pressureOpacity, 0., 1., 0, u"%"_q, 100.);
 	content->add(object_ptr<Label>(content, u"Randomness"_q, true));
 	addSlider(u"Size jitter"_q, &BrushPreset::sizeJitter, 0., 1., 0, u"%"_q, 100.);
 	addSlider(u"Angle jitter"_q, &BrushPreset::angleJitter, 0., 180., 0, u"°"_q);
@@ -1299,6 +1417,61 @@ void Studio::fillCatalog(not_null<Ui::VerticalLayout*> content) {
 			object_ptr<Tiles>(content, std::move(tiles), 2, Px(52)),
 			style::margins(0, Px(6), 0, Px(6)));
 	}
+}
+
+void Studio::showQuickBrush(QPoint global) {
+	const auto active = ActiveBrush();
+	if (!active) {
+		toast(u"The classic pen has no settings: pick a brush in the "
+			"studio (the palette button)."_q);
+		return;
+	}
+	const auto parent = parentWidget();
+	const auto close = [=](QWidget *instance) {
+		crl::on_main(this, [=] {
+			if (_quick.get() == instance) {
+				_quick = nullptr;
+			}
+		});
+	};
+	_quick = base::make_unique_q<QuickBrush>(
+		parent,
+		*active,
+		QuickBrush::Callbacks{
+			.changed = [=](const BrushPreset &brush) {
+				SetActiveBrush(brush);
+				if (_callbacks.brushChanged) {
+					_callbacks.brushChanged();
+				}
+			},
+			.save = [=](BrushPreset brush) {
+				if (SaveUserBrush(brush)) {
+					selectBrush(brush);
+					toast(u"Saved to your brushes."_q);
+					if (_page == Page::Brushes) {
+						rebuild();
+					}
+				}
+				close(_quick.get());
+			},
+			.more = [=](BrushPreset brush) {
+				close(_quick.get());
+				editBrush(std::move(brush));
+				show();
+				raise();
+			},
+		});
+	static_cast<QuickBrush*>(_quick.get())->closeRequests(
+	) | rpl::on_next([=, raw = _quick.get()] {
+		close(raw);
+	}, _quick->lifetime());
+	const auto local = parent->mapFromGlobal(global);
+	const auto margin = Px(8);
+	_quick->move(
+		std::clamp(local.x() - _quick->width() / 2, margin, std::max(parent->width() - _quick->width() - margin, margin)),
+		std::clamp(local.y() - _quick->height() - margin, margin, std::max(parent->height() - _quick->height() - margin, margin)));
+	_quick->show();
+	_quick->raise();
 }
 
 } // namespace Xogram::EditorExt

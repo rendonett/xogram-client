@@ -58,6 +58,9 @@ struct BrushPreset {
 	double velocity = 0.; // thinner when fast, negative is thicker
 	double glow = 0.; // neon halo around the stroke
 
+	double pressureSize = 1.; // pen pressure thins the dabs
+	double pressureOpacity = 0.; // pen pressure fades the dabs
+
 	Blend blend = Blend::Normal;
 };
 
@@ -77,6 +80,11 @@ void RemoveUserBrush(const QString &id);
 void SetActiveBrush(std::optional<BrushPreset> brush);
 [[nodiscard]] rpl::producer<> ActiveBrushChanges();
 
+// Pen tablets: the pressure of the latest tablet event over the canvas,
+// 1 for a mouse.
+void TrackPressure(not_null<QWidget*> viewport);
+[[nodiscard]] double CurrentPressure();
+
 [[nodiscard]] QPainter::CompositionMode CompositionFor(
 	BrushPreset::Blend blend);
 
@@ -89,7 +97,10 @@ public:
 		double size,
 		QPointF position,
 		crl::time time);
-	[[nodiscard]] QRectF add(QPointF position, crl::time time);
+	[[nodiscard]] QRectF add(
+		QPointF position,
+		crl::time time,
+		double pressure = 1.);
 	[[nodiscard]] QRectF finishSingle(); // a click without moving
 	void end();
 
@@ -105,6 +116,7 @@ public:
 
 private:
 	QRectF dab(QPointF position, double direction, double speed);
+	double _pressure = 1.;
 	[[nodiscard]] double random();
 	[[nodiscard]] const QImage &coloredTip(QColor color);
 
