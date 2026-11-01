@@ -112,6 +112,10 @@ set(xogram_files
         xogram/xogram_branding.h
         xogram/editor/erase_effect.cpp
         xogram/editor/erase_effect.h
+        xogram/notes/notes_ai.cpp
+        xogram/notes/notes_ai.h
+        xogram/notes/notes_ai_panel.cpp
+        xogram/notes/notes_ai_panel.h
         xogram/notes/notes_drawing.cpp
         xogram/notes/notes_drawing.h
         xogram/notes/notes_markdown.cpp

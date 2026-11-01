@@ -4,6 +4,8 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/notes/notes_panel.h"
 
+#include "xogram/notes/notes_ai.h"
+#include "xogram/notes/notes_ai_panel.h"
 #include "xogram/notes/notes_drawing.h"
 #include "xogram/notes/notes_markdown.h"
 #include "xogram/notes/notes_reminders.h"
@@ -2364,6 +2366,10 @@ private:
 	void editDrawing(const QString &path);
 	void showImageMenu(const QString &path, QPoint global);
 	void showAlignMenu();
+	void showMoreMenu();
+	void toggleAi(bool shown);
+	[[nodiscard]] AiContext aiContext();
+	[[nodiscard]] AiColors aiColors() const;
 	void applyAlignment(Qt::Alignment alignment);
 	[[nodiscard]] QString textToSend() const;
 	void chooseAndSend(bool scheduled);
@@ -2399,6 +2405,8 @@ private:
 	std::vector<not_null<ToolButton*>> _tools;
 	std::vector<ToolSpec> _toolSpecs;
 	ToolButton *_toolsMore = nullptr;
+	ToolButton *_aiTool = nullptr;
+	base::unique_qptr<AiPanel> _ai;
 	object_ptr<QLineEdit> _title;
 	object_ptr<PillButton> _emptyNote;
 	object_ptr<PillButton> _emptyFolder;
@@ -2548,22 +2556,14 @@ Panel::Panel(
 		_toolbar.data(),
 		st::notesIconFmtMore,
 		st::notesToolButtonSize);
-	_toolsMore->setToolTip(u"More formatting"_q);
-	_toolsMore->setClickedCallback([=] {
-		_menu = base::make_unique_q<Ui::PopupMenu>(
-			this,
-			st::popupMenuWithIcons);
-		for (auto i = 0; i != int(_tools.size()); ++i) {
-			if (_tools[i]->isHidden()) {
-				const auto format = _toolSpecs[i].format;
-				_menu->addAction(_toolSpecs[i].tooltip, [=] {
-					applyFormat(format);
-				}, _toolSpecs[i].icon);
-			}
-		}
-		_menu->popup(_toolsMore->mapToGlobal(
-			QPoint(0, _toolsMore->height())));
-	});
+	_toolsMore->setToolTip(u"More"_q);
+	_toolsMore->setClickedCallback([=] { showMoreMenu(); });
+	_aiTool = Ui::CreateChild<ToolButton>(
+		_toolbar.data(),
+		st::notesIconAi,
+		st::notesToolButtonSize);
+	_aiTool->setToolTip(u"AI assistant"_q);
+	_aiTool->setClickedCallback([=] { toggleAi(!_ai || _ai->isHidden()); });
 
 	_title->setFrame(false);
 	_title->setPlaceholderText(u"Untitled"_q);
@@ -2745,6 +2745,10 @@ void Panel::applyAppearance() {
 		tool->setColors(_colors.sub, _colors.fg, _colors.rowOver);
 	}
 	_toolsMore->setColors(_colors.sub, _colors.fg, _colors.rowOver);
+	_aiTool->setColors(_colors.sub, _colors.fg, _colors.rowOver);
+	if (_ai) {
+		_ai->setColors(aiColors());
+	}
 	_treeToggle->setActive(treeShown());
 	_emptyNote->setColors(
 		_colors.accent,
@@ -2813,7 +2817,16 @@ void Panel::updateGeometries() {
 	}
 
 	const auto contentX = contentLeft();
-	const auto contentWidth = std::max(width() - contentX, 0);
+	const auto aiShown = _ai && !_ai->isHidden();
+	const auto aiOverlay = aiShown
+		&& (width() - contentX < 2 * st::notesAiDefaultWidth);
+	const auto aiWidth = (aiShown && !aiOverlay) ? st::notesAiDefaultWidth : 0;
+	if (aiShown) {
+		const auto x = aiOverlay ? contentX : (width() - aiWidth);
+		_ai->setGeometry(x, header, width() - x, height() - header);
+		_ai->raise();
+	}
+	const auto contentWidth = std::max(width() - contentX - aiWidth, 0);
 	const auto tabsShown = !Current().tabs.isEmpty();
 	_tabs->setVisible(tabsShown);
 	auto top = header;
@@ -2849,16 +2862,27 @@ void Panel::updateGeometries() {
 		const auto step = st::notesToolButtonSize + st::notesToolbarSkip;
 		const auto limit = contentWidth - toolPadding.right();
 		const auto count = int(_tools.size());
-		const auto all = (startX + count * step - st::notesToolbarSkip <= limit);
-		const auto room = all ? count : std::max((limit - startX) / step - 1, 0);
+		const auto pinned = Ai::CurrentConfig().pinned;
+		const auto fixed = pinned ? 2 : 1; // AI and "more" buttons
+		const auto room = std::clamp(
+			(limit - startX + st::notesToolbarSkip) / step - fixed,
+			0,
+			count);
 		auto x = startX;
 		for (auto i = 0; i != count; ++i) {
 			_tools[i]->setVisible(i < room);
 			_tools[i]->moveToLeft(x, y);
 			x += step;
 		}
-		_toolsMore->setVisible(!all);
-		_toolsMore->moveToLeft(startX + room * step, y);
+		x = startX + room * step;
+		_aiTool->setVisible(pinned);
+		if (pinned) {
+			_aiTool->moveToLeft(x, y);
+			_aiTool->setActive(_ai && !_ai->isHidden());
+			x += step;
+		}
+		_toolsMore->setVisible(true);
+		_toolsMore->moveToLeft(x, y);
 		top += st::notesToolbarHeight;
 	}
 
@@ -3575,6 +3599,142 @@ void Panel::applyAlignment(Qt::Alignment alignment) {
 	}
 	cursor.endEditBlock();
 	_editor->setFocus();
+}
+
+void Panel::showMoreMenu() {
+	_menu = base::make_unique_q<Ui::PopupMenu>(
+		this,
+		st::popupMenuWithIcons);
+	auto hidden = false;
+	for (auto i = 0; i != int(_tools.size()); ++i) {
+		if (_tools[i]->isHidden()) {
+			hidden = true;
+			const auto format = _toolSpecs[i].format;
+			_menu->addAction(_toolSpecs[i].tooltip, [=] {
+				applyFormat(format);
+			}, _toolSpecs[i].icon);
+		}
+	}
+	if (hidden) {
+		_menu->addSeparator();
+	}
+	const auto aiOpen = _ai && !_ai->isHidden();
+	_menu->addAction(
+		aiOpen ? u"Close the AI assistant"_q : u"AI assistant"_q,
+		crl::guard(this, [=] { toggleAi(!aiOpen); }),
+		&st::notesMenuAi);
+	const auto pinned = Ai::CurrentConfig().pinned;
+	_menu->addAction(
+		pinned ? u"Unpin AI from the toolbar"_q : u"Pin AI to the toolbar"_q,
+		crl::guard(this, [=] {
+			Ai::CurrentConfig().pinned = !pinned;
+			Ai::SaveConfig();
+			updateGeometries();
+		}),
+		&st::menuIconPin);
+	_menu->addAction(u"AI settings…"_q, crl::guard(this, [=] {
+		_controller->show(Box(AiSettingsBox));
+	}), &st::menuIconSettings);
+	_menu->popup(_toolsMore->mapToGlobal(QPoint(0, _toolsMore->height())));
+}
+
+AiColors Panel::aiColors() const {
+	return {
+		.bg = _colors.bg,
+		.fg = _colors.fg,
+		.sub = _colors.sub,
+		.accent = _colors.accent,
+		.link = _colors.link,
+		.line = _colors.line,
+		.codeBg = _colors.codeBg,
+		.rowOver = _colors.rowOver,
+		.selection = _colors.selection,
+	};
+}
+
+AiContext Panel::aiContext() {
+	const auto edit = [=](Fn<void(QTextCursor&)> action) {
+		auto cursor = _editor->textCursor();
+		cursor.beginEditBlock();
+		action(cursor);
+		cursor.endEditBlock();
+		_editor->setTextCursor(cursor);
+		_editor->ensureCursorVisible();
+	};
+	return {
+		.currentPath = [=] { return _current; },
+		.currentText = [=] { return _editor->toPlainText(); },
+		.selection = [=] {
+			return _editor->textCursor().selectedText().replace(
+				QChar(0x2029),
+				QChar('\n'));
+		},
+		.replaceSelection = [=](QString text) {
+			edit([&](QTextCursor &cursor) { cursor.insertText(text); });
+		},
+		.insertAtCursor = [=](QString text) {
+			edit([&](QTextCursor &cursor) {
+				cursor.setPosition(cursor.selectionEnd());
+				cursor.movePosition(QTextCursor::EndOfBlock);
+				const auto empty = cursor.block().text().trimmed().isEmpty();
+				cursor.insertText((empty ? QString() : u"\n\n"_q) + text);
+			});
+		},
+		.insertAtStart = [=](QString text) {
+			edit([&](QTextCursor &cursor) {
+				cursor.movePosition(QTextCursor::Start);
+				cursor.insertText(text + u"\n\n"_q);
+			});
+		},
+		.appendToCurrent = [=](QString text) {
+			edit([&](QTextCursor &cursor) {
+				cursor.movePosition(QTextCursor::End);
+				const auto all = _editor->toPlainText();
+				const auto glue = all.trimmed().isEmpty()
+					? QString()
+					: all.endsWith(u"\n\n"_q)
+					? QString()
+					: all.endsWith('\n')
+					? u"\n"_q
+					: u"\n\n"_q;
+				cursor.insertText(glue + text);
+			});
+		},
+		.replaceNote = [=](QString text) {
+			edit([&](QTextCursor &cursor) {
+				cursor.select(QTextCursor::Document);
+				cursor.insertText(text);
+			});
+		},
+		.open = [=](QString rel) { open(rel); },
+		.filesChanged = [=] {
+			_tree->refresh();
+			RemindersRescan();
+		},
+		.showBox = [=](object_ptr<Ui::BoxContent> box) {
+			_controller->show(std::move(box));
+		},
+		.toast = [=](QString text) { _controller->showToast(text); },
+	};
+}
+
+void Panel::toggleAi(bool shown) {
+	if (shown) {
+		if (!_ai) {
+			_ai = base::make_unique_q<AiPanel>(this, aiContext());
+			_ai->setColors(aiColors());
+			_ai->closeRequests() | rpl::on_next([=] {
+				toggleAi(false);
+			}, _ai->lifetime());
+		}
+		_ai->show();
+		updateGeometries();
+		_ai->focusInput();
+	} else if (_ai) {
+		_ai->hide();
+		updateGeometries();
+		_editor->setFocus();
+	}
 }
 
 void Panel::applyFormat(Format format) {
