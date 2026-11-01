@@ -72,6 +72,10 @@ template <typename Widget>
 class SlideWrap;
 } // namespace Ui
 
+namespace Xogram::Notes {
+class Host;
+} // namespace Xogram::Notes
+
 namespace Window {
 class SessionController;
 template <typename Inner>
@@ -353,6 +357,7 @@ private:
 	object_ptr<Window::SectionWidget> _thirdSection = { nullptr };
 	std::shared_ptr<Window::SectionMemento> _thirdSectionFromStack;
 	std::unique_ptr<Window::ConnectionState> _connecting;
+	std::unique_ptr<Xogram::Notes::Host> _notes;
 
 	const base::unique_qptr<Ui::PlainShadow> _sideShadow;
 	object_ptr<Ui::PlainShadow> _thirdShadow = { nullptr };

@@ -1,0 +1,65 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+using "ui/basic.style";
+using "ui/colors.palette";
+using "ui/widgets/widgets.style";
+
+notesIcon: icon {{ "xogram/notes-24x24", menuIconFg }};
+notesIconOver: icon {{ "xogram/notes-24x24", menuIconFgOver }};
+notesIconActive: icon {{ "xogram/notes-24x24", windowActiveTextFg }};
+
+notesTopBarButton: IconButton {
+	width: 40px;
+	height: 54px;
+
+	icon: notesIcon;
+	iconOver: notesIconOver;
+	iconPosition: point(8px, 15px);
+
+	rippleAreaPosition: point(0px, 7px);
+	rippleAreaSize: 40px;
+	ripple: defaultRippleAnimationBgOver;
+}
+notesFloatingButton: IconButton(notesTopBarButton) {
+	width: 48px;
+	iconPosition: point(12px, 15px);
+	rippleAreaPosition: point(4px, 7px);
+}
+
+notesHeaderHeight: 44px;
+notesHeaderButton: IconButton {
+	width: 36px;
+	height: notesHeaderHeight;
+
+	icon: icon {{ "xogram/notes_tree-24x24", menuIconFg }};
+	iconOver: icon {{ "xogram/notes_tree-24x24", menuIconFgOver }};
+	iconPosition: point(6px, 10px);
+
+	rippleAreaPosition: point(2px, 6px);
+	rippleAreaSize: 32px;
+	ripple: defaultRippleAnimationBgOver;
+}
+notesNewIcon: icon {{ "xogram/notes_new-24x24", menuIconFg }};
+notesNewIconOver: icon {{ "xogram/notes_new-24x24", menuIconFgOver }};
+notesSettingsIcon: icon {{ "menu/settings", menuIconFg }};
+notesSettingsIconOver: icon {{ "menu/settings", menuIconFgOver }};
+notesCloseIcon: icon {{ "info/info_close", menuIconFg }};
+notesCloseIconOver: icon {{ "info/info_close", menuIconFgOver }};
+
+notesTitleFont: font(14px semibold);
+notesTreeFont: font(13px);
+notesTreeRowHeight: 28px;
+notesTreeIndent: 14px;
+notesTreePadding: margins(8px, 6px, 8px, 6px);
+notesTreeMinWidth: 140px;
+notesTreeDefaultWidth: 210px;
+notesTabHeight: 32px;
+notesTabFont: font(13px);
+notesTabMaxWidth: 190px;
+notesTabPadding: 12px;
+notesTabCloseSize: 16px;
+notesEditorPadding: margins(20px, 14px, 20px, 14px);
+notesColumnMinWidth: 260px;
+notesColumnDefaultWidth: 360px;

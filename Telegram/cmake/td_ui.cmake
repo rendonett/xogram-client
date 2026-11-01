@@ -15,6 +15,7 @@ set(ayugram_style_files
         ayu/ui/ayu_icons.style
         ayu/ui/ayu_styles.style
         ayu/ui/settings/ayu_settings.style
+        xogram/notes/notes.style
 )
 
 set(style_files

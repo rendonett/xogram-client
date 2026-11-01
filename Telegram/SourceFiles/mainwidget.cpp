@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "mainwidget.h"
 
+#include "xogram/notes/notes_panel.h"
+
 #include "api/api_updates.h"
 #include "api/api_views.h"
 #include "data/components/scheduled_messages.h"
@@ -362,6 +364,10 @@ MainWidget::MainWidget(
 	) | rpl::on_next([=] {
 		updateControlsGeometry();
 	}, lifetime());
+
+	_notes = std::make_unique<Xogram::Notes::Host>(this, _controller, [=] {
+		updateControlsGeometry();
+	});
 
 	session().changes().historyUpdates(
 		Data::HistoryUpdate::Flag::MessageSent
@@ -2436,6 +2442,9 @@ void MainWidget::orderWidgets() {
 	if (_thirdColumnResizeArea) {
 		_thirdColumnResizeArea->raise();
 	}
+	if (_notes) {
+		_notes->raise();
+	}
 	if (_connecting) {
 		_connecting->raise();
 	}
@@ -2751,6 +2760,12 @@ void MainWidget::updateControlsGeometry() {
 			mainSectionGeometry,
 			_contentScrollAddToY);
 		if (_hider) _hider->setGeometry(0, 0, dialogsWidth, height());
+		if (_notes) {
+			_notes->layout(
+				mainSectionGeometry,
+				_controller->mainSectionShown(),
+				true);
+		}
 	} else {
 		auto thirdSectionWidth = _thirdSection ? _thirdColumnWidth : 0;
 		if (_thirdSection) {
@@ -2783,9 +2798,19 @@ void MainWidget::updateControlsGeometry() {
 				st::lineWidth,
 				shadowHeight);
 		}
-		const auto mainSectionWidth = width()
+		auto mainSectionWidth = width()
 			- dialogsWidth
 			- thirdSectionWidth;
+		if (_notes) {
+			mainSectionWidth -= _notes->layout(
+				QRect(
+					dialogsWidth,
+					mainSectionTop,
+					mainSectionWidth,
+					height() - mainSectionTop),
+				_controller->mainSectionShown(),
+				false);
+		}
 		if (_callTopBar) {
 			_callTopBar->resizeToWidth(mainSectionWidth);
 			_callTopBar->moveToLeft(dialogsWidth, 0);

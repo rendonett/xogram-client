@@ -110,6 +110,10 @@ PRIVATE
 set(xogram_files
         xogram/xogram_branding.cpp
         xogram/xogram_branding.h
+        xogram/notes/notes_panel.cpp
+        xogram/notes/notes_panel.h
+        xogram/notes/notes_settings.cpp
+        xogram/notes/notes_settings.h
 )
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter Development.Embed)

@@ -13,6 +13,8 @@
 #include "api/api_common.h"
 #include "api/api_text_entities.h"
 #include "apiwrap.h"
+#include "mainwindow.h"
+#include "base/call_delayed.h"
 #include "base/platform/base_platform_info.h"
 #include "core/application.h"
 #include "core/core_settings.h"
@@ -1043,8 +1045,34 @@ PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 
 } // namespace
 
+// Developer aid: XOGRAM_SCREENSHOT=/path/prefix saves the main window as
+// prefix0.png, prefix1.png… after XOGRAM_SCREENSHOT_DELAYS (ms, comma
+// separated). Works with QT_QPA_PLATFORM=offscreen, no display needed.
+void StartDebugScreenshots() {
+	static auto started = false;
+	const auto prefix = qEnvironmentVariable("XOGRAM_SCREENSHOT");
+	if (started || prefix.isEmpty()) {
+		return;
+	}
+	started = true;
+	const auto delays = qEnvironmentVariable(
+		"XOGRAM_SCREENSHOT_DELAYS",
+		u"8000"_q).split(',', Qt::SkipEmptyParts);
+	for (auto i = 0; i != int(delays.size()); ++i) {
+		const auto path = prefix + QString::number(i) + u".png"_q;
+		base::call_delayed(delays[i].trimmed().toInt(), [=] {
+			const auto window = Core::App().activePrimaryWindow();
+			if (window) {
+				window->widget()->grab().save(path);
+				LOG(("xogram: screenshot saved to %1").arg(path));
+			}
+		});
+	}
+}
+
 void Start() {
 	auto &s = S();
+	StartDebugScreenshots();
 	if (s.running || qEnvironmentVariableIsSet("XOGRAM_NO_PLUGINS")) {
 		return;
 	}

@@ -79,6 +79,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/admin_log/history_admin_log_section.h"
 #include "styles/style_ayu_styles.h"
 #include "styles/style_ayu_icons.h"
+#include "styles/style_notes.h"
+#include "xogram/notes/notes_settings.h"
 
 
 namespace HistoryView {
@@ -296,6 +298,15 @@ TopBarWidget::TopBarWidget(
 	_call->setAccessibleName(tr::lng_profile_action_short_call(tr::now));
 	_groupCall->setAccessibleName(tr::lng_group_call_title(tr::now));
 	_search->setAccessibleName(tr::lng_shortcuts_search(tr::now));
+
+	_notesToggle.create(this, st::notesTopBarButton);
+	_notesToggle->setAccessibleName(u"Notes"_q);
+	_notesToggle->setClickedCallback([] { Xogram::Notes::Toggle(); });
+	Xogram::Notes::ShownValue() | rpl::on_next([=](bool shown) {
+		_notesToggle->setIconOverride(
+			shown ? &st::notesIconActive : nullptr,
+			shown ? &st::notesIconActive : nullptr);
+	}, _notesToggle->lifetime());
 	_infoToggle->setAccessibleName(tr::lng_settings_section_info(tr::now));
 	_menuToggle->setAccessibleName(tr::lng_chat_menu(tr::now));
 	_back->setAccessibleName(tr::lng_go_back(tr::now));
@@ -1312,6 +1323,10 @@ void TopBarWidget::updateControlsGeometry() {
 	}
 
 	_rightTaken = 0;
+	if (_notesToggle) {
+		_notesToggle->moveToRight(_rightTaken, otherButtonsTop);
+		_rightTaken += _notesToggle->width();
+	}
 	_menuToggle->moveToRight(_rightTaken, otherButtonsTop);
 	if (_menuToggle->isHidden()) {
 		_rightTaken += (_menuToggle->width() - _search->width());
@@ -1451,6 +1466,10 @@ void TopBarWidget::updateControlsVisibility() {
 	_menuToggle->setVisible(hasMenu
 		&& !_chooseForReportReason
 		&& (_narrowRatio < 1.));
+	if (_notesToggle) {
+		_notesToggle->setVisible(!_chooseForReportReason
+			&& (_narrowRatio < 1.));
+	}
 	_infoToggle->setVisible(hasInfo
 		&& !isOneColumn
 		&& _controller->canShowThirdSection()
