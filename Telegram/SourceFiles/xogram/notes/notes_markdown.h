@@ -22,4 +22,17 @@ struct ImageEmbed {
 [[nodiscard]] std::optional<ImageEmbed> FindImageEmbed(const QString &line);
 [[nodiscard]] QStringList ImageEmbeds(const QString &markdown);
 
+// A line wrapped as <p align="center">...</p> (or right, or <center>),
+// the way Obsidian users align text: Obsidian renders it the same.
+struct LineAlignment {
+	int innerFrom = 0;
+	int innerLength = 0;
+	Qt::Alignment alignment = Qt::AlignLeft;
+};
+[[nodiscard]] std::optional<LineAlignment> FindLineAlignment(
+	const QString &line);
+[[nodiscard]] QString SetLineAlignment(
+	const QString &line,
+	Qt::Alignment alignment); // AlignLeft removes the wrapper
+
 } // namespace Xogram::Notes

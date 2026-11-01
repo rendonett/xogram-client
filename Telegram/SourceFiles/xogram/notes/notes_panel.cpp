@@ -307,11 +307,51 @@ public:
 		_reminder.setBackground(colors.codeBg);
 		_reminderPast = _reminder;
 		_reminderPast.setForeground(colors.sub);
+		_tag = QTextCharFormat();
+		_tag.setForeground(colors.sub);
+		auto tagFont = base;
+		tagFont.setPixelSize(std::max(int(base.pixelSize() * 0.75), 9));
+		_tag.setFont(tagFont);
+		_tagHidden = QTextCharFormat();
+		auto hiddenFont = base;
+		hiddenFont.setPixelSize(1);
+		_tagHidden.setFont(hiddenFont);
+		_tagHidden.setForeground(Qt::transparent);
 		rehighlight();
 	}
 
+	void setActiveBlock(int block) {
+		if (_activeBlock == block) {
+			return;
+		}
+		const auto document = this->document();
+		const auto was = std::exchange(_activeBlock, block);
+		for (const auto number : { was, block }) {
+			const auto found = document->findBlockByNumber(number);
+			if (found.isValid() && found.text().contains('<')) {
+				rehighlightBlock(found);
+			}
+		}
+	}
+
 protected:
-	void highlightBlock(const QString &text) override {
+	void highlightBlock(const QString &full) override {
+		_shift = 0;
+		auto text = full;
+		if (previousBlockState() != 1) {
+			if (const auto aligned = FindLineAlignment(full)) {
+				const auto till = aligned->innerFrom + aligned->innerLength;
+				// Like Obsidian's live preview: the tags show up only
+				// on the line being edited.
+				const auto &tag = (currentBlock().blockNumber() == _activeBlock)
+					? _tag
+					: _tagHidden;
+				setFormat(0, aligned->innerFrom, tag);
+				setFormat(till, int(full.size()) - till, tag);
+				_shift = aligned->innerFrom;
+				text = full.mid(aligned->innerFrom, aligned->innerLength);
+			}
+		}
 		static const auto fence = QRegularExpression(u"^\\s*(```|~~~)"_q);
 		static const auto heading = QRegularExpression(u"^(#{1,6})\\s"_q);
 		static const auto quote = QRegularExpression(u"^\\s*>"_q);
@@ -323,11 +363,11 @@ protected:
 		const auto length = int(text.size());
 		const auto inCode = (previousBlockState() == 1);
 		if (fence.match(text).hasMatch()) {
-			setFormat(0, length, _codeBlock);
+			setRange(0, length, _codeBlock);
 			setCurrentBlockState(inCode ? 0 : 1);
 			return;
 		} else if (inCode) {
-			setFormat(0, length, _codeBlock);
+			setRange(0, length, _codeBlock);
 			setCurrentBlockState(1);
 			return;
 		}
@@ -335,12 +375,12 @@ protected:
 
 		if (const auto m = heading.match(text); m.hasMatch()) {
 			const auto level = int(m.capturedLength(1));
-			setFormat(0, length, _heading[level - 1]);
-			setFormat(0, level, _headingMarker[level - 1]);
+			setRange(0, length, _heading[level - 1]);
+			setRange(0, level, _headingMarker[level - 1]);
 			return;
 		}
 		if (rule.match(text).hasMatch()) {
-			setFormat(0, length, _marker);
+			setRange(0, length, _marker);
 			return;
 		}
 		_covered.assign(length, false);
@@ -363,12 +403,16 @@ protected:
 	}
 
 private:
+	void setRange(int from, int count, const QTextCharFormat &format) {
+		setFormat(from + _shift, count, format);
+	}
+
 	void merge(int from, int count, const QTextCharFormat &format) {
 		const auto till = std::min(from + count, int(_covered.size()));
 		for (auto i = std::max(from, 0); i < till; ++i) {
-			auto current = this->format(i);
+			auto current = this->format(i + _shift);
 			current.merge(format);
-			setFormat(i, 1, current);
+			setFormat(i + _shift, 1, current);
 		}
 	}
 
@@ -502,7 +546,11 @@ private:
 	QTextCharFormat _done;
 	QTextCharFormat _reminder;
 	QTextCharFormat _reminderPast;
+	QTextCharFormat _tag;
+	QTextCharFormat _tagHidden;
+	int _activeBlock = -1;
 	std::vector<bool> _covered;
+	int _shift = 0;
 
 };
 
@@ -523,6 +571,7 @@ enum class Format {
 	CodeBlock,
 	Reminder, // handled by the panel, it needs a box
 	Drawing, // same
+	Align, // a menu
 };
 
 [[nodiscard]] const QRegularExpression &ListPrefix() {
@@ -731,7 +780,8 @@ void ApplyFormat(not_null<QTextEdit*> editor, Format format) {
 	case Format::Link: InsertLink(editor); break;
 	case Format::CodeBlock: InsertCodeBlock(editor); break;
 	case Format::Reminder:
-	case Format::Drawing: return;
+	case Format::Drawing:
+	case Format::Align: return;
 	case Format::Heading:
 	case Format::Bullet:
 	case Format::Numbered:
@@ -801,6 +851,12 @@ public:
 				inCode = !inCode;
 			}
 			auto margin = 0;
+			auto alignment = Qt::Alignment(Qt::AlignLeft);
+			if (!inCode) {
+				if (const auto aligned = FindLineAlignment(text)) {
+					alignment = aligned->alignment;
+				}
+			}
 			if (!inCode && resolveImage) {
 				if (const auto embed = FindImageEmbed(text)) {
 					const auto path = resolveImage(embed->target);
@@ -813,7 +869,10 @@ public:
 					}
 				}
 			}
-			if (int(block.blockFormat().bottomMargin()) != margin) {
+			const auto current = block.blockFormat();
+			if (int(current.bottomMargin()) != margin
+				|| (current.alignment() & Qt::AlignHorizontal_Mask)
+					!= (alignment & Qt::AlignHorizontal_Mask)) {
 				if (!started) {
 					started = true;
 					// Joined to the edit that added the picture, so a single
@@ -826,6 +885,7 @@ public:
 				}
 				auto format = QTextBlockFormat();
 				format.setBottomMargin(margin);
+				format.setAlignment(alignment);
 				QTextCursor(block).mergeBlockFormat(format);
 			}
 		}
@@ -894,8 +954,14 @@ protected:
 					std::max(1, size.height() * available / size.width()));
 			}
 			// The bounding rect ends with the text, the margin follows it.
+			const auto align = block.blockFormat().alignment();
+			const auto left = (align & Qt::AlignHCenter)
+				? (rect.x() + (rect.width() - size.width()) / 2)
+				: (align & Qt::AlignRight)
+				? (rect.x() + rect.width() - size.width())
+				: rect.x();
 			const auto target = QRect(
-				QPoint(rect.x(), rect.y() + rect.height() + skip),
+				QPoint(left, rect.y() + rect.height() + skip),
 				size);
 			if (!target.intersects(clip)) {
 				_imageRects.emplace_back(target, embed.path);
@@ -2219,6 +2285,7 @@ struct ToolSpec {
 		{ Format::Check, &st::notesIconFmtChecklist, u"Checklist (Ctrl+L)"_q },
 		{ Format::Reminder, &st::notesIconAlarm, u"Reminder (Ctrl+Shift+R)"_q },
 		{ Format::Drawing, &st::notesIconFmtDraw, u"Drawing (Ctrl+Shift+D)"_q },
+		{ Format::Align, &st::notesIconFmtAlignCenter, u"Alignment"_q },
 		{ Format::Quote, &st::notesIconFmtQuote, u"Quote"_q },
 		{ Format::CodeBlock, &st::notesIconFmtCodeblock, u"Code block"_q },
 	};
@@ -2296,6 +2363,8 @@ private:
 	void newDrawing();
 	void editDrawing(const QString &path);
 	void showImageMenu(const QString &path, QPoint global);
+	void showAlignMenu();
+	void applyAlignment(Qt::Alignment alignment);
 	[[nodiscard]] QString textToSend() const;
 	void chooseAndSend(bool scheduled);
 	void schedule(not_null<Data::Thread*> thread, const QString &markdown);
@@ -2443,6 +2512,7 @@ Panel::Panel(
 		});
 	QObject::connect(_editor, &QTextEdit::cursorPositionChanged, [=] {
 		const auto block = _editor->textCursor().blockNumber();
+		_highlighter->setActiveBlock(block);
 		if (block != _cursorBlock) {
 			const auto left = std::exchange(_cursorBlock, block);
 			if (!_loading && left >= 0) {
@@ -3473,11 +3543,47 @@ void Panel::showImageMenu(const QString &path, QPoint global) {
 	_menu->popup(global);
 }
 
+void Panel::showAlignMenu() {
+	_menu = base::make_unique_q<Ui::PopupMenu>(
+		this,
+		st::popupMenuWithIcons);
+	const auto add = [&](const QString &text, Qt::Alignment value, auto icon) {
+		_menu->addAction(text, crl::guard(this, [=] {
+			applyAlignment(value);
+		}), icon);
+	};
+	add(u"Align left"_q, Qt::AlignLeft, &st::notesMenuAlignLeft);
+	add(u"Center"_q, Qt::AlignHCenter, &st::notesMenuAlignCenter);
+	add(u"Align right"_q, Qt::AlignRight, &st::notesMenuAlignRight);
+	add(u"Justify"_q, Qt::AlignJustify, &st::notesMenuAlignJustify);
+	_menu->popup(QCursor::pos());
+}
+
+void Panel::applyAlignment(Qt::Alignment alignment) {
+	auto cursor = _editor->textCursor();
+	auto first = _editor->document()->findBlock(cursor.selectionStart());
+	const auto last = _editor->document()->findBlock(cursor.selectionEnd());
+	cursor.beginEditBlock();
+	for (auto block = first; block.isValid(); block = block.next()) {
+		const auto text = block.text();
+		if (!text.trimmed().isEmpty() || block == last) {
+			ReplaceBlock(block, SetLineAlignment(text, alignment));
+		}
+		if (block == last) {
+			break;
+		}
+	}
+	cursor.endEditBlock();
+	_editor->setFocus();
+}
+
 void Panel::applyFormat(Format format) {
 	if (format == Format::Reminder) {
 		addReminder();
 	} else if (format == Format::Drawing) {
 		newDrawing();
+	} else if (format == Format::Align) {
+		showAlignMenu();
 	} else {
 		ApplyFormat(_editor, format);
 	}

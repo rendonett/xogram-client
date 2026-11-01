@@ -87,6 +87,11 @@ notesIconNotesNew: icon {{ "xogram/notes_new-20x20", menuIconFg }};
 notesIconNotesTree: icon {{ "xogram/notes_tree-20x20", menuIconFg }};
 notesIconAlarm: icon {{ "xogram/notes_alarm-20x20", menuIconFg }};
 notesIconFmtDraw: icon {{ "xogram/fmt_draw-20x20", menuIconFg }};
+notesIconFmtAlignCenter: icon {{ "xogram/fmt_align_center-20x20", menuIconFg }};
+notesMenuAlignLeft: icon {{ "xogram/fmt_align_left-24x24", menuIconColor }};
+notesMenuAlignCenter: icon {{ "xogram/fmt_align_center-24x24", menuIconColor }};
+notesMenuAlignRight: icon {{ "xogram/fmt_align_right-24x24", menuIconColor }};
+notesMenuAlignJustify: icon {{ "xogram/fmt_align_justify-24x24", menuIconColor }};
 
 notesToolButtonSize: 30px;
 notesToolbarHeight: 38px;

@@ -165,6 +165,54 @@ QStringList ImageEmbeds(const QString &markdown) {
 	return result;
 }
 
+std::optional<LineAlignment> FindLineAlignment(const QString &line) {
+	static const auto paragraph = QRegularExpression(
+		u"^\\s*<(p|div)\\s+align\\s*=\\s*\"?(left|center|right|justify)\"?\\s*>(.*)</\\1>\\s*$"_q,
+		QRegularExpression::CaseInsensitiveOption);
+	static const auto center = QRegularExpression(
+		u"^\\s*<center>(.*)</center>\\s*$"_q,
+		QRegularExpression::CaseInsensitiveOption);
+	if (!line.contains('<')) {
+		return std::nullopt;
+	}
+	if (const auto m = paragraph.match(line); m.hasMatch()) {
+		const auto value = m.captured(2).toLower();
+		return LineAlignment{
+			.innerFrom = int(m.capturedStart(3)),
+			.innerLength = int(m.capturedLength(3)),
+			.alignment = (value == u"center"_q)
+				? Qt::AlignHCenter
+				: (value == u"right"_q)
+				? Qt::AlignRight
+				: (value == u"justify"_q)
+				? Qt::AlignJustify
+				: Qt::AlignLeft,
+		};
+	} else if (const auto m = center.match(line); m.hasMatch()) {
+		return LineAlignment{
+			.innerFrom = int(m.capturedStart(1)),
+			.innerLength = int(m.capturedLength(1)),
+			.alignment = Qt::AlignHCenter,
+		};
+	}
+	return std::nullopt;
+}
+
+QString SetLineAlignment(const QString &line, Qt::Alignment alignment) {
+	auto inner = line;
+	if (const auto found = FindLineAlignment(line)) {
+		inner = line.mid(found->innerFrom, found->innerLength);
+	}
+	if (alignment & Qt::AlignHCenter) {
+		return u"<p align=\"center\">"_q + inner + u"</p>"_q;
+	} else if (alignment & Qt::AlignRight) {
+		return u"<p align=\"right\">"_q + inner + u"</p>"_q;
+	} else if (alignment & Qt::AlignJustify) {
+		return u"<p align=\"justify\">"_q + inner + u"</p>"_q;
+	}
+	return inner;
+}
+
 TextWithEntities MarkdownToTelegram(const QString &markdown) {
 	static const auto fence = QRegularExpression(u"^\\s*(```|~~~)\\s*(\\S*)"_q);
 	static const auto heading = QRegularExpression(u"^#{1,6}\\s+(.*)$"_q);
@@ -192,6 +240,9 @@ TextWithEntities MarkdownToTelegram(const QString &markdown) {
 	};
 	for (auto line : lines.split('\n')) {
 		if (!inCode) {
+			if (const auto aligned = FindLineAlignment(line)) {
+				line = line.mid(aligned->innerFrom, aligned->innerLength);
+			}
 			auto embedded = false;
 			while (const auto embed = FindImageEmbed(line)) {
 				line.remove(embed->from, embed->length);
