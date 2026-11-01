@@ -18,6 +18,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/rp_widget.h"
 #include "styles/style_editor.h"
 
+// xogram includes
+#include "xogram/editor/erase_effect.h"
+
 #include <QGraphicsSceneMouseEvent>
 #include <QtMath>
 
@@ -77,25 +80,41 @@ public:
 		std::shared_ptr<ItemLine> item;
 		QPixmap before;
 	};
+	// xogram: text, stickers and shapes keep an erase mask instead.
+	struct MaskTarget {
+		std::shared_ptr<ItemBase> item;
+		Xogram::EditorExt::EraseState before;
+		Xogram::EditorExt::EraseState after;
+	};
 
 	ItemEraser(
 		QPixmap mask,
 		QPointF maskPos,
-		std::vector<Target> targets)
+		std::vector<Target> targets,
+		std::vector<MaskTarget> masks = {})
 	: _mask(std::move(mask))
 	, _maskPos(maskPos)
-	, _targets(std::move(targets)) {
+	, _targets(std::move(targets))
+	, _masks(std::move(masks)) {
 	}
 
 	void apply() override {
 		for (const auto &target : _targets) {
 			target.item->applyEraser(_mask, _maskPos);
 		}
+		for (const auto &target : _masks) {
+			Xogram::EditorExt::EnsureEraseEffect(
+				target.item.get())->setState(target.after);
+		}
 	}
 
 	void revert() override {
 		for (const auto &target : _targets) {
 			target.item->setPixmap(target.before);
+		}
+		for (const auto &target : _masks) {
+			Xogram::EditorExt::EnsureEraseEffect(
+				target.item.get())->setState(target.before);
 		}
 	}
 
@@ -115,6 +134,7 @@ private:
 	QPixmap _mask;
 	QPointF _maskPos;
 	std::vector<Target> _targets;
+	std::vector<MaskTarget> _masks;
 };
 
 class ItemPlacement final : public ItemAction {
@@ -175,6 +195,7 @@ Scene::Scene(const QRectF &rect)
 				/ float64(mask.devicePixelRatio());
 			const auto maskRect = QRectF(maskPos, maskSize);
 			auto targets = std::vector<ItemEraser::Target>();
+			auto masks = std::vector<ItemEraser::MaskTarget>();
 			const auto hits = QGraphicsScene::items(
 				maskRect,
 				Qt::IntersectsItemBoundingRect,
@@ -190,6 +211,18 @@ Scene::Scene(const QRectF &rect)
 				}
 				const auto line = std::dynamic_pointer_cast<ItemLine>(item);
 				if (!line) {
+					if (const auto base
+							= std::dynamic_pointer_cast<ItemBase>(item)) {
+						const auto effect
+							= Xogram::EditorExt::EnsureEraseEffect(base.get());
+						auto before = effect->state();
+						effect->erase(base.get(), mask, maskPos);
+						masks.push_back({
+							.item = base,
+							.before = std::move(before),
+							.after = effect->state(),
+						});
+					}
 					continue;
 				}
 				auto before = line->pixmap();
@@ -201,11 +234,12 @@ Scene::Scene(const QRectF &rect)
 					.before = std::move(before),
 				});
 			}
-			if (!targets.empty()) {
+			if (!targets.empty() || !masks.empty()) {
 				const auto eraser = std::make_shared<ItemEraser>(
 					std::move(mask),
 					maskPos,
-					std::move(targets));
+					std::move(targets),
+					std::move(masks));
 				addItem(eraser);
 				_canvas->setZValue(++_lastLineZ);
 			}
