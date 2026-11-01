@@ -27,11 +27,14 @@
 #include "ui/boxes/choose_date_time.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/layers/generic_box.h"
+#include "ui/layers/show.h"
 #include "ui/painter.h"
 #include "ui/resize_area.h"
 #include "ui/vertical_list.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
+#include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/scroll_area.h"
 #include "window/window_session_controller.h"
@@ -2018,8 +2021,20 @@ private:
 
 	void showMenu(const QString &rel, bool dir, QPoint global);
 	void showSendMenu();
+	struct ReminderTarget {
+		bool append = false; // a new task at the end of the note
+		int block = 0;
+		QString line;
+	};
 	void showReminders();
+	void showReminderBox(ReminderTarget target);
 	void addReminder();
+	void setLineReminder(
+		int block,
+		const QString &line,
+		const QString &text,
+		TimeId when);
+	void appendReminder(const QString &text, TimeId when);
 	void openRequested();
 	void goToLine(int line);
 	void normalizeReminder(int block);
@@ -2377,6 +2392,7 @@ void Panel::applyAppearance() {
 			_treeToggle.data(),
 			_new.data(),
 			_send.data(),
+			_reminders.data(),
 			_settings.data(),
 			_close.data(),
 			_treeNew.data(),
@@ -2943,77 +2959,6 @@ void Panel::applyFormat(Format format) {
 	}
 }
 
-void Panel::addReminder() {
-	if (_current.isEmpty()) {
-		return;
-	}
-	const auto block = _editor->textCursor().block();
-	const auto number = block.blockNumber();
-	const auto line = block.text();
-	const auto stamp = FindReminderStamp(line);
-	const auto now = base::unixtime::now();
-	const auto initial = (stamp && stamp->when > now)
-		? stamp->when
-		: ((now / 3600) + 1) * 3600; // the next full hour
-	const auto apply = crl::guard(this, [=](TimeId when) {
-		auto target = _editor->document()->findBlockByNumber(number);
-		if (!target.isValid() || target.text() != line) {
-			target = _editor->document()->find(line).block();
-		}
-		if (!target.isValid()) {
-			return;
-		}
-		auto text = target.text();
-		auto cursorAt = -1;
-		if (!when) {
-			if (const auto found = FindReminderStamp(text)) {
-				auto from = found->from;
-				while (from > 0 && text[from - 1].isSpace()) {
-					--from;
-				}
-				text.remove(from, found->from + found->length - from);
-			}
-		} else if (text.trimmed().isEmpty()) {
-			// An empty line becomes a task, the cursor waits for its text.
-			text = u"- [ ]  "_q + FormatReminderStamp(when);
-			cursorAt = 6;
-		} else {
-			text = SetReminderStamp(text, when);
-		}
-		ReplaceBlock(target, text);
-		auto cursor = QTextCursor(target);
-		if (cursorAt >= 0) {
-			cursor.setPosition(target.position() + cursorAt);
-		} else {
-			cursor.movePosition(QTextCursor::EndOfBlock);
-		}
-		_editor->setTextCursor(cursor);
-		_editor->setFocus();
-	});
-	_controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		Ui::ChooseDateTimeBox(box, {
-			.title = rpl::single(stamp
-				? u"Change the reminder"_q
-				: u"Remind me"_q),
-			.submit = rpl::single(u"Set"_q),
-			.done = [=](TimeId when) {
-				apply(when);
-				box->closeBox();
-			},
-			.time = initial,
-			.description = rpl::single(u"The time is written into the line "
-				"as \"⏰ date time\", you can also type it by hand: "
-				"\"⏰ tomorrow 9:00\", \"⏰ 18:30\" or \"⏰ +2h\"."_q),
-		});
-		if (stamp) {
-			box->addLeftButton(rpl::single(u"Remove"_q), [=] {
-				apply(0);
-				box->closeBox();
-			});
-		}
-	}));
-}
-
 namespace {
 
 [[nodiscard]] QString ReminderWhen(TimeId when) {
@@ -3034,7 +2979,277 @@ namespace {
 	return QLocale().toString(day, format) + u", "_q + time;
 }
 
+
+struct ReminderPreset {
+	QString label;
+	TimeId when = 0;
+};
+
+[[nodiscard]] TimeId LocalTime(QDate date, int hour, int minute = 0) {
+	return TimeId(QDateTime(date, QTime(hour, minute)).toSecsSinceEpoch());
+}
+
+[[nodiscard]] std::vector<ReminderPreset> ReminderPresets() {
+	const auto now = QDateTime::currentDateTime();
+	const auto today = now.date();
+	auto result = std::vector<ReminderPreset>();
+	const auto hour = (now.toSecsSinceEpoch() + 3600 + 299) / 300 * 300;
+	result.push_back({ u"In an hour"_q, TimeId(hour) });
+	if (now.time().hour() < 18) {
+		result.push_back({ u"This evening"_q, LocalTime(today, 19) });
+	}
+	const auto tomorrow = today.addDays(1);
+	result.push_back({ u"Tomorrow morning"_q, LocalTime(tomorrow, 9) });
+	auto monday = today.addDays(8 - today.dayOfWeek());
+	if (monday == tomorrow) {
+		monday = monday.addDays(7);
+	}
+	result.push_back({ u"Next week"_q, LocalTime(monday, 9) });
+	return result;
+}
+
 } // namespace
+
+// One box for every way of making a reminder: the user picks "what"
+// and "when", the panel writes the "⏰ date time" line itself.
+void Panel::showReminderBox(ReminderTarget target) {
+	if (target.append) {
+		target.line = QString();
+	} else if (_current.isEmpty()) {
+		return;
+	}
+	const auto stamp = target.append
+		? std::optional<ReminderStamp>()
+		: FindReminderStamp(target.line);
+	const auto lineText = [&] {
+		auto text = target.line;
+		if (stamp) {
+			text.remove(stamp->from, stamp->length);
+		}
+		static const auto prefix = QRegularExpression(
+			u"^\\s*(?:[-*+]|\\d+[.)])\\s+(?:\\[[ xX]\\]\\s*)?"_q);
+		text.remove(prefix);
+		return text.simplified();
+	}();
+	const auto needsText = target.append || lineText.isEmpty();
+	const auto where = _current.isEmpty()
+		? u"Reminders"_q
+		: Title(_current);
+
+	_controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		struct State {
+			std::vector<ReminderPreset> presets;
+			TimeId custom = 0;
+			int customIndex = 0;
+			Ui::Radioenum<int> *customRadio = nullptr;
+			Ui::InputField *field = nullptr;
+		};
+		const auto state = box->lifetime().make_state<State>();
+		state->presets = ReminderPresets();
+		state->customIndex = int(state->presets.size());
+		if (stamp) {
+			state->custom = stamp->when;
+		}
+
+		box->setTitle(rpl::single(stamp
+			? u"Change reminder"_q
+			: u"New reminder"_q));
+		box->setWidth(st::boxWideWidth);
+		const auto content = box->verticalLayout();
+
+		Ui::AddSkip(content);
+		if (needsText) {
+			state->field = content->add(
+				object_ptr<Ui::InputField>(
+					content,
+					st::defaultInputField,
+					rpl::single(u"What to remind about"_q),
+					QString()),
+				st::boxRowPadding);
+		} else {
+			content->add(
+				object_ptr<Ui::FlatLabel>(
+					content,
+					rpl::single(QChar(0x00AB) + lineText + QChar(0x00BB)),
+					st::boxLabel),
+				st::boxRowPadding);
+		}
+		Ui::AddSkip(content);
+		Ui::AddSubsectionTitle(content, rpl::single(u"When"_q));
+
+		const auto customLabel = [=] {
+			return state->custom
+				? (ReminderWhen(state->custom) + u"  ·  change…"_q)
+				: u"Pick date and time…"_q;
+		};
+		const auto group = std::make_shared<Ui::RadioenumGroup<int>>(
+			stamp ? state->customIndex : 0);
+		const auto addRadio = [&](int value, const QString &text) {
+			return content->add(
+				object_ptr<Ui::Radioenum<int>>(
+					content,
+					group,
+					value,
+					text,
+					st::defaultBoxCheckbox),
+				st::boxRowPadding
+					+ style::margins(0, 0, 0, st::boxOptionListSkip));
+		};
+		for (auto i = 0; i != int(state->presets.size()); ++i) {
+			const auto &preset = state->presets[i];
+			addRadio(i, preset.label + u"  ·  "_q + ReminderWhen(preset.when));
+		}
+		state->customRadio = addRadio(state->customIndex, customLabel());
+
+		const auto pick = [=] {
+			const auto now = base::unixtime::now();
+			const auto initial = (state->custom > now)
+				? state->custom
+				: state->presets.front().when;
+			box->uiShow()->showBox(Box([=](not_null<Ui::GenericBox*> inner) {
+				Ui::ChooseDateTimeBox(inner, {
+					.title = rpl::single(u"Date and time"_q),
+					.submit = rpl::single(u"Choose"_q),
+					.done = crl::guard(box, [=](TimeId when) {
+						state->custom = when;
+						state->customRadio->setText(customLabel());
+						group->setValue(state->customIndex);
+						inner->closeBox();
+					}),
+					.time = initial,
+				});
+			}));
+		};
+		group->setChangedCallback([=](int value) {
+			if (value == state->customIndex && !state->custom) {
+				pick();
+			}
+		});
+		state->customRadio->clicks() | rpl::on_next([=] {
+			if (state->custom) {
+				pick(); // already chosen: a second click changes it
+			}
+		}, state->customRadio->lifetime());
+
+		Ui::AddSkip(content);
+		Ui::AddDividerText(
+			content,
+			rpl::single(u"Saved in \"%1\" as a line with ⏰. Tick the checkbox "
+				"or delete the line to cancel it."_q.arg(where)));
+
+		const auto submit = [=] {
+			const auto value = group->current();
+			const auto when = (value == state->customIndex)
+				? state->custom
+				: state->presets[value].when;
+			if (!when) {
+				pick();
+				return;
+			}
+			const auto text = state->field
+				? state->field->getLastText().simplified()
+				: QString();
+			box->closeBox();
+			if (target.append) {
+				appendReminder(text, when);
+			} else {
+				setLineReminder(target.block, target.line, text, when);
+			}
+		};
+		if (state->field) {
+			state->field->submits() | rpl::on_next(submit, box->lifetime());
+			box->setFocusCallback([=] { state->field->setFocusFast(); });
+		}
+		box->addButton(
+			rpl::single(stamp ? u"Save"_q : u"Create"_q),
+			submit);
+		box->addButton(rpl::single(u"Cancel"_q), [=] { box->closeBox(); });
+		if (stamp) {
+			box->addLeftButton(rpl::single(u"Remove"_q), [=] {
+				box->closeBox();
+				setLineReminder(target.block, target.line, QString(), 0);
+			});
+		}
+	}));
+}
+
+void Panel::addReminder() {
+	if (_current.isEmpty()) {
+		showReminderBox({ .append = true });
+		return;
+	}
+	const auto block = _editor->textCursor().block();
+	showReminderBox({ .block = block.blockNumber(), .line = block.text() });
+}
+
+void Panel::setLineReminder(
+		int number,
+		const QString &line,
+		const QString &text,
+		TimeId when) {
+	auto target = _editor->document()->findBlockByNumber(number);
+	if (!target.isValid() || target.text() != line) {
+		target = _editor->document()->find(line).block();
+	}
+	if (!target.isValid()) {
+		return;
+	}
+	auto result = target.text();
+	if (!when) {
+		if (const auto found = FindReminderStamp(result)) {
+			auto from = found->from;
+			while (from > 0 && result[from - 1].isSpace()) {
+				--from;
+			}
+			result.remove(from, found->from + found->length - from);
+		}
+	} else if (result.trimmed().isEmpty()) {
+		result = u"- [ ] "_q
+			+ (text.isEmpty() ? u"Reminder"_q : text)
+			+ u" "_q
+			+ FormatReminderStamp(when);
+	} else {
+		result = SetReminderStamp(result, when);
+	}
+	ReplaceBlock(target, result);
+	auto cursor = QTextCursor(target);
+	cursor.movePosition(QTextCursor::EndOfBlock);
+	_editor->setTextCursor(cursor);
+	_editor->setFocus();
+	saveNow();
+}
+
+void Panel::appendReminder(const QString &text, TimeId when) {
+	if (_current.isEmpty()) {
+		const auto rel = u"Reminders.md"_q;
+		const auto path = Absolute(rel);
+		if (!QFile::exists(path)) {
+			QDir().mkpath(QFileInfo(path).absolutePath());
+			auto file = QSaveFile(path);
+			if (file.open(QIODevice::WriteOnly)) {
+				file.write("# Reminders\n");
+				file.commit();
+			}
+			_tree->refresh();
+		}
+		open(rel);
+		if (_current != rel) {
+			return;
+		}
+	}
+	const auto document = _editor->document();
+	auto cursor = QTextCursor(document);
+	cursor.movePosition(QTextCursor::End);
+	const auto last = document->lastBlock().text();
+	cursor.insertText((last.trimmed().isEmpty() ? QString() : u"\n"_q)
+		+ u"- [ ] "_q
+		+ (text.isEmpty() ? u"Reminder"_q : text)
+		+ u" "_q
+		+ FormatReminderStamp(when));
+	_editor->setTextCursor(cursor);
+	_editor->ensureCursorVisible();
+	saveNow();
+}
 
 void Panel::showReminders() {
 	_menu = base::make_unique_q<Ui::PopupMenu>(
@@ -3066,6 +3281,12 @@ void Panel::showReminders() {
 	const auto header = [&](const QString &text) {
 		_menu->addAction(text, [] {})->setEnabled(false);
 	};
+	_menu->addAction(u"New reminder…"_q, crl::guard(this, [=] {
+		showReminderBox({ .append = true });
+	}), &st::menuIconSchedule);
+	if (!all.empty()) {
+		_menu->addSeparator();
+	}
 	if (!overdue.empty()) {
 		header(u"Overdue"_q);
 		const auto shown = std::min(int(overdue.size()), 5);
@@ -3082,15 +3303,6 @@ void Panel::showReminders() {
 		for (auto i = 0; i != shown; ++i) {
 			add(upcoming[i]);
 		}
-	}
-	if (all.empty()) {
-		header(u"No reminders yet"_q);
-	}
-	if (!_current.isEmpty()) {
-		_menu->addSeparator();
-		_menu->addAction(u"Remind about this line…"_q, crl::guard(this, [=] {
-			addReminder();
-		}), &st::menuIconSchedule);
 	}
 	_menu->popup(_reminders->mapToGlobal(QPoint(0, _reminders->height())));
 }
