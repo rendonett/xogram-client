@@ -196,10 +196,14 @@ def send_message(params: dict, parse_mode: Optional[str] = None, account: Option
 
 
 def _media_path(params: dict):
-    for key in ("path", "photo", "document", "video", "audio"):
+    for key in ("path", "photo", "document", "video", "audio", "photos"):
         value = params.get(key)
+        if isinstance(value, (list, tuple)) and value:
+            value = value[0]
         if isinstance(value, str) and value:
             return value
+        if isinstance(value, PreparedFile):
+            return value.path
         if hasattr(value, "getAbsolutePath"):
             return value.getAbsolutePath()
     return None
@@ -215,7 +219,8 @@ def _send_file(acc: int, params: dict, path: str, parse_mode):
     peer = int(params["peer"])
     reply = _reply_id(params.get("replyToMsg") or params.get("reply_to_msg_id"))
     silent = params.get("notify") is False or bool(params.get("silent"))
-    as_photo = bool(params.get("photo")) or params.get("xogram_kind") == "photo"
+    as_photo = (bool(params.get("photo") or params.get("photos"))
+                or params.get("xogram_kind") == "photo")
     spoiler = bool(params.get("hasMediaSpoilers") or params.get("with_spoiler"))
     ents = _entities_bytes(entities)
     native.call_on_main(lambda: native.impl.send_file(
@@ -301,6 +306,210 @@ class SendMessageParams:
             "silent": not self.notify,
             "schedule_date": int(self.scheduleDate or 0),
         }
+
+    @classmethod
+    def of(cls, *args) -> "SendMessageParams":
+        """``SendMessageParams.of(...)``: the text overload (message, peer, replyToMsg,
+        replyToTopMsg, webPage, searchLinks, entities, replyMarkup, params, notify,
+        scheduleDate, ...) and the media ones (photo/document first, then path, peer, ...)."""
+        p = cls()
+        if args and (isinstance(args[0], str) or args[0] is None):
+            names = ("message", "peer", "replyToMsg", "replyToTopMsg", None, None,
+                     "entities", "replyMarkup", "params", "notify", "scheduleDate")
+            for name, value in zip(names, args):
+                if name and value is not None:
+                    setattr(p, name, value)
+            if p.entities is None:
+                p.entities = tl.ArrayList()
+            return p
+        if args:
+            if isinstance(args[0], PreparedFile) and args[0].kind == "photo":
+                p.photo = args[0]
+            else:
+                p.document = args[0]
+        rest = list(args[1:])
+        p.path = next((a for a in rest if isinstance(a, str) and a), None)
+        p.peer = _first_peer(rest) or 0
+        p.replyToMsg = next((a for a in rest if _is_message(a)), None)
+        caption = next((a for a in rest if isinstance(a, str) and a and a != p.path), None)
+        p.caption = caption
+        return p
+
+    def as_dict(self) -> dict:
+        d = {"peer": self.peer, "message": self.message, "caption": self.caption,
+             "entities": self.entities, "replyToMsg": self.replyToMsg,
+             "notify": self.notify, "scheduleDate": self.scheduleDate, "path": self.path}
+        if self.photo is not None:
+            d["photo"] = self.photo
+        if self.document is not None:
+            d["document"] = self.document
+        if self.reply_to_msg_id and not self.replyToMsg:
+            d["reply_to_msg_id"] = self.reply_to_msg_id
+        return d
+
+
+class PreparedFile:
+    """What ``generatePhotoSizes`` & co. return on desktop: just a local file to upload."""
+
+    def __init__(self, path: str, kind: str = "document"):
+        self.path = path
+        self.kind = kind
+
+    def getAbsolutePath(self) -> str:
+        return self.path
+
+    def __repr__(self):
+        return f"PreparedFile({self.kind}, {self.path!r})"
+
+
+def _is_message(x) -> bool:
+    return hasattr(x, "messageOwner") or (hasattr(x, "getId") and hasattr(x, "getDialogId"))
+
+
+def _first_peer(args):
+    for a in args:
+        if isinstance(a, int) and not isinstance(a, bool) and a != 0:
+            return a
+    return None
+
+
+def _account_of(x, fallback: Optional[int]) -> int:
+    if isinstance(x, int) and not isinstance(x, bool):
+        return x
+    for attr in ("account", "currentAccount"):
+        v = getattr(x, attr, None)
+        if isinstance(v, int):
+            return v
+    getter = getattr(x, "getCurrentAccount", None)
+    if callable(getter):
+        return int(getter())
+    return _account(fallback, "SendMessagesHelper")
+
+
+class _either:
+    """Method callable both on the class (``SendMessagesHelper.sendMessage(p)``, as plugins
+    sometimes write it) and on an instance (``get_send_messages_helper().sendMessage(p)``)."""
+
+    def __init__(self, fn):
+        self.fn = fn
+
+    def __get__(self, obj, cls):
+        import functools
+        return functools.partial(self.fn, obj)
+
+
+class SendMessagesHelper:
+    """Desktop ``SendMessagesHelper``: sending text and local files; the Android-only
+    machinery (upload delegates, VideoEditedInfo, stickers) is ignored."""
+
+    SendMessageParams = SendMessageParams
+
+    class SendingMediaInfo:
+        def __init__(self):
+            self.path = None
+            self.uri = None
+            self.caption = None
+            self.entities = None
+            self.isVideo = False
+            self.ttl = 0
+            self.hasMediaSpoilers = False
+
+    def __init__(self, account: Optional[int] = None):
+        self.currentAccount = account
+
+    @classmethod
+    def getInstance(cls, account: Optional[int] = None) -> "SendMessagesHelper":
+        return cls(_account(account, "SendMessagesHelper.getInstance"))
+
+    def __getattr__(self, attr):
+        from xogram_runtime.java_compat import UnsupportedOnDesktop
+        raise UnsupportedOnDesktop(f"SendMessagesHelper.{attr}")
+
+    @_either
+    def sendMessage(self, params, *args):
+        if isinstance(params, SendMessageParams):
+            params = params.as_dict()
+        elif not isinstance(params, dict):
+            raise TypeError(f"sendMessage: unexpected {type(params).__name__}")
+        account = self.currentAccount if self is not None else None
+        return send_message(params, account=account)
+
+    @_either
+    def generatePhotoSizes(self, path, uri=None, *args):
+        import os
+        path = getattr(path, "getAbsolutePath", lambda: path)()
+        if not isinstance(path, str) or not os.path.isfile(path):
+            return None
+        return PreparedFile(path, "photo")
+
+    # prepareSending*: the first argument is AccountInstance (or an account number).
+
+    @staticmethod
+    def _send(acc_arg, path, peer, kind, caption=None, entities=None, reply=None,
+              notify=True, schedule=0):
+        if not path or not peer:
+            native.log("error", "SendMessagesHelper",
+                       f"prepareSending: need a file and a dialog id (got {path!r}, {peer!r})")
+            return None
+        acc = _account_of(acc_arg, None)
+        params = {"peer": int(peer), "path": path, "caption": str(caption or ""),
+                  "xogram_kind": kind, "replyToMsg": reply, "entities": entities,
+                  "notify": notify, "scheduleDate": schedule}
+        return send_message(params, account=acc)
+
+    @staticmethod
+    def _loose(args, kind):
+        """Photo/video overloads changed between Telegram versions: pick values by type."""
+        path = args[1] if len(args) > 1 else None
+        path = getattr(path, "getAbsolutePath", lambda: path)()
+        rest = list(args[2:])
+        peer = _first_peer(rest)
+        after = rest[rest.index(peer) + 1:] if peer in rest else rest
+        reply = next((a for a in after if _is_message(a)), None)
+        caption = next((a for a in after if isinstance(a, str) and a), None)
+        entities = next((a for a in after if isinstance(a, list) and a and
+                         not isinstance(a[0], (str, int))), None)
+        return SendMessagesHelper._send(args[0] if args else None, path, peer, kind,
+                                        caption, entities, reply)
+
+    @staticmethod
+    def prepareSendingPhoto(*args):
+        return SendMessagesHelper._loose(args, "photo")
+
+    @staticmethod
+    def prepareSendingVideo(*args):
+        return SendMessagesHelper._loose(args, "video")
+
+    @staticmethod
+    def prepareSendingDocument(*args):
+        # (accountInstance, path, originalPath, uri, caption, mime, dialogId, replyToMsg,
+        #  replyToTopMsg, ...) — stable across versions.
+        a = list(args) + [None] * 9
+        path = a[1] or a[2]
+        path = getattr(path, "getAbsolutePath", lambda: path)()
+        kind = "audio" if isinstance(a[5], str) and a[5].startswith("audio/") else "document"
+        return SendMessagesHelper._send(a[0], path, a[6], kind, a[4], None, a[7])
+
+    @staticmethod
+    def prepareSendingDocuments(*args):
+        # (accountInstance, paths, originalPaths, uris, caption, mime, dialogId, replyToMsg, ...)
+        a = list(args) + [None] * 9
+        paths = list(a[1] or a[2] or [])
+        for i, path in enumerate(paths):
+            SendMessagesHelper._send(a[0], path, a[6], "document",
+                                     a[4] if i == len(paths) - 1 else None, None, a[7])
+        return None
+
+    @staticmethod
+    def prepareSendingMedia(*args):
+        # (accountInstance, ArrayList<SendingMediaInfo>, dialogId, replyToMsg, replyToTopMsg, ...)
+        a = list(args) + [None] * 5
+        for info in list(a[1] or []):
+            path = info.path or (info.uri if isinstance(info.uri, str) else None)
+            SendMessagesHelper._send(a[0], path, a[2],
+                                     "video" if info.isVideo else "photo",
+                                     info.caption, info.entities, a[3])
+        return None
 
 
 # --- controllers (minimal desktop equivalents) --------------------------------------------------
@@ -504,7 +713,9 @@ get_connections_manager = _unsupported_getter("ConnectionsManager")
 get_location_controller = _unsupported_getter("LocationController")
 get_notifications_controller = _unsupported_getter("NotificationsController")
 get_messages_storage = _unsupported_getter("MessagesStorage")
-get_send_messages_helper = _unsupported_getter("SendMessagesHelper")
+def get_send_messages_helper(account: Optional[int] = None):
+    return SendMessagesHelper(_account(account, "get_send_messages_helper"))
+
 def get_file_loader(account: Optional[int] = None):
     from org.telegram.messenger import FileLoader
     return FileLoader.getInstance(_account(account, "get_file_loader"))

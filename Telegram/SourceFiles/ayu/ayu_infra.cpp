@@ -52,8 +52,9 @@ void initWorker() {
 	AyuWorker::initialize();
 }
 
+// xogram: удалённый конфиг AyuGram (бейджи разработчиков, донаты) не запрашиваем —
+// клиент не ходит на update.ayugram.one / api.exteragram.app. Свои бейджи — позже.
 void initRCManager() {
-	RCManager::getInstance().start();
 }
 
 void initTranslator() {

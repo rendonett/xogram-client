@@ -140,6 +140,29 @@ void BuildCategories(SectionBuilder &builder) {
 	});
 }
 
+void BuildLinks(SectionBuilder &builder) {
+	builder.addSkip();
+	builder.addDivider();
+	builder.addSkip();
+
+	builder.addSubsectionTitle(tr::ayu_LinksHeader());
+
+	const auto controller = builder.controller();
+	builder.addButton({
+		.id = u"xogram/channel"_q,
+		.title = tr::ayu_LinksChannel(),
+		.icon = { &st::menuIconChannel },
+		.label = rpl::single(QString("@xogramo")),
+		.onClick = [=] {
+			controller->showPeerByLink(Window::PeerByLinkInfo{
+				.usernameOrId = QString("xogramo"),
+			});
+		},
+	});
+
+	builder.addSkip();
+}
+
 const auto kMeta = BuildHelper({
 	.id = AyuMain::Id(),
 	.parentId = MainId(),
@@ -150,6 +173,7 @@ const auto kMeta = BuildHelper({
 	builder.addSkip();
 	BuildVersionInfo(builder);
 	BuildCategories(builder);
+	BuildLinks(builder);
 });
 
 } // namespace

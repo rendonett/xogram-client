@@ -313,16 +313,6 @@ class Utilities:
     Callback2 = Callback3 = Callback0Return = CallbackReturn = Callback
 
 
-class SendMessagesHelper:
-    @staticmethod
-    def getInstance(account):
-        from client_utils import get_send_messages_helper
-        return get_send_messages_helper(account)
-
-    @staticmethod
-    def SendMessageParams():
-        from client_utils import SendMessageParams
-        return SendMessageParams()
 
 
 class ProxyInfo:
@@ -577,6 +567,12 @@ class NotificationCenter(metaclass=_EventIds):
 
 
 def __getattr__(name):
+    if name == "SendMessagesHelper":
+        # Lives in client_utils (shared with get_send_messages_helper); imported lazily
+        # because client_utils imports this module.
+        from client_utils import SendMessagesHelper as value
+        globals()[name] = value
+        return value
     value = stub_class(f"org.telegram.messenger.{name}")
     globals()[name] = value
     return value
