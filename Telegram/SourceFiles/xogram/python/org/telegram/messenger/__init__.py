@@ -27,9 +27,12 @@ class MessageObject:
         msg.date = d.get("date", 0)
         msg.message = d.get("text", "")
         dialog = d.get("dialog_id", 0)
+        kind = d.get("peer_type")
         if dialog > 0:
             msg.peer_id = TL["TL_peerUser"](user_id=dialog)
-        elif -dialog > 1000000000000:
+        elif kind == "channel":
+            msg.peer_id = TL["TL_peerChannel"](channel_id=-dialog)
+        elif kind is None and -dialog > 1000000000000:   # Bot API style id
             msg.peer_id = TL["TL_peerChannel"](channel_id=-dialog - 1000000000000)
         else:
             msg.peer_id = TL["TL_peerChat"](chat_id=-dialog)

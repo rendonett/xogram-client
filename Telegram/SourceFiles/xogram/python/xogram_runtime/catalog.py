@@ -30,7 +30,6 @@ import urllib.request
 
 from . import native, schema
 
-CHANNEL_ID_SHIFT = 1000000000000
 DEFAULT_SOURCES = [
     {"type": "telegram", "title": "xogram", "channel_id": 4403807312, "topic": 2,
      "admins_only": True},
@@ -233,7 +232,7 @@ class TelegramSource:
 
     @property
     def dialog_id(self) -> int:
-        return -CHANNEL_ID_SHIFT - self.channel_id
+        return -self.channel_id   # Android-style dialog ids, as everywhere in the runtime
 
     def fail(self, text: str):
         self.catalog.source_done(self.gen, f"{self.title}: {text}")
