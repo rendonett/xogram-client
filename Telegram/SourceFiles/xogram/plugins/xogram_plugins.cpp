@@ -81,6 +81,7 @@ struct State {
 	};
 	std::vector<PendingFile> pendingFiles;
 	base::flat_set<not_null<Main::Session*>> watchedSessions;
+	rpl::event_stream<> catalogChanged;
 };
 
 State &S() {
@@ -947,6 +948,9 @@ PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 			}
 		}); });
 	});
+	m.def("catalog_changed", [] {
+		crl::on_main([] { S().catalogChanged.fire({}); });
+	});
 	m.def("open_plugin_settings", [](const std::string &id) {
 		const auto plugin = QString::fromStdString(id);
 		crl::on_main([=] { details::ShowPluginSettings(plugin); });
@@ -1309,6 +1313,53 @@ QVariantMap InstallPlugin(const QString &path) {
 		LogError("install", e);
 		return { { u"ok"_q, false }, { u"error"_q, QString::fromUtf8(e.what()) } };
 	}
+}
+
+QVariantMap CatalogState() {
+	if (!S().running) {
+		return {};
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		return ToVariant(CallHost("catalog_state")).toMap();
+	} catch (const std::exception &e) {
+		LogError("catalog_state", e);
+	}
+	return {};
+}
+
+void CatalogRefresh() {
+	if (!S().running) {
+		return;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		CallHost("catalog_refresh");
+	} catch (const std::exception &e) {
+		LogError("catalog_refresh", e);
+	}
+}
+
+QString CatalogPath(const QString &id) {
+	if (!S().running) {
+		return QString();
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		return QString::fromStdString(
+			CallHost("catalog_path", id.toStdString()).cast<std::string>());
+	} catch (const std::exception &e) {
+		LogError("catalog_path", e);
+	}
+	return QString();
+}
+
+rpl::producer<> CatalogChanges() {
+	return S().catalogChanged.events();
+}
+
+void NotifyCatalogChanged() {
+	S().catalogChanged.fire({});
 }
 
 QVariantMap InspectPlugin(const QString &path) {

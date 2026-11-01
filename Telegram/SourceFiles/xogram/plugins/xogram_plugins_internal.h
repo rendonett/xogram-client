@@ -62,6 +62,13 @@ void ClickSetting(const QString &id, const std::vector<int> &path);
 void SetDevMode(bool enabled);
 [[nodiscard]] const std::vector<MenuItem> &MenuItems();
 void MenuClick(const QString &itemId, const QVariantMap &context);
+
+// Plugin catalog (xogram_runtime/catalog.py).
+[[nodiscard]] QVariantMap CatalogState();
+void CatalogRefresh();
+[[nodiscard]] QString CatalogPath(const QString &id);
+[[nodiscard]] rpl::producer<> CatalogChanges();
+void NotifyCatalogChanged();
 [[nodiscard]] QVariantMap MessageContext(not_null<HistoryItem*> item);
 [[nodiscard]] QVariantMap PeerContext(not_null<PeerData*> peer);
 [[nodiscard]] QVariantMap MainMenuContext(not_null<Main::Session*> session);

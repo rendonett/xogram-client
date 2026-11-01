@@ -1,0 +1,436 @@
+"""xogram plugin catalog.
+
+Sources (``<data>/catalog/sources.json``, defaults below):
+
+* ``telegram`` — a forum topic in a Telegram chat. Every ``.plugin`` file posted there by a
+  chat admin (or anonymously, as the chat) is a catalog entry. Metadata is read from the file
+  itself, so posting a new version is just uploading the file again. Non-admin uploads are
+  ignored for now (``admins_only``); later they can be let in, e.g. after moderation.
+* ``git`` — an ``index.json`` reachable by URL (raw file of a git repository). An optional
+  ``token`` is sent as ``Authorization`` for private repositories::
+
+      {"plugins": [{"id": "...", "name": "...", "version": "...", "author": "...",
+                    "description": "...", "file": "plugins/x.plugin", "sha256": "..."}]}
+
+Every entry is downloaded into ``<data>/catalog/files`` during refresh, so installing is the
+usual install-from-file flow (with its confirmation box) on a local path.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+import traceback
+import urllib.parse
+import urllib.request
+
+from . import native, schema
+
+CHANNEL_ID_SHIFT = 1000000000000
+DEFAULT_SOURCES = [
+    {"type": "telegram", "title": "xogram", "channel_id": 4403807312, "topic": 2,
+     "admins_only": True},
+]
+PLUGIN_FILE_RE = re.compile(r"\.(plugin|py)$", re.I)
+MAX_MESSAGES = 500
+PAGE = 100
+HTTP_TIMEOUT = 20
+MAX_FILE_SIZE = 2 * 1024 * 1024
+
+
+def _version_key(text: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", text or "")[:4])
+
+
+class Catalog:
+    def __init__(self):
+        self.entries: dict[str, dict] = {}
+        self.status = "idle"          # idle | loading | ready | error
+        self.errors: list[str] = []
+        self.updated = 0
+        self._pending = 0
+        self._generation = 0
+        self._downloads: dict[int, list] = {}   # document id -> callbacks(path)
+        self._found: dict[str, dict] = {}
+        self._meta_cache: dict | None = None
+
+    # --- storage ---------------------------------------------------------------------
+
+    @property
+    def root(self) -> str:
+        return os.path.join(native.impl.paths()["data"], "catalog")
+
+    @property
+    def files_dir(self) -> str:
+        return os.path.join(self.root, "files")
+
+    def sources(self) -> list[dict]:
+        path = os.path.join(self.root, "sources.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            sources = data.get("sources") if isinstance(data, dict) else None
+            if isinstance(sources, list):
+                return [s for s in sources if isinstance(s, dict) and not s.get("disabled")]
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as e:
+            native.log("error", "catalog", f"sources.json: {e}")
+        return [dict(s) for s in DEFAULT_SOURCES]
+
+    def _meta(self) -> dict:
+        if self._meta_cache is None:
+            try:
+                with open(os.path.join(self.root, "meta.json"), encoding="utf-8") as f:
+                    self._meta_cache = json.load(f)
+            except (OSError, ValueError):
+                self._meta_cache = {}
+        return self._meta_cache
+
+    def _save_meta(self):
+        os.makedirs(self.root, exist_ok=True)
+        tmp = os.path.join(self.root, "meta.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self._meta(), f, ensure_ascii=False)
+        os.replace(tmp, os.path.join(self.root, "meta.json"))
+
+    # --- public API ------------------------------------------------------------------
+
+    def state(self, installed: dict[str, str]) -> dict:
+        items = []
+        for e in sorted(self.entries.values(), key=lambda e: e["name"].lower()):
+            have = installed.get(e["id"])
+            if have is None:
+                action = "install"
+            elif _version_key(e["version"]) > _version_key(have):
+                action = "update"
+            else:
+                action = "installed"
+            items.append({**e, "installed_version": have or "", "action": action})
+        return {"status": self.status, "errors": list(self.errors), "updated": self.updated,
+                "items": items}
+
+    def path_of(self, plugin_id: str) -> str:
+        e = self.entries.get(plugin_id)
+        return e["path"] if e and e.get("path") and os.path.isfile(e["path"]) else ""
+
+    def refresh(self, account: int):
+        if self.status == "loading":
+            return
+        self._generation += 1
+        self.status = "loading"
+        self.errors = []
+        self._found = {}
+        self._pending = 0
+        gen = self._generation
+        sources = self.sources()
+        self._pending = len(sources)
+        self._changed()
+        for source in sources:
+            kind = source.get("type")
+            try:
+                if kind == "telegram":
+                    TelegramSource(self, gen, account, source).start()
+                elif kind == "git":
+                    GitSource(self, gen, source).start()
+                else:
+                    self.source_done(gen, f"unknown source type {kind!r}")
+            except Exception:  # noqa: BLE001
+                native.log("error", "catalog", traceback.format_exc())
+                self.source_done(gen, f"{source.get('title') or kind}: internal error")
+        if not sources:
+            self._finish()
+
+    # --- called by sources (main thread) ------------------------------------------------
+
+    def add(self, gen: int, entry: dict):
+        if gen != self._generation:
+            return
+        old = self._found.get(entry["id"])
+        if old is not None:
+            newer = (_version_key(entry["version"]), entry.get("date", 0))
+            if newer <= (_version_key(old["version"]), old.get("date", 0)):
+                return
+        self._found[entry["id"]] = entry
+
+    def source_done(self, gen: int, error: str = ""):
+        if gen != self._generation:
+            return
+        if error:
+            self.errors.append(error)
+            native.log("warning", "catalog", error)
+        self._pending -= 1
+        if self._pending <= 0:
+            self._finish()
+
+    def _finish(self):
+        self.entries = self._found
+        self._found = {}
+        self.status = "error" if self.errors and not self.entries else "ready"
+        self.updated = int(time.time())
+        self._changed()
+
+    def _changed(self):
+        notify = getattr(native.impl, "catalog_changed", None)
+        if notify:
+            notify()
+
+    def describe_file(self, path: str) -> dict | None:
+        from .plugins import PluginError, parse_metadata
+        try:
+            if os.path.getsize(path) > MAX_FILE_SIZE:
+                return None
+            with open(path, encoding="utf-8") as f:
+                info = parse_metadata(f.read(), path)
+        except (OSError, UnicodeDecodeError, SyntaxError, PluginError) as e:
+            native.log("warning", "catalog", f"{os.path.basename(path)}: {e}")
+            return None
+        return {"id": info.id, "name": info.name, "version": info.version,
+                "author": info.author, "description": info.description}
+
+    # --- document downloads ----------------------------------------------------------
+
+    def download(self, account: int, document, dialog_id: int, msg_id: int, done):
+        doc_id = int(document.id)
+        waiting = self._downloads.setdefault(doc_id, [])
+        waiting.append(done)
+        if len(waiting) > 1:
+            return
+        path = native.impl.load_document(account, document.serialize(), dialog_id, msg_id)
+        if path:
+            self.file_loaded(doc_id, path)
+
+    def file_loaded(self, doc_id: int, path: str) -> bool:
+        callbacks = self._downloads.pop(int(doc_id), None)
+        if not callbacks:
+            return False
+        for cb in callbacks:
+            try:
+                cb(path)
+            except Exception:  # noqa: BLE001
+                native.log("error", "catalog", traceback.format_exc())
+        return True
+
+
+class TelegramSource:
+    def __init__(self, catalog: Catalog, gen: int, account: int, spec: dict):
+        self.catalog = catalog
+        self.gen = gen
+        self.account = account
+        self.title = spec.get("title") or "Telegram"
+        self.channel_id = int(spec.get("channel_id") or 0)
+        self.username = (spec.get("username") or "").lstrip("@")
+        self.topic = int(spec.get("topic") or 0)
+        self.admins_only = spec.get("admins_only", True)
+        self.peer = None
+        self.admins: set[int] = set()
+        self.messages: list = []
+        self.waiting = 0
+
+    @property
+    def dialog_id(self) -> int:
+        return -CHANNEL_ID_SHIFT - self.channel_id
+
+    def fail(self, text: str):
+        self.catalog.source_done(self.gen, f"{self.title}: {text}")
+
+    def request(self, req, done):
+        from client_utils import send_request
+        send_request(req, done, account=self.account)
+
+    def start(self):
+        TL = schema().by_name
+        if self.username and not self.channel_id:
+            def resolved(r, e):
+                if e:
+                    return self.fail(f"can't resolve @{self.username}: {e.text}")
+                chat = next((c for c in r.chats if type(c).__name__ == "TL_channel"), None)
+                if chat is None:
+                    return self.fail(f"@{self.username} is not a group")
+                self.channel_id = int(chat.id)
+                self.peer = TL["TL_inputPeerChannel"](channel_id=chat.id,
+                                                      access_hash=chat.access_hash)
+                self.load_admins()
+            return self.request(TL["TL_contacts_resolveUsername"](username=self.username), resolved)
+        raw = native.impl.input_peer(self.account, self.dialog_id)
+        if not raw:
+            return self.fail("join the plugins chat to see its catalog")
+        self.peer = schema().parse(raw)
+        self.load_admins()
+
+    def load_admins(self):
+        TL = schema().by_name
+        if not self.admins_only:
+            return self.load_messages(0)
+        channel = TL["TL_inputChannel"](channel_id=self.peer.channel_id,
+                                        access_hash=self.peer.access_hash)
+
+        def got(r, e):
+            if e:
+                return self.fail(f"can't list admins: {e.text}")
+            for p in getattr(r, "participants", None) or []:
+                uid = getattr(p, "user_id", None)
+                if uid:
+                    self.admins.add(int(uid))
+            self.load_messages(0)
+        self.request(TL["TL_channels_getParticipants"](
+            channel=channel, filter=TL["TL_channelParticipantsAdmins"](), offset=0, limit=200,
+            hash=0), got)
+
+    def load_messages(self, offset_id: int):
+        TL = schema().by_name
+
+        def got(r, e):
+            if e:
+                return self.fail(f"can't read the topic: {e.text}")
+            batch = list(getattr(r, "messages", None) or [])
+            self.messages.extend(batch)
+            if len(batch) == PAGE and len(self.messages) < MAX_MESSAGES:
+                return self.load_messages(min(m.id for m in batch))
+            self.collect()
+        self.request(TL["TL_messages_getReplies"](
+            peer=self.peer, msg_id=self.topic, offset_id=offset_id, offset_date=0, add_offset=0,
+            limit=PAGE, max_id=0, min_id=0, hash=0), got)
+
+    def trusted(self, message) -> bool:
+        if not self.admins_only:
+            return True
+        sender = getattr(message, "from_id", None)
+        if sender is None:
+            return True  # anonymous admin posting as the group
+        if type(sender).__name__ == "TL_peerChannel":
+            return int(sender.channel_id) == self.channel_id
+        return int(getattr(sender, "user_id", 0) or 0) in self.admins
+
+    def collect(self):
+        meta = self.catalog._meta()
+        seen = set()
+        for m in sorted(self.messages, key=lambda m: -m.id):
+            doc = getattr(getattr(m, "media", None), "document", None)
+            if doc is None or type(doc).__name__ != "TL_document":
+                continue
+            name = next((a.file_name for a in getattr(doc, "attributes", None) or []
+                         if type(a).__name__ == "TL_documentAttributeFilename"), "")
+            if not PLUGIN_FILE_RE.search(name) or doc.size > MAX_FILE_SIZE:
+                continue
+            if not self.trusted(m) or name.lower() in seen:
+                continue
+            seen.add(name.lower())   # only the newest upload of each file name
+            base = {"source": self.title, "date": int(m.date), "message_id": int(m.id),
+                    "link": f"https://t.me/c/{self.channel_id}/{self.topic}/{m.id}",
+                    "file_name": name}
+            key = str(doc.id)
+            cached = meta.get(key)
+            path = os.path.join(self.catalog.files_dir, f"{doc.id}_{_safe_name(name)}")
+            if cached and os.path.isfile(path):
+                self.catalog.add(self.gen, {**cached, **base, "path": path})
+                continue
+            self.waiting += 1
+            self.catalog.download(self.account, doc, self.dialog_id, m.id,
+                                  lambda p, key=key, path=path, base=base: self.loaded(
+                                      key, p, path, base))
+        if not self.waiting:
+            self.catalog.source_done(self.gen)
+
+    def loaded(self, key: str, downloaded: str, path: str, base: dict):
+        import shutil
+        try:
+            if downloaded:
+                os.makedirs(self.catalog.files_dir, exist_ok=True)
+                shutil.copyfile(downloaded, path)
+                info = self.catalog.describe_file(path)
+                if info:
+                    self.catalog._meta()[key] = info
+                    self.catalog._save_meta()
+                    self.catalog.add(self.gen, {**info, **base, "path": path})
+        except OSError as e:
+            native.log("warning", "catalog", f"{base['file_name']}: {e}")
+        self.waiting -= 1
+        if self.waiting == 0:
+            self.catalog.source_done(self.gen)
+
+
+class GitSource:
+    def __init__(self, catalog: Catalog, gen: int, spec: dict):
+        self.catalog = catalog
+        self.gen = gen
+        self.title = spec.get("title") or "git"
+        self.url = spec.get("url") or ""
+        self.token = spec.get("token") or ""
+
+    def start(self):
+        if not self.url:
+            return self.catalog.source_done(self.gen, f"{self.title}: no index url")
+        threading.Thread(target=self.run, name="xogram-catalog-git", daemon=True).start()
+
+    def fetch(self, url: str, limit: int) -> bytes:
+        headers = {"User-Agent": "xogram"}
+        if self.token:
+            headers["Authorization"] = f"token {self.token}"
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as r:  # noqa: S310 — https/file only
+            data = r.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("file is too large")
+        return data
+
+    def run(self):
+        entries, error = [], ""
+        try:
+            if urllib.parse.urlparse(self.url).scheme not in ("https", "file"):
+                raise ValueError("index url must be https://")
+            index = json.loads(self.fetch(self.url, MAX_FILE_SIZE))
+            for item in index.get("plugins", []):
+                try:
+                    entries.append(self.entry(item))
+                except Exception as e:  # noqa: BLE001
+                    native.log("warning", "catalog", f"{self.title}: {item.get('id')}: {e}")
+        except Exception as e:  # noqa: BLE001
+            error = f"{self.title}: {e}"
+        native.call_on_main(lambda: self.finish(entries, error))
+
+    def entry(self, item: dict) -> dict:
+        file_url = urllib.parse.urljoin(self.url, item["file"])
+        sha = (item.get("sha256") or "").lower()
+        name = os.path.basename(urllib.parse.urlparse(file_url).path)
+        path = os.path.join(self.catalog.files_dir,
+                            f"git_{(sha or hashlib.sha256(file_url.encode()).hexdigest())[:16]}"
+                            f"_{_safe_name(name)}")
+        if not os.path.isfile(path) or (sha and _sha256(path) != sha):
+            data = self.fetch(file_url, MAX_FILE_SIZE)
+            if sha and hashlib.sha256(data).hexdigest() != sha:
+                raise ValueError("sha256 mismatch")
+            os.makedirs(self.catalog.files_dir, exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(data)
+        info = self.catalog.describe_file(path)
+        if not info:
+            raise ValueError("not a valid plugin")
+        if item.get("id") and item["id"] != info["id"]:
+            raise ValueError(f"index says id {item['id']!r}, file says {info['id']!r}")
+        return {**info, "source": self.title, "date": int(item.get("date") or 0),
+                "link": item.get("homepage") or "", "file_name": name, "path": path}
+
+    def finish(self, entries: list, error: str):
+        for e in entries:
+            self.catalog.add(self.gen, e)
+        self.catalog.source_done(self.gen, error)
+
+
+def _safe_name(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", name)[:80] or "plugin"
+
+
+def _sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+catalog = Catalog()

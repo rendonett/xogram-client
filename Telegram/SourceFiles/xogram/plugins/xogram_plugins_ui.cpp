@@ -6,6 +6,7 @@
 
 #include "xogram/plugins/xogram_plugins_internal.h"
 
+#include "base/unixtime.h"
 #include "core/application.h"
 #include "core/file_utilities.h"
 #include "data/data_peer.h"
@@ -16,6 +17,7 @@
 #include "settings/settings_common.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/boxes/single_choice_box.h"
+#include "ui/basic_click_handlers.h"
 #include "ui/layers/generic_box.h"
 #include "ui/text/text_utilities.h"
 #include "ui/vertical_list.h"
@@ -370,6 +372,133 @@ void ConsoleBox(not_null<Ui::GenericBox*> box) {
 	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
 }
 
+[[nodiscard]] QString CatalogLabel(const QVariantMap &item) {
+	const auto action = item[u"action"_q].toString();
+	const auto version = item[u"version"_q].toString();
+	if (action == u"update"_q) {
+		return u"update to %1"_q.arg(version);
+	} else if (action == u"installed"_q) {
+		return u"installed"_q;
+	}
+	return version;
+}
+
+void CatalogEntryBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller,
+		QVariantMap item) {
+	box->setTitle(rpl::single(item[u"name"_q].toString()));
+	box->setWidth(st::boxWideWidth);
+	const auto content = box->verticalLayout();
+
+	auto about = QStringList();
+	const auto description = item[u"description"_q].toString();
+	if (!description.isEmpty()) {
+		about.push_back(description);
+		about.push_back(QString());
+	}
+	about.push_back(u"Version %1"_q.arg(item[u"version"_q].toString()));
+	const auto installed = item[u"installed_version"_q].toString();
+	if (!installed.isEmpty()) {
+		about.push_back(u"Installed: %1"_q.arg(installed));
+	}
+	const auto author = item[u"author"_q].toString();
+	if (!author.isEmpty()) {
+		about.push_back(u"Author: %1"_q.arg(author));
+	}
+	about.push_back(u"From: %1"_q.arg(item[u"source"_q].toString()));
+	Ui::AddDividerText(content, rpl::single(about.join(u"\n"_q)));
+	Ui::AddSkip(content);
+
+	const auto link = item[u"link"_q].toString();
+	if (!link.isEmpty()) {
+		Settings::AddButtonWithIcon(
+			content,
+			rpl::single(u"Open in chat"_q),
+			st::settingsButton,
+			{ &st::menuIconLink }
+		)->addClickHandler([=] {
+			UrlClickHandler::Open(link);
+		});
+	}
+	Ui::AddSkip(content);
+
+	const auto id = item[u"id"_q].toString();
+	const auto action = item[u"action"_q].toString();
+	if (action != u"installed"_q) {
+		box->addButton(
+			rpl::single(action == u"update"_q ? u"Update"_q : u"Install"_q),
+			[=] {
+				const auto path = CatalogPath(id);
+				if (path.isEmpty()) {
+					ShowToast(u"The plugin file is not available, refresh the catalog"_q);
+					return;
+				}
+				box->closeBox();
+				ConfirmInstall(controller, path);
+			});
+	}
+	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
+}
+
+void CatalogBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller) {
+	box->setTitle(rpl::single(u"Plugin catalog"_q));
+	box->setWidth(st::boxWideWidth);
+	const auto content = box->verticalLayout();
+
+	const auto list = content->add(object_ptr<Ui::VerticalLayout>(content));
+	const auto rebuild = [=] {
+		list->clear();
+		const auto state = CatalogState();
+		const auto status = state[u"status"_q].toString();
+		const auto items = state[u"items"_q].toList();
+		auto notes = QStringList();
+		if (status == u"loading"_q) {
+			notes.push_back(u"Loading the catalog…"_q);
+		}
+		for (const auto &error : state[u"errors"_q].toList()) {
+			notes.push_back(error.toString());
+		}
+		if (items.isEmpty() && status != u"loading"_q && notes.isEmpty()) {
+			notes.push_back(u"No plugins in the catalog yet."_q);
+		}
+		if (!notes.isEmpty()) {
+			Ui::AddDividerText(list, rpl::single(notes.join(u"\n"_q)));
+		}
+		for (const auto &value : items) {
+			const auto item = value.toMap();
+			Settings::AddButtonWithLabel(
+				list,
+				rpl::single(item[u"name"_q].toString()),
+				rpl::single(CatalogLabel(item)),
+				st::settingsButtonNoIcon
+			)->addClickHandler([=] {
+				controller->show(Box(CatalogEntryBox, controller, item));
+			});
+		}
+		list->resizeToWidth(content->width());
+	};
+	CatalogChanges() | rpl::on_next(rebuild, list->lifetime());
+	rebuild();
+
+	const auto state = CatalogState();
+	const auto age = base::unixtime::now() - state[u"updated"_q].toLongLong();
+	if (state[u"status"_q].toString() != u"loading"_q && age > 600) {
+		CatalogRefresh();
+	}
+
+	Ui::AddSkip(content);
+	Ui::AddDividerText(
+		content,
+		rpl::single(u"Plugins come from the xogram plugins chat and other "
+			"catalog sources. They run with full access to your account: "
+			"install only what you trust."_q));
+	box->addButton(rpl::single(u"Refresh"_q), [] { CatalogRefresh(); });
+	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
+}
+
 void PluginsBox(
 		not_null<Ui::GenericBox*> box,
 		not_null<Window::SessionController*> controller) {
@@ -416,6 +545,17 @@ void PluginsBox(
 	Ui::AddSkip(content);
 	Ui::AddDivider(content);
 	Ui::AddSkip(content);
+	Settings::AddButtonWithIcon(
+		content,
+		rpl::single(u"Plugin catalog"_q),
+		st::settingsButton,
+		{ &st::menuIconDownload }
+	)->addClickHandler([=] {
+		controller->show(Box(CatalogBox, controller));
+	});
+	CatalogChanges() | rpl::on_next([=] {
+		(*rebuild)();
+	}, list->lifetime());
 	Settings::AddButtonWithIcon(
 		content,
 		rpl::single(u"Install from file"_q),
@@ -582,6 +722,7 @@ void InstallFromFile(
 	const auto result = InstallPlugin(path);
 	const auto plugin = result[u"plugin"_q].toMap();
 	if (result[u"ok"_q].toBool()) {
+		NotifyCatalogChanged();
 		ShowToast(u"Plugin \"%1\" installed"_q.arg(plugin[u"name"_q].toString()));
 	} else {
 		ShowToast(u"Plugin install failed: %1"_q.arg(result[u"error"_q].toString()));

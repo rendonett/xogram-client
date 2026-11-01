@@ -359,8 +359,32 @@ def difference(account: int, data: bytes):
 
 @_safe()
 def file_loaded(account: int, document_id: int, path: str):
+    from .catalog import catalog
+    if catalog.file_loaded(document_id, path):
+        return
     from org.telegram.messenger import file_loaded as notify
     notify(account, document_id, path)
+
+
+# --- plugin catalog ------------------------------------------------------------
+
+@_safe(default={"status": "error", "errors": ["runtime error"], "updated": 0, "items": []})
+def catalog_state() -> dict:
+    from .catalog import catalog
+    installed = {p.id: p.version for p in manager.plugins.values()}
+    return catalog.state(installed)
+
+
+@_safe(default=None)
+def catalog_refresh(account: int | None = None):
+    from .catalog import catalog
+    catalog.refresh(native.impl.current_account() if account is None else account)
+
+
+@_safe(default="")
+def catalog_path(plugin_id: str) -> str:
+    from .catalog import catalog
+    return catalog.path_of(plugin_id)
 
 
 # --- outgoing messages ---------------------------------------------------------
