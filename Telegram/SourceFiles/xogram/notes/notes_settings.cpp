@@ -88,6 +88,8 @@ void Load() {
 	settings.treeShownCompact = object.value(u"tree_compact"_q).toBool(false);
 	settings.readableWidth = object.value(u"readable_width"_q).toBool(true);
 	settings.toolbar = object.value(u"toolbar"_q).toBool(true);
+	settings.remindDesktop = object.value(u"remind_desktop"_q).toBool(true);
+	settings.remindTelegram = object.value(u"remind_telegram"_q).toBool(false);
 	for (const auto &tab : object.value(u"tabs"_q).toArray()) {
 		settings.tabs.push_back(tab.toString());
 	}
@@ -124,6 +126,8 @@ void SaveNow() {
 		{ u"tree_compact"_q, settings.treeShownCompact },
 		{ u"readable_width"_q, settings.readableWidth },
 		{ u"toolbar"_q, settings.toolbar },
+		{ u"remind_desktop"_q, settings.remindDesktop },
+		{ u"remind_telegram"_q, settings.remindTelegram },
 		{ u"tabs"_q, tabs },
 		{ u"current"_q, settings.current },
 		{ u"shown"_q, s.shown.current() },

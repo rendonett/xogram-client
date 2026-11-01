@@ -112,8 +112,12 @@ set(xogram_files
         xogram/xogram_branding.h
         xogram/notes/notes_markdown.cpp
         xogram/notes/notes_markdown.h
+        xogram/notes/notes_notify.cpp
+        xogram/notes/notes_notify.h
         xogram/notes/notes_panel.cpp
         xogram/notes/notes_panel.h
+        xogram/notes/notes_reminders.cpp
+        xogram/notes/notes_reminders.h
         xogram/notes/notes_settings.cpp
         xogram/notes/notes_settings.h
 )

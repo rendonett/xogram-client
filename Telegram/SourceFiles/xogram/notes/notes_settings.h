@@ -27,6 +27,8 @@ struct Settings {
 	bool treeShownCompact = false;
 	bool readableWidth = true;
 	bool toolbar = true;
+	bool remindDesktop = true; // system notification while xogram runs
+	bool remindTelegram = false; // scheduled copy in Saved Messages
 	QStringList tabs; // relative to the folder
 	QString current;
 };

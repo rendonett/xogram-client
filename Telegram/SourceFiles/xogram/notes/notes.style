@@ -85,6 +85,7 @@ notesIconNotesFolder: icon {{ "xogram/notes_folder-20x20", menuIconFg }};
 notesIconNotesFile: icon {{ "xogram/notes_file-20x20", menuIconFg }};
 notesIconNotesNew: icon {{ "xogram/notes_new-20x20", menuIconFg }};
 notesIconNotesTree: icon {{ "xogram/notes_tree-20x20", menuIconFg }};
+notesIconAlarm: icon {{ "xogram/notes_alarm-20x20", menuIconFg }};
 
 notesToolButtonSize: 30px;
 notesToolbarHeight: 38px;

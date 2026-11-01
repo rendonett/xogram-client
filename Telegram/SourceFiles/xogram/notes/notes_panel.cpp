@@ -5,11 +5,13 @@
 #include "xogram/notes/notes_panel.h"
 
 #include "xogram/notes/notes_markdown.h"
+#include "xogram/notes/notes_reminders.h"
 #include "xogram/notes/notes_settings.h"
 
 #include "api/api_common.h"
 #include "apiwrap.h"
 #include "base/timer.h"
+#include "base/unixtime.h"
 #include "chat_helpers/compose/compose_show.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
@@ -22,6 +24,7 @@
 #include "core/file_utilities.h"
 #include "settings/settings_common.h"
 #include "ui/abstract_button.h"
+#include "ui/boxes/choose_date_time.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/layers/generic_box.h"
 #include "ui/painter.h"
@@ -284,6 +287,11 @@ public:
 		_done = QTextCharFormat();
 		_done.setForeground(colors.sub);
 		_done.setFontStrikeOut(true);
+		_reminder = QTextCharFormat();
+		_reminder.setForeground(colors.accent);
+		_reminder.setBackground(colors.codeBg);
+		_reminderPast = _reminder;
+		_reminderPast.setForeground(colors.sub);
 		rehighlight();
 	}
 
@@ -389,6 +397,15 @@ private:
 			merge(int(m.capturedStart()), int(m.capturedLength()), _code);
 			cover(int(m.capturedStart()), int(m.capturedLength()));
 		}
+		if (const auto stamp = FindReminderStamp(text)) {
+			if (free(stamp->from, stamp->length)) {
+				const auto past = (stamp->when <= base::unixtime::now());
+				merge(stamp->from, stamp->length, past
+					? _reminderPast
+					: _reminder);
+				cover(stamp->from, stamp->length);
+			}
+		}
 		const auto markers = [&](
 				const QRegularExpression &re,
 				const QTextCharFormat &format,
@@ -468,6 +485,8 @@ private:
 	QTextCharFormat _codeBlock;
 	QTextCharFormat _quote;
 	QTextCharFormat _done;
+	QTextCharFormat _reminder;
+	QTextCharFormat _reminderPast;
 	std::vector<bool> _covered;
 
 };
@@ -487,6 +506,7 @@ enum class Format {
 	Check,
 	Quote,
 	CodeBlock,
+	Reminder, // handled by the panel, it needs a box
 };
 
 [[nodiscard]] const QRegularExpression &ListPrefix() {
@@ -694,6 +714,7 @@ void ApplyFormat(not_null<QTextEdit*> editor, Format format) {
 	case Format::Code: ToggleInline(editor, u"`"_q); break;
 	case Format::Link: InsertLink(editor); break;
 	case Format::CodeBlock: InsertCodeBlock(editor); break;
+	case Format::Reminder: return;
 	case Format::Heading:
 	case Format::Bullet:
 	case Format::Numbered:
@@ -764,9 +785,11 @@ protected:
 				return;
 			}
 		} else if (mods == (Qt::ControlModifier | Qt::ShiftModifier)
-			&& key == Qt::Key_X
+			&& (key == Qt::Key_X || key == Qt::Key_R)
 			&& formatRequested) {
-			formatRequested(Format::Strike);
+			formatRequested((key == Qt::Key_X)
+				? Format::Strike
+				: Format::Reminder);
 			return;
 		}
 		if ((key == Qt::Key_Return || key == Qt::Key_Enter)
@@ -1259,6 +1282,22 @@ void SettingsBox(not_null<Ui::GenericBox*> box) {
 
 	Ui::AddSkip(content);
 	Ui::AddDivider(content);
+	Ui::AddSkip(content);
+	Ui::AddSubsectionTitle(content, rpl::single(u"Reminders"_q));
+	toggle(u"Desktop notifications"_q, Current().remindDesktop, [](bool v) {
+		Current().remindDesktop = v;
+	});
+	toggle(u"Copy to Saved Messages"_q, Current().remindTelegram, [](bool v) {
+		Current().remindTelegram = v;
+	});
+	Ui::AddSkip(content);
+	Ui::AddDividerText(
+		content,
+		rpl::single(u"Write \"⏰ 2026-11-05 10:00\" in any line, or press "
+			"the alarm button. With the copy enabled every reminder is also "
+			"scheduled as a message to yourself, so it reaches your phone "
+			"even when xogram is closed."_q));
+
 	Ui::AddSkip(content);
 	const auto folder = content->lifetime().make_state<rpl::variable<QString>>(
 		Folder());
@@ -1932,6 +1971,7 @@ struct ToolSpec {
 		{ Format::Bullet, &st::notesIconFmtList, u"Bulleted list"_q },
 		{ Format::Numbered, &st::notesIconFmtNumbered, u"Numbered list"_q },
 		{ Format::Check, &st::notesIconFmtChecklist, u"Checklist (Ctrl+L)"_q },
+		{ Format::Reminder, &st::notesIconAlarm, u"Reminder (Ctrl+Shift+R)"_q },
 		{ Format::Quote, &st::notesIconFmtQuote, u"Quote"_q },
 		{ Format::CodeBlock, &st::notesIconFmtCodeblock, u"Code block"_q },
 	};
@@ -1978,6 +2018,17 @@ private:
 
 	void showMenu(const QString &rel, bool dir, QPoint global);
 	void showSendMenu();
+	void showReminders();
+	void addReminder();
+	void openRequested();
+	void goToLine(int line);
+	void normalizeReminder(int block);
+	bool applyReminderEdit(
+		const QString &rel,
+		int line,
+		const QString &before,
+		const QString &after);
+	void applyFormat(Format format);
 	[[nodiscard]] QString textToSend() const;
 	void chooseAndSend(bool scheduled);
 	void schedule(not_null<Data::Thread*> thread, const QString &markdown);
@@ -1999,6 +2050,7 @@ private:
 	object_ptr<ToolButton> _treeToggle;
 	object_ptr<ToolButton> _new;
 	object_ptr<ToolButton> _send;
+	object_ptr<ToolButton> _reminders;
 	object_ptr<ToolButton> _settings;
 	object_ptr<ToolButton> _close;
 	object_ptr<ToolButton> _treeNew;
@@ -2018,6 +2070,7 @@ private:
 	Highlighter *_highlighter = nullptr;
 
 	QString _current;
+	int _cursorBlock = -1;
 	bool _dirty = false;
 	bool _loading = false;
 	base::flat_map<QString, std::pair<int, int>> _positions;
@@ -2040,6 +2093,7 @@ Panel::Panel(
 , _treeToggle(this, st::notesIconNotesTree, st::notesHeaderButtonSize)
 , _new(this, st::notesIconNotesNew, st::notesHeaderButtonSize)
 , _send(this, st::notesSendIcon, st::notesHeaderButtonSize)
+, _reminders(this, st::notesIconAlarm, st::notesHeaderButtonSize)
 , _settings(this, st::notesSettingsIcon, st::notesHeaderButtonSize)
 , _close(this, st::notesCloseIcon, st::notesHeaderButtonSize)
 , _treeNew(this, st::notesIconNotesNew, st::notesToolButtonSize)
@@ -2061,6 +2115,8 @@ Panel::Panel(
 	_new->setToolTip(u"New note"_q);
 	_send->setToolTip(u"Send the note (or the selected text) to a chat"_q);
 	_send->setClickedCallback([=] { showSendMenu(); });
+	_reminders->setToolTip(u"Reminders"_q);
+	_reminders->setClickedCallback([=] { showReminders(); });
 	_settings->setToolTip(u"Notes settings"_q);
 	_close->setToolTip(u"Close notes"_q);
 	_treeNew->setToolTip(u"New note"_q);
@@ -2098,8 +2154,17 @@ Panel::Panel(
 	_editor = new Editor(this);
 	_editor->saveRequested = [=] { saveNow(); };
 	_editor->formatRequested = [=](Format format) {
-		ApplyFormat(_editor, format);
+		applyFormat(format);
 	};
+	QObject::connect(_editor, &QTextEdit::cursorPositionChanged, [=] {
+		const auto block = _editor->textCursor().blockNumber();
+		if (block != _cursorBlock) {
+			const auto left = std::exchange(_cursorBlock, block);
+			if (!_loading && left >= 0) {
+				normalizeReminder(left);
+			}
+		}
+	});
 	_highlighter = new Highlighter(_editor->document());
 	QObject::connect(_editor, &QTextEdit::textChanged, [=] {
 		if (_loading || _current.isEmpty()) {
@@ -2121,7 +2186,7 @@ Panel::Panel(
 			st::notesToolButtonSize);
 		button->setToolTip(tool.tooltip);
 		const auto format = tool.format;
-		button->setClickedCallback([=] { ApplyFormat(_editor, format); });
+		button->setClickedCallback([=] { applyFormat(format); });
 		_tools.push_back(button);
 	}
 	_toolsMore = Ui::CreateChild<ToolButton>(
@@ -2137,7 +2202,7 @@ Panel::Panel(
 			if (_tools[i]->isHidden()) {
 				const auto format = _toolSpecs[i].format;
 				_menu->addAction(_toolSpecs[i].tooltip, [=] {
-					ApplyFormat(_editor, format);
+					applyFormat(format);
 				}, _toolSpecs[i].icon);
 			}
 		}
@@ -2186,9 +2251,25 @@ Panel::Panel(
 		updateTabs();
 		loadCurrent();
 	}
+
+	SetReminderEditHandler([=](
+			const QString &rel,
+			int line,
+			const QString &before,
+			const QString &after) {
+		return applyReminderEdit(rel, line, before, after);
+	});
+	OpenRequests() | rpl::on_next([=] {
+		openRequested();
+	}, lifetime());
+	openRequested();
 }
 
 Panel::~Panel() {
+	SetReminderEditHandler(nullptr);
+	if (_cursorBlock >= 0) {
+		normalizeReminder(_cursorBlock);
+	}
 	saveNow();
 	rememberCursor();
 	SaveNow();
@@ -2349,6 +2430,11 @@ void Panel::updateGeometries() {
 	_send->setVisible(!_current.isEmpty());
 	_send->moveToRight(
 		rightButtons + (tree ? 0 : _new->width()),
+		buttonTop);
+	_reminders->moveToRight(
+		rightButtons
+			+ (tree ? 0 : _new->width())
+			+ (_current.isEmpty() ? 0 : _send->width()),
 		buttonTop);
 	_treeScroll->setVisible(tree);
 	if (tree) {
@@ -2574,6 +2660,9 @@ void Panel::open(const QString &rel) {
 		return;
 	}
 	if (_current != rel) {
+		if (_cursorBlock >= 0) {
+			normalizeReminder(_cursorBlock);
+		}
 		saveNow();
 		rememberCursor();
 	}
@@ -2628,6 +2717,7 @@ void Panel::loadCurrent() {
 	}
 	_dirty = false;
 	_loading = true;
+	_cursorBlock = -1;
 	if (_current.isEmpty()) {
 		_editor->load(QString());
 		_loading = false;
@@ -2679,6 +2769,7 @@ void Panel::saveNow() {
 		if (file.commit()) {
 			_dirty = false;
 			_lastSaved = text;
+			ReminderNoteSaved(_current, text);
 		}
 	}
 	// QSaveFile replaces the file, the watcher has to follow the new one.
@@ -2844,6 +2935,225 @@ void Panel::send(
 		: u"Sent to %1"_q.arg(name));
 }
 
+void Panel::applyFormat(Format format) {
+	if (format == Format::Reminder) {
+		addReminder();
+	} else {
+		ApplyFormat(_editor, format);
+	}
+}
+
+void Panel::addReminder() {
+	if (_current.isEmpty()) {
+		return;
+	}
+	const auto block = _editor->textCursor().block();
+	const auto number = block.blockNumber();
+	const auto line = block.text();
+	const auto stamp = FindReminderStamp(line);
+	const auto now = base::unixtime::now();
+	const auto initial = (stamp && stamp->when > now)
+		? stamp->when
+		: ((now / 3600) + 1) * 3600; // the next full hour
+	const auto apply = crl::guard(this, [=](TimeId when) {
+		auto target = _editor->document()->findBlockByNumber(number);
+		if (!target.isValid() || target.text() != line) {
+			target = _editor->document()->find(line).block();
+		}
+		if (!target.isValid()) {
+			return;
+		}
+		auto text = target.text();
+		auto cursorAt = -1;
+		if (!when) {
+			if (const auto found = FindReminderStamp(text)) {
+				auto from = found->from;
+				while (from > 0 && text[from - 1].isSpace()) {
+					--from;
+				}
+				text.remove(from, found->from + found->length - from);
+			}
+		} else if (text.trimmed().isEmpty()) {
+			// An empty line becomes a task, the cursor waits for its text.
+			text = u"- [ ]  "_q + FormatReminderStamp(when);
+			cursorAt = 6;
+		} else {
+			text = SetReminderStamp(text, when);
+		}
+		ReplaceBlock(target, text);
+		auto cursor = QTextCursor(target);
+		if (cursorAt >= 0) {
+			cursor.setPosition(target.position() + cursorAt);
+		} else {
+			cursor.movePosition(QTextCursor::EndOfBlock);
+		}
+		_editor->setTextCursor(cursor);
+		_editor->setFocus();
+	});
+	_controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		Ui::ChooseDateTimeBox(box, {
+			.title = rpl::single(stamp
+				? u"Change the reminder"_q
+				: u"Remind me"_q),
+			.submit = rpl::single(u"Set"_q),
+			.done = [=](TimeId when) {
+				apply(when);
+				box->closeBox();
+			},
+			.time = initial,
+			.description = rpl::single(u"The time is written into the line "
+				"as \"⏰ date time\", you can also type it by hand: "
+				"\"⏰ tomorrow 9:00\", \"⏰ 18:30\" or \"⏰ +2h\"."_q),
+		});
+		if (stamp) {
+			box->addLeftButton(rpl::single(u"Remove"_q), [=] {
+				apply(0);
+				box->closeBox();
+			});
+		}
+	}));
+}
+
+namespace {
+
+[[nodiscard]] QString ReminderWhen(TimeId when) {
+	const auto date = QDateTime::fromSecsSinceEpoch(when);
+	const auto today = QDate::currentDate();
+	const auto time = date.time().toString(u"HH:mm"_q);
+	const auto day = date.date();
+	if (day == today) {
+		return u"Today, "_q + time;
+	} else if (day == today.addDays(1)) {
+		return u"Tomorrow, "_q + time;
+	} else if (day == today.addDays(-1)) {
+		return u"Yesterday, "_q + time;
+	}
+	const auto format = (day.year() == today.year())
+		? u"ddd d MMM"_q
+		: u"d MMM yyyy"_q;
+	return QLocale().toString(day, format) + u", "_q + time;
+}
+
+} // namespace
+
+void Panel::showReminders() {
+	_menu = base::make_unique_q<Ui::PopupMenu>(
+		this,
+		st::popupMenuWithIcons);
+	const auto now = base::unixtime::now();
+	const auto all = UpcomingReminders();
+	auto overdue = std::vector<Reminder>();
+	auto upcoming = std::vector<Reminder>();
+	for (const auto &reminder : all) {
+		(reminder.when <= now ? overdue : upcoming).push_back(reminder);
+	}
+	const auto label = [](const Reminder &reminder) {
+		auto text = reminder.text.isEmpty()
+			? Title(reminder.rel)
+			: reminder.text;
+		if (text.size() > 40) {
+			text = text.left(39) + QChar(0x2026);
+		}
+		return ReminderWhen(reminder.when) + u"  ·  "_q + text;
+	};
+	const auto add = [&](const Reminder &reminder) {
+		const auto rel = reminder.rel;
+		const auto line = reminder.line;
+		_menu->addAction(label(reminder), crl::guard(this, [=] {
+			RequestOpenNote({ rel, line });
+		}));
+	};
+	const auto header = [&](const QString &text) {
+		_menu->addAction(text, [] {})->setEnabled(false);
+	};
+	if (!overdue.empty()) {
+		header(u"Overdue"_q);
+		const auto shown = std::min(int(overdue.size()), 5);
+		for (auto i = int(overdue.size()) - shown; i != int(overdue.size()); ++i) {
+			add(overdue[i]);
+		}
+	}
+	if (!upcoming.empty()) {
+		if (!overdue.empty()) {
+			_menu->addSeparator();
+		}
+		header(u"Upcoming"_q);
+		const auto shown = std::min(int(upcoming.size()), 15);
+		for (auto i = 0; i != shown; ++i) {
+			add(upcoming[i]);
+		}
+	}
+	if (all.empty()) {
+		header(u"No reminders yet"_q);
+	}
+	if (!_current.isEmpty()) {
+		_menu->addSeparator();
+		_menu->addAction(u"Remind about this line…"_q, crl::guard(this, [=] {
+			addReminder();
+		}), &st::menuIconSchedule);
+	}
+	_menu->popup(_reminders->mapToGlobal(QPoint(0, _reminders->height())));
+}
+
+void Panel::openRequested() {
+	const auto request = TakeOpenRequest();
+	if (!request
+		|| !Inside(request->rel)
+		|| !QFile::exists(Absolute(request->rel))) {
+		return;
+	}
+	open(request->rel);
+	goToLine(request->line);
+	crl::on_main(this, [=, line = request->line] { goToLine(line); });
+}
+
+void Panel::goToLine(int line) {
+	const auto block = _editor->document()->findBlockByNumber(line);
+	if (!block.isValid()) {
+		return;
+	}
+	auto cursor = QTextCursor(block);
+	cursor.movePosition(QTextCursor::EndOfBlock);
+	_editor->setTextCursor(cursor);
+	_editor->ensureCursorVisible();
+	_editor->setFocus();
+}
+
+void Panel::normalizeReminder(int block) {
+	const auto target = _editor->document()->findBlockByNumber(block);
+	if (!target.isValid()) {
+		return;
+	}
+	if (const auto fixed = NormalizeReminderLine(target.text())) {
+		ReplaceBlock(target, *fixed);
+	}
+}
+
+bool Panel::applyReminderEdit(
+		const QString &rel,
+		int line,
+		const QString &before,
+		const QString &after) {
+	if (rel != _current) {
+		return false;
+	}
+	auto target = _editor->document()->findBlockByNumber(line);
+	if (!target.isValid() || target.text() != before) {
+		target = QTextBlock();
+		for (auto b = _editor->document()->begin(); b.isValid(); b = b.next()) {
+			if (b.text() == before) {
+				target = b;
+				break;
+			}
+		}
+	}
+	if (target.isValid()) {
+		ReplaceBlock(target, after);
+		saveNow();
+	}
+	return true; // the editor owns this note, never write behind it
+}
+
 void Panel::newNote() {
 	const auto dir = targetDir();
 	const auto rel = Join(dir, UniqueName(dir, u"Untitled"_q, kNoteExtension));
@@ -2942,6 +3252,7 @@ void Panel::remove(const QString &rel) {
 			}
 			_tree->select(QString());
 			_tree->refresh();
+			RemindersRescan();
 			close();
 		},
 		.confirmText = u"Delete"_q,
@@ -2967,6 +3278,7 @@ void Panel::moved(const QString &from, const QString &to) {
 	_positions = std::move(positions);
 	const auto current = map(_current);
 	_tree->renamed(from, to);
+	RemindersRescan();
 	if (current != _current) {
 		_current = current;
 		Current().current = current;
@@ -2989,6 +3301,7 @@ Host::Host(
 : _parent(parent)
 , _controller(controller)
 , _relayout(std::move(relayout)) {
+	AttachRemindersSession(&controller->session());
 	rpl::merge(
 		ShownValue() | rpl::skip(1) | rpl::to_empty,
 		_controller->mainSectionShownChanges() | rpl::to_empty
