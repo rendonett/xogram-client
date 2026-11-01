@@ -40,7 +40,6 @@ AyuLanguage::AyuLanguage() = default;
 
 void AyuLanguage::init() {
 	if (!instance) instance = new AyuLanguage;
-	instance->loadCachedLanguage();
 }
 
 AyuLanguage *AyuLanguage::currentInstance() {
@@ -103,31 +102,28 @@ void AyuLanguage::saveCachedLanguage(const QByteArray &json, const QString &lang
 	}
 }
 
+// xogram: the translations are bundled (scripts/update-ayu-langs.sh,
+// Resources/qrc/xogram) instead of being downloaded from AyuGram's CDN
+// on every start.
 void AyuLanguage::fetchLanguage(const QString &id, const QString &baseId) {
-	auto finalLangPackId = langMapping.contains(id) ? langMapping[id] : id;
-	_currentLangId = finalLangPackId.isEmpty() ? baseId : finalLangPackId;
-
-	if (Core::App().settings().proxy().isEnabled()) {
-		const auto proxy = Core::App().settings().proxy().selected();
-		if (proxy.type == MTP::ProxyData::Type::Socks5 || proxy.type == MTP::ProxyData::Type::Http) {
-			const auto networkProxy = ToNetworkProxy(ToDirectIpProxy(Core::App().settings().proxy().selected()));
-			networkManager.setProxy(networkProxy);
+	const auto mapped = langMapping.contains(id) ? langMapping[id] : id;
+	for (const auto &candidate : { mapped, baseId }) {
+		if (candidate.isEmpty()) {
+			continue;
 		}
+		QFile file(u":/xogram/langs/%1.json"_q.arg(candidate));
+		if (!file.open(QIODevice::ReadOnly)) {
+			continue;
+		}
+		QJsonParseError error{};
+		const auto doc = QJsonDocument::fromJson(file.readAll(), &error);
+		if (error.error == QJsonParseError::NoError) {
+			_currentLangId = candidate;
+			applyLanguageJson(doc);
+			return;
+		}
+		LOG(("xogram: bad bundled AyuGram language %1").arg(candidate));
 	}
-
-	// using `jsdelivr` since China (...and maybe other?) users have some problems with GitHub
-	// https://crowdin.com/project/ayugram/discussions/6
-	QUrl url;
-	if (!finalLangPackId.isEmpty() && !baseId.isEmpty() && !needFallback) {
-		url.setUrl(qsl("https://cdn.jsdelivr.net/gh/AyuGram/Languages@l10n_main/values/langs/%1/Shared.json").arg(
-			finalLangPackId));
-	} else {
-		url.setUrl(qsl("https://cdn.jsdelivr.net/gh/AyuGram/Languages@l10n_main/values/langs/%1/Shared.json").arg(
-			needFallback ? baseId : finalLangPackId));
-	}
-	_chkReply = networkManager.get(QNetworkRequest(url));
-	connect(_chkReply, SIGNAL(error(QNetworkReply::NetworkError)), this, SLOT(fetchError(QNetworkReply::NetworkError)));
-	connect(_chkReply, SIGNAL(finished()), this, SLOT(fetchFinished()));
 }
 
 void AyuLanguage::fetchFinished() {

@@ -2400,6 +2400,7 @@ endif()
 nice_target_sources(Telegram ${res_loc}
 PRIVATE
     qrc/ayu/ayu.qrc
+    qrc/xogram/xogram_langs.qrc
 
     qrc/emoji_1.qrc
     qrc/emoji_2.qrc

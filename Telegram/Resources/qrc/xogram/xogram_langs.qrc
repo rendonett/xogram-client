@@ -1,0 +1,29 @@
+<RCC>
+    <qresource prefix="/xogram">
+        <file alias="langs/ar.json">langs/ar.json</file>
+        <file alias="langs/be.json">langs/be.json</file>
+        <file alias="langs/de.json">langs/de.json</file>
+        <file alias="langs/el.json">langs/el.json</file>
+        <file alias="langs/en.json">langs/en.json</file>
+        <file alias="langs/eo.json">langs/eo.json</file>
+        <file alias="langs/es.json">langs/es.json</file>
+        <file alias="langs/fa.json">langs/fa.json</file>
+        <file alias="langs/fi.json">langs/fi.json</file>
+        <file alias="langs/fr.json">langs/fr.json</file>
+        <file alias="langs/he.json">langs/he.json</file>
+        <file alias="langs/it.json">langs/it.json</file>
+        <file alias="langs/ja.json">langs/ja.json</file>
+        <file alias="langs/lv.json">langs/lv.json</file>
+        <file alias="langs/os.json">langs/os.json</file>
+        <file alias="langs/pl.json">langs/pl.json</file>
+        <file alias="langs/pt.json">langs/pt.json</file>
+        <file alias="langs/ro.json">langs/ro.json</file>
+        <file alias="langs/ru.json">langs/ru.json</file>
+        <file alias="langs/tr.json">langs/tr.json</file>
+        <file alias="langs/uk.json">langs/uk.json</file>
+        <file alias="langs/vi.json">langs/vi.json</file>
+        <file alias="langs/zh.json">langs/zh.json</file>
+        <file alias="langs/zh-hans.json">langs/zh-hans.json</file>
+        <file alias="langs/zh-hant.json">langs/zh-hant.json</file>
+    </qresource>
+</RCC>
