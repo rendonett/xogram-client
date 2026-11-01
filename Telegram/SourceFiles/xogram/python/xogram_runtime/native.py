@@ -79,6 +79,10 @@ except ImportError:
             self.texts.append((account, peer_id, path, caption, as_photo))
             return True
 
+        def send_album(self, account, peer_id, paths, caption, entities, as_photo, reply_to, silent):
+            self.texts.append((account, peer_id, tuple(paths), caption, as_photo))
+            return True
+
         def proxy_state(self):
             return dict(self.__dict__.setdefault("_proxy", {"enabled": False, "current": {}, "list": []}))
 

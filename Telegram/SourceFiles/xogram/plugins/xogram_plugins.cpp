@@ -43,6 +43,7 @@
 #include "storage/localimageloader.h"
 #include "storage/storage_media_prepare.h"
 #include "ui/chat/attach/attach_prepare.h"
+#include "ui/chat/attach/attach_send_files_way.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
 #include "window/window_session_controller_link_info.h"
@@ -535,6 +536,68 @@ bool SendFile(
 	return true;
 }
 
+// Several files at once, grouped into albums the way the send files box does.
+bool SendAlbum(
+		int account,
+		int64 dialogId,
+		const std::vector<std::string> &paths,
+		const std::string &caption,
+		py::bytes entities,
+		bool asPhoto,
+		int64 replyTo,
+		bool silent) {
+	if (!OnMainThread()) {
+		LOG(("Plugins Error: send_album called off the main thread"));
+		return false;
+	}
+	const auto session = SessionByIndex(account);
+	const auto peer = session ? PeerByDialogId(session, dialogId) : nullptr;
+	if (!peer || paths.empty()) {
+		LOG(("Plugins Error: send_album: unknown peer %1").arg(dialogId));
+		return false;
+	}
+	auto files = QStringList();
+	for (const auto &path : paths) {
+		files.push_back(QString::fromStdString(path));
+	}
+	auto list = Storage::PrepareMediaList(
+		files,
+		st::sendMediaPreviewSize,
+		session->premium());
+	if (list.error != Ui::PreparedList::Error::None || list.files.empty()) {
+		LOG(("Plugins Error: send_album: can't prepare %1").arg(files.join(", ")));
+		return false;
+	}
+	auto way = Ui::SendFilesWay();
+	way.setGroupFiles(true);
+	way.setSendImagesAsPhotos(asPhoto);
+	auto groups = Ui::DivideByGroups(std::move(list), way, false);
+	if (!groups.empty() && !groups.back().list.files.empty()) {
+		auto &group = groups.back();
+		auto &captioned = (group.type == Ui::AlbumType::PhotoVideo)
+			? group.list.files.front()
+			: group.list.files.back();
+		captioned.caption = TextFromPython(
+			session,
+			QString::fromStdString(caption),
+			entities);
+	}
+	auto options = Api::SendOptions();
+	options.silent = silent;
+	auto action = Api::SendAction(session->data().history(peer), options);
+	if (replyTo) {
+		action.replyTo.messageId = FullMsgId(peer->id, MsgId(replyTo));
+	}
+	const auto type = asPhoto ? SendMediaType::Photo : SendMediaType::File;
+	for (auto &group : groups) {
+		const auto album = (group.type != Ui::AlbumType::None)
+			? std::make_shared<SendingAlbum>()
+			: nullptr;
+		session->api().sendFiles(std::move(group.list), type, album, action);
+	}
+	return true;
+}
+
 [[nodiscard]] QVariantMap ProxyToMap(const MTP::ProxyData &proxy) {
 	using Type = MTP::ProxyData::Type;
 	const auto type = (proxy.type == Type::Mtproto)
@@ -909,6 +972,7 @@ PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 	});
 	m.def("send_text", &SendText);
 	m.def("send_file", &SendFile);
+	m.def("send_album", &SendAlbum);
 	m.def("toast", [](const std::string &text, const std::string &) {
 		const auto value = QString::fromStdString(text);
 		RunOnMain([=] { details::ShowToast(value); });

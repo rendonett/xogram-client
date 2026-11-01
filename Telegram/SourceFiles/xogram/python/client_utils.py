@@ -181,6 +181,9 @@ def send_text(peer_id: int, text: str, replyToMsg=None, parse_mode: Optional[str
 
 def send_message(params: dict, parse_mode: Optional[str] = None, account: Optional[int] = None):
     acc = _account(account if account is not None else params.get("account"), "send_message")
+    album = _album_paths(params)
+    if len(album) > 1:
+        return _send_album(acc, params, album, parse_mode)
     path = _media_path(params)
     if path:
         return _send_file(acc, params, path, parse_mode)
@@ -207,6 +210,36 @@ def _media_path(params: dict):
         if hasattr(value, "getAbsolutePath"):
             return value.getAbsolutePath()
     return None
+
+
+def _album_paths(params: dict) -> list:
+    out = []
+    for value in params.get("photos") or params.get("paths") or []:
+        if isinstance(value, PreparedFile):
+            value = value.path
+        elif hasattr(value, "getAbsolutePath"):
+            value = value.getAbsolutePath()
+        if isinstance(value, str) and value:
+            out.append(value)
+    return out
+
+
+def _send_album(acc: int, params: dict, paths: list, parse_mode):
+    import os
+    missing = [p for p in paths if not os.path.isfile(p)]
+    if missing:
+        native.log("error", "client_utils", f"send album: no such file {missing[0]!r}")
+        return None
+    caption = params.get("caption") or params.get("message") or ""
+    caption, entities = _apply_parse_mode(caption, parse_mode, params.get("entities"))
+    peer = int(params["peer"])
+    reply = _reply_id(params.get("replyToMsg") or params.get("reply_to_msg_id"))
+    silent = params.get("notify") is False or bool(params.get("silent"))
+    as_photo = params.get("xogram_kind", "photo") == "photo"
+    ents = _entities_bytes(entities)
+    native.call_on_main(lambda: native.impl.send_album(
+        acc, peer, list(paths), caption, ents, as_photo, reply, silent))
+    return True
 
 
 def _send_file(acc: int, params: dict, path: str, parse_mode):
@@ -491,24 +524,37 @@ class SendMessagesHelper:
         return SendMessagesHelper._send(a[0], path, a[6], kind, a[4], None, a[7])
 
     @staticmethod
+    def _album(acc_arg, paths, peer, kind, caption, entities, reply):
+        if len(paths) == 1:
+            return SendMessagesHelper._send(acc_arg, paths[0], peer, kind, caption, entities,
+                                            reply)
+        if not paths or not peer:
+            native.log("error", "SendMessagesHelper", "prepareSending: no files or dialog id")
+            return None
+        params = {"peer": int(peer), "paths": paths, "caption": str(caption or ""),
+                  "xogram_kind": kind, "replyToMsg": reply, "entities": entities}
+        return send_message(params, account=_account_of(acc_arg, None))
+
+    @staticmethod
     def prepareSendingDocuments(*args):
         # (accountInstance, paths, originalPaths, uris, caption, mime, dialogId, replyToMsg, ...)
         a = list(args) + [None] * 9
-        paths = list(a[1] or a[2] or [])
-        for i, path in enumerate(paths):
-            SendMessagesHelper._send(a[0], path, a[6], "document",
-                                     a[4] if i == len(paths) - 1 else None, None, a[7])
+        paths = [getattr(p, "getAbsolutePath", lambda p=p: p)() for p in (a[1] or a[2] or [])]
+        SendMessagesHelper._album(a[0], paths, a[6], "document", a[4], None, a[7])
         return None
 
     @staticmethod
     def prepareSendingMedia(*args):
         # (accountInstance, ArrayList<SendingMediaInfo>, dialogId, replyToMsg, replyToTopMsg, ...)
+        # Photos and videos go as one album (split by 10 by the client), like on Android.
         a = list(args) + [None] * 5
-        for info in list(a[1] or []):
-            path = info.path or (info.uri if isinstance(info.uri, str) else None)
-            SendMessagesHelper._send(a[0], path, a[2],
-                                     "video" if info.isVideo else "photo",
-                                     info.caption, info.entities, a[3])
+        infos = list(a[1] or [])
+        paths = [i.path or (i.uri if isinstance(i.uri, str) else None) for i in infos]
+        paths = [p for p in paths if p]
+        captioned = next((i for i in infos if i.caption), None)
+        SendMessagesHelper._album(a[0], paths, a[2], "photo",
+                                  captioned.caption if captioned else None,
+                                  captioned.entities if captioned else None, a[3])
         return None
 
 
