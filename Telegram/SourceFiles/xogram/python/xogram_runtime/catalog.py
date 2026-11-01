@@ -34,7 +34,8 @@ DEFAULT_SOURCES = [
     {"type": "telegram", "title": "xogram", "channel_id": 4403807312, "topic": 2,
      "admins_only": True},
 ]
-PLUGIN_FILE_RE = re.compile(r"\.(plugin|py)$", re.I)
+PLUGIN_FILE_RE = re.compile(r"\.(plugin|py|xobrush)$", re.I)
+BRUSH_FILE_RE = re.compile(r"\.xobrush$", re.I)
 MAX_MESSAGES = 500
 PAGE = 100
 HTTP_TIMEOUT = 20
@@ -179,6 +180,8 @@ class Catalog:
             notify()
 
     def describe_file(self, path: str) -> dict | None:
+        if BRUSH_FILE_RE.search(path):
+            return self.describe_brush(path)
         from .plugins import PluginError, parse_metadata
         try:
             if os.path.getsize(path) > MAX_FILE_SIZE:
@@ -189,7 +192,26 @@ class Catalog:
             native.log("warning", "catalog", f"{os.path.basename(path)}: {e}")
             return None
         return {"id": info.id, "name": info.name, "version": info.version,
-                "author": info.author, "description": info.description}
+                "author": info.author, "description": info.description, "kind": "plugin"}
+
+    def describe_brush(self, path: str) -> dict | None:
+        """Brushes for the photo editor: .xobrush JSON files."""
+        try:
+            if os.path.getsize(path) > MAX_FILE_SIZE:
+                return None
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, UnicodeDecodeError, ValueError) as e:
+            native.log("warning", "catalog", f"{os.path.basename(path)}: {e}")
+            return None
+        if not isinstance(data, dict) or data.get("format") != "xobrush":
+            return None
+        name = str(data.get("name") or "Brush")[:64]
+        stem = re.sub(r"^(\d+|git_[0-9a-f]+)_", "", os.path.splitext(os.path.basename(path))[0])
+        return {"id": "brush:" + stem.lower(), "name": name,
+                "version": str(data.get("version") or 1),
+                "author": str(data.get("author") or "")[:64],
+                "description": "Brush for the photo editor", "kind": "brush"}
 
     # --- document downloads ----------------------------------------------------------
 
@@ -383,7 +405,7 @@ class GitSource:
             if urllib.parse.urlparse(self.url).scheme not in ("https", "file"):
                 raise ValueError("index url must be https://")
             index = json.loads(self.fetch(self.url, MAX_FILE_SIZE))
-            for item in index.get("plugins", []):
+            for item in index.get("plugins", []) + index.get("brushes", []):
                 try:
                     entries.append(self.entry(item))
                 except Exception as e:  # noqa: BLE001
@@ -408,8 +430,8 @@ class GitSource:
                 f.write(data)
         info = self.catalog.describe_file(path)
         if not info:
-            raise ValueError("not a valid plugin")
-        if item.get("id") and item["id"] != info["id"]:
+            raise ValueError("not a valid plugin or brush")
+        if item.get("id") and info.get("kind") == "plugin" and item["id"] != info["id"]:
             raise ValueError(f"index says id {item['id']!r}, file says {info['id']!r}")
         return {**info, "source": self.title, "date": int(item.get("date") or 0),
                 "link": item.get("homepage") or "", "file_name": name, "path": path}

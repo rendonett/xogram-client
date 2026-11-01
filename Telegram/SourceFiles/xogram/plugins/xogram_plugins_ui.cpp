@@ -469,6 +469,9 @@ void CatalogBox(
 		}
 		for (const auto &value : items) {
 			const auto item = value.toMap();
+			if (item[u"kind"_q].toString() == u"brush"_q) {
+				continue; // listed in the photo editor's studio
+			}
 			Settings::AddButtonWithLabel(
 				list,
 				rpl::single(item[u"name"_q].toString()),

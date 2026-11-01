@@ -6,6 +6,8 @@
 
 #include "xogram/editor/color_panel.h"
 
+#include "xogram/plugins/xogram_plugins_internal.h"
+
 #include "core/file_utilities.h"
 #include "ui/layers/show.h"
 #include "ui/painter.h"
@@ -723,6 +725,7 @@ void Studio::rebuild() {
 	case Page::BrushEditor: fillBrushEditor(raw); break;
 	case Page::Text: fillText(raw); break;
 	case Page::Fonts: fillFonts(raw); break;
+	case Page::Catalog: fillCatalog(raw); break;
 	}
 	_scroll->setOwnedWidget(std::move(content));
 	raw->resizeToWidth(_scroll->width() - Px(6));
@@ -782,6 +785,7 @@ void Studio::fillBrushes(not_null<Ui::VerticalLayout*> content) {
 		{ u"New from picture…"_q, [=] { importBrush(); } },
 		{ u"Import .xobrush…"_q, [=] { importBrush(); } },
 		{ u"Export…"_q, [=] { exportBrush(); } },
+		{ u"Catalog"_q, [=] { setPage(Page::Catalog); }, true },
 	}), style::margins(0, 0, 0, Px(10)));
 	content->add(object_ptr<Label>(
 		content,
@@ -1207,6 +1211,94 @@ void Studio::fillFonts(not_null<Ui::VerticalLayout*> content) {
 			applyLook();
 			setPage(Page::Text);
 		}), style::margins(0, Px(6), 0, 0));
+}
+
+void Studio::fillCatalog(not_null<Ui::VerticalLayout*> content) {
+	namespace Plugins = Xogram::Plugins::details;
+	if (!_catalogRequested) {
+		_catalogRequested = true;
+		Plugins::CatalogChanges() | rpl::on_next([=] {
+			if (_page == Page::Catalog) {
+				rebuild();
+			}
+		}, _catalogLifetime);
+		const auto state = Plugins::CatalogState();
+		if (state.isEmpty()
+			|| state.value(u"status"_q).toString() != u"loading"_q) {
+			Plugins::CatalogRefresh();
+		}
+	}
+	const auto state = Plugins::CatalogState();
+	const auto status = state.value(u"status"_q).toString();
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"‹ Library"_q, [=] { setPage(Page::Brushes); } },
+		{ u"Refresh"_q, [=] { Plugins::CatalogRefresh(); } },
+	}), style::margins(0, 0, 0, Px(6)));
+	auto items = std::vector<QVariantMap>();
+	for (const auto &value : state.value(u"items"_q).toList()) {
+		const auto item = value.toMap();
+		if (item.value(u"kind"_q).toString() == u"brush"_q) {
+			items.push_back(item);
+		}
+	}
+	const auto errors = state.value(u"errors"_q).toStringList();
+	const auto note = state.isEmpty()
+		? u"The catalog needs the plugin runtime."_q
+		: (status == u"loading"_q)
+		? u"Loading the catalog…"_q
+		: items.empty()
+		? u"No brushes in the catalog yet."_q
+		: u"Tap a brush to add it to your library."_q;
+	content->add(object_ptr<Label>(content, note, false));
+	for (const auto &error : errors) {
+		content->add(object_ptr<Label>(content, error, false));
+	}
+	const auto color = _callbacks.color ? _callbacks.color() : Qt::white;
+	const auto have = [] {
+		auto result = QStringList();
+		for (const auto &brush : UserBrushes()) {
+			result.push_back(brush.id);
+		}
+		return result;
+	}();
+	auto tiles = std::vector<Tiles::Tile>();
+	for (const auto &item : items) {
+		const auto path = item.value(u"path"_q).toString();
+		auto file = QFile(path);
+		auto brush = file.open(QIODevice::ReadOnly)
+			? ParseBrush(file.readAll())
+			: std::nullopt;
+		if (!brush) {
+			continue;
+		}
+		auto id = item.value(u"id"_q).toString().mid(6); // "brush:"
+		id.replace(QRegularExpression(u"[^a-z0-9._-]"_q), u"_"_q);
+		brush->id = u"catalog-"_q + id;
+		const auto added = have.contains(brush->id);
+		const auto author = brush->author.isEmpty()
+			? QString()
+			: (u" · "_q + brush->author);
+		const auto preset = *brush;
+		tiles.push_back({
+			.caption = (added ? u"✓ "_q : QString()) + brush->name + author,
+			.image = [=](QSize size) {
+				return BrushPreview(preset, size, color, QColor(250, 250, 250));
+			},
+			.click = [=] {
+				auto copy = preset;
+				if (SaveUserBrush(copy)) {
+					selectBrush(copy);
+					toast(u"\"%1\" is in your library now."_q.arg(copy.name));
+					rebuild();
+				}
+			},
+		});
+	}
+	if (!tiles.empty()) {
+		content->add(
+			object_ptr<Tiles>(content, std::move(tiles), 2, Px(52)),
+			style::margins(0, Px(6), 0, Px(6)));
+	}
 }
 
 } // namespace Xogram::EditorExt

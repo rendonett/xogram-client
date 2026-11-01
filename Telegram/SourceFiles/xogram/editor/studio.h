@@ -47,6 +47,7 @@ private:
 		BrushEditor,
 		Text,
 		Fonts,
+		Catalog,
 	};
 
 	void setPage(Page page);
@@ -55,6 +56,7 @@ private:
 	void fillBrushEditor(not_null<Ui::VerticalLayout*> content);
 	void fillText(not_null<Ui::VerticalLayout*> content);
 	void fillFonts(not_null<Ui::VerticalLayout*> content);
+	void fillCatalog(not_null<Ui::VerticalLayout*> content);
 
 	void selectBrush(const std::optional<BrushPreset> &brush);
 	void editBrush(BrushPreset brush);
@@ -75,6 +77,8 @@ private:
 	std::optional<BrushPreset> _editing;
 	TextLook _look;
 	QString _fontFilter;
+	bool _catalogRequested = false;
+	rpl::lifetime _catalogLifetime;
 
 };
 
