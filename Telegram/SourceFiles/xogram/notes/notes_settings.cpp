@@ -40,6 +40,10 @@ State &S() {
 	case Theme::Light: return u"light"_q;
 	case Theme::Dark: return u"dark"_q;
 	case Theme::Sepia: return u"sepia"_q;
+	case Theme::Nord: return u"nord"_q;
+	case Theme::Gruvbox: return u"gruvbox"_q;
+	case Theme::Solarized: return u"solarized"_q;
+	case Theme::Rose: return u"rose"_q;
 	case Theme::Telegram: break;
 	}
 	return u"telegram"_q;
@@ -52,6 +56,14 @@ State &S() {
 		? Theme::Dark
 		: (key == u"sepia"_q)
 		? Theme::Sepia
+		: (key == u"nord"_q)
+		? Theme::Nord
+		: (key == u"gruvbox"_q)
+		? Theme::Gruvbox
+		: (key == u"solarized"_q)
+		? Theme::Solarized
+		: (key == u"rose"_q)
+		? Theme::Rose
 		: Theme::Telegram;
 }
 
@@ -74,6 +86,8 @@ void Load() {
 	settings.treeWidth = object.value(u"tree_width"_q).toInt();
 	settings.treeShownWide = object.value(u"tree_wide"_q).toBool(true);
 	settings.treeShownCompact = object.value(u"tree_compact"_q).toBool(false);
+	settings.readableWidth = object.value(u"readable_width"_q).toBool(true);
+	settings.toolbar = object.value(u"toolbar"_q).toBool(true);
 	for (const auto &tab : object.value(u"tabs"_q).toArray()) {
 		settings.tabs.push_back(tab.toString());
 	}
@@ -108,6 +122,8 @@ void SaveNow() {
 		{ u"tree_width"_q, settings.treeWidth },
 		{ u"tree_wide"_q, settings.treeShownWide },
 		{ u"tree_compact"_q, settings.treeShownCompact },
+		{ u"readable_width"_q, settings.readableWidth },
+		{ u"toolbar"_q, settings.toolbar },
 		{ u"tabs"_q, tabs },
 		{ u"current"_q, settings.current },
 		{ u"shown"_q, s.shown.current() },

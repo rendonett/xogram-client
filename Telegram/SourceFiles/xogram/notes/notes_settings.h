@@ -11,6 +11,10 @@ enum class Theme {
 	Light,
 	Dark,
 	Sepia,
+	Nord,
+	Gruvbox,
+	Solarized,
+	Rose,
 };
 
 struct Settings {
@@ -21,6 +25,8 @@ struct Settings {
 	int treeWidth = 0; // 0 = default
 	bool treeShownWide = true;
 	bool treeShownCompact = false;
+	bool readableWidth = true;
+	bool toolbar = true;
 	QStringList tabs; // relative to the folder
 	QString current;
 };

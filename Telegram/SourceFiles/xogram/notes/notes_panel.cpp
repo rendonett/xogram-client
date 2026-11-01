@@ -9,6 +9,7 @@
 #include "base/timer.h"
 #include "core/file_utilities.h"
 #include "settings/settings_common.h"
+#include "ui/abstract_button.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/layers/generic_box.h"
 #include "ui/painter.h"
@@ -16,7 +17,6 @@
 #include "ui/vertical_list.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
-#include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/scroll_area.h"
 #include "window/window_session_controller.h"
@@ -31,13 +31,16 @@
 
 #include <QtCore/QDir>
 #include <QtCore/QFileSystemWatcher>
+#include <QtCore/QMimeData>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSaveFile>
 #include <QtGui/QDesktopServices>
 #include <QtGui/QSyntaxHighlighter>
 #include <QtGui/QTextBlock>
-#include <QtWidgets/QPlainTextEdit>
+#include <QtWidgets/QApplication>
+#include <QtWidgets/QLineEdit>
 #include <QtWidgets/QScrollBar>
+#include <QtWidgets/QTextEdit>
 
 #include <cmath>
 
@@ -47,6 +50,7 @@ namespace {
 constexpr auto kSaveDelay = crl::time(700);
 constexpr auto kRefreshDelay = crl::time(300);
 constexpr auto kNoteExtension = ".md";
+constexpr auto kLineHeight = 150; // percent, the Obsidian default rhythm
 
 // --- colors ------------------------------------------------------------------
 
@@ -56,6 +60,8 @@ struct Colors {
 	QColor fg;
 	QColor sub;
 	QColor accent;
+	QColor link;
+	QColor heading;
 	QColor code;
 	QColor codeBg;
 	QColor mark;
@@ -65,6 +71,49 @@ struct Colors {
 	QColor rowActive;
 	bool dark = false;
 };
+
+struct ThemeSpec {
+	Theme theme = Theme::Telegram;
+	QString name;
+	QRgb bg = 0;
+	QRgb side = 0;
+	QRgb fg = 0;
+	QRgb sub = 0;
+	QRgb accent = 0;
+	QRgb link = 0;
+	QRgb heading = 0;
+	QRgb code = 0;
+	QRgb mark = 0;
+};
+
+[[nodiscard]] const std::vector<ThemeSpec> &ThemeSpecs() {
+	static const auto result = std::vector<ThemeSpec>{
+		{ Theme::Light, u"Paper"_q, 0xffffff, 0xf6f6f7, 0x2e3338, 0x8a8f98,
+			0x7b5cf0, 0x6c4ee3, 0x1f2328, 0xc7254e, 0xfff0a0 },
+		{ Theme::Dark, u"Graphite"_q, 0x1e1e1e, 0x262626, 0xdadada,
+			0x8f8f8f, 0xa88bfa, 0xb39dfb, 0xeeeeee, 0xe6a35b, 0x5c4a10 },
+		{ Theme::Nord, u"Nord"_q, 0x2e3440, 0x3b4252, 0xd8dee9, 0x8a95ab,
+			0x88c0d0, 0x8fbcbb, 0xeceff4, 0xebcb8b, 0x5a5530 },
+		{ Theme::Gruvbox, u"Gruvbox"_q, 0x282828, 0x32302f, 0xebdbb2,
+			0xa89984, 0xfabd2f, 0x83a598, 0xfbf1c7, 0xfe8019, 0x5f5420 },
+		{ Theme::Solarized, u"Solarized"_q, 0xfdf6e3, 0xeee8d5, 0x44555c,
+			0x839496, 0x268bd2, 0x268bd2, 0x073642, 0xcb4b16, 0xf3e2a2 },
+		{ Theme::Sepia, u"Sepia"_q, 0xf4ecd8, 0xebe1c8, 0x3b3226, 0x8a7c66,
+			0xa0522d, 0x9a4a24, 0x2e2519, 0x9b3d1f, 0xf2d675 },
+		{ Theme::Rose, u"Rosé"_q, 0xfaf4ed, 0xf2e9e1, 0x575279, 0x9893a5,
+			0xd7827e, 0x286983, 0x464261, 0xb4637a, 0xf8dfb4 },
+	};
+	return result;
+}
+
+[[nodiscard]] QString ThemeName(Theme theme) {
+	for (const auto &spec : ThemeSpecs()) {
+		if (spec.theme == theme) {
+			return spec.name;
+		}
+	}
+	return u"Telegram"_q;
+}
 
 [[nodiscard]] double Luminance(const QColor &c) {
 	const auto f = [](double v) {
@@ -95,7 +144,9 @@ struct Colors {
 // Moves `fg` towards black or white until it reads well on `bg`.
 [[nodiscard]] QColor Readable(QColor fg, const QColor &bg, double minimum) {
 	fg = Opaque(fg);
-	const auto target = (Luminance(bg) > 0.4) ? QColor(0, 0, 0) : QColor(255, 255, 255);
+	const auto target = (Luminance(bg) > 0.4)
+		? QColor(0, 0, 0)
+		: QColor(255, 255, 255);
 	for (auto i = 0; i != 10 && Contrast(fg, bg) < minimum; ++i) {
 		fg = Mix(fg, target, 0.25);
 	}
@@ -104,49 +155,48 @@ struct Colors {
 
 [[nodiscard]] Colors ComputeColors(Theme theme) {
 	auto c = Colors();
-	switch (theme) {
-	case Theme::Light:
-		c.bg = QColor(0xff, 0xff, 0xff);
-		c.fg = QColor(0x1f, 0x23, 0x28);
-		c.sub = QColor(0x6e, 0x77, 0x81);
-		c.accent = QColor(0x2f, 0x6f, 0xeb);
-		break;
-	case Theme::Dark:
-		c.bg = QColor(0x1e, 0x1f, 0x22);
-		c.fg = QColor(0xdc, 0xdd, 0xde);
-		c.sub = QColor(0x8b, 0x8f, 0x96);
-		c.accent = QColor(0x7a, 0xa2, 0xf7);
-		break;
-	case Theme::Sepia:
-		c.bg = QColor(0xf4, 0xec, 0xd8);
-		c.fg = QColor(0x3b, 0x32, 0x26);
-		c.sub = QColor(0x8a, 0x7c, 0x66);
-		c.accent = QColor(0xa0, 0x52, 0x2d);
-		break;
-	case Theme::Telegram:
+	auto found = false;
+	for (const auto &spec : ThemeSpecs()) {
+		if (spec.theme != theme) {
+			continue;
+		}
+		found = true;
+		c.bg = QColor(spec.bg);
+		c.sideBg = QColor(spec.side);
+		c.fg = QColor(spec.fg);
+		c.sub = QColor(spec.sub);
+		c.accent = QColor(spec.accent);
+		c.link = QColor(spec.link);
+		c.heading = QColor(spec.heading);
+		c.code = QColor(spec.code);
+		c.mark = QColor(spec.mark);
+		c.dark = (Luminance(c.bg) < 0.35);
+	}
+	if (!found) {
 		c.bg = Opaque(st::windowBg->c);
 		c.fg = st::windowFg->c;
 		c.sub = st::windowSubTextFg->c;
 		c.accent = st::windowActiveTextFg->c;
-		break;
+		c.link = c.accent;
+		c.heading = c.fg;
+		c.dark = (Luminance(c.bg) < 0.35);
+		c.sideBg = Mix(c.bg, c.fg, c.dark ? 0.045 : 0.03);
+		c.code = c.dark ? QColor(0xe6, 0xc0, 0x7b) : QColor(0xb0, 0x3a, 0x2e);
+		c.mark = c.dark ? QColor(0x6b, 0x5a, 0x1a) : QColor(0xff, 0xe5, 0x80);
 	}
-	// Any Telegram theme must stay readable: body text needs a high
-	// contrast, secondary text and accents a moderate one.
+	// Any theme must stay readable: body text needs a high contrast,
+	// secondary text and accents a moderate one.
 	c.fg = Readable(c.fg, c.bg, 7.);
+	c.heading = Readable(c.heading, c.bg, 7.);
 	c.sub = Readable(c.sub, c.bg, 3.5);
-	c.accent = Readable(c.accent, c.bg, 3.5);
-	c.dark = (Luminance(c.bg) < 0.35);
-	c.sideBg = Mix(c.bg, c.fg, c.dark ? 0.045 : 0.03);
+	c.accent = Readable(c.accent, c.bg, 3.);
+	c.link = Readable(c.link, c.bg, 4.);
 	c.codeBg = Mix(c.bg, c.fg, c.dark ? 0.09 : 0.06);
-	c.code = Readable(
-		c.dark ? QColor(0xe6, 0xc0, 0x7b) : QColor(0xb0, 0x3a, 0x2e),
-		c.codeBg,
-		4.5);
-	c.mark = c.dark ? QColor(0x8a, 0x70, 0x12) : QColor(0xff, 0xe5, 0x80);
-	c.selection = Mix(c.bg, c.accent, c.dark ? 0.45 : 0.3);
-	c.line = Mix(c.bg, c.fg, 0.12);
-	c.rowOver = Mix(c.bg, c.fg, c.dark ? 0.08 : 0.06);
-	c.rowActive = Mix(c.bg, c.accent, c.dark ? 0.3 : 0.18);
+	c.code = Readable(c.code, c.codeBg, 4.5);
+	c.selection = Mix(c.bg, c.accent, c.dark ? 0.42 : 0.28);
+	c.line = Mix(c.bg, c.fg, 0.1);
+	c.rowOver = Mix(c.sideBg, c.fg, c.dark ? 0.07 : 0.05);
+	c.rowActive = Mix(c.sideBg, c.accent, c.dark ? 0.3 : 0.2);
 	return c;
 }
 
@@ -164,6 +214,13 @@ struct Colors {
 	return result;
 }
 
+[[nodiscard]] QFont TitleFont(int size) {
+	auto result = BaseFont(size);
+	result.setPixelSize(int(std::round(result.pixelSize() * 1.75)));
+	result.setWeight(QFont::Bold);
+	return result;
+}
+
 // --- markdown highlighting ---------------------------------------------------
 
 class Highlighter final : public QSyntaxHighlighter {
@@ -173,7 +230,6 @@ public:
 	}
 
 	void setStyle(const Colors &colors, int fontSize) {
-		_colors = colors;
 		const auto base = BaseFont(fontSize);
 		const auto mono = MonoFont(fontSize);
 		const auto scales = std::array<double, 6>{
@@ -181,10 +237,10 @@ public:
 		for (auto i = 0; i != 6; ++i) {
 			auto font = base;
 			font.setPixelSize(int(std::round(base.pixelSize() * scales[i])));
-			font.setWeight(QFont::DemiBold);
+			font.setWeight(QFont::Bold);
 			_heading[i] = QTextCharFormat();
 			_heading[i].setFont(font);
-			_heading[i].setForeground(colors.fg);
+			_heading[i].setForeground(colors.heading);
 			_headingMarker[i] = _heading[i];
 			_headingMarker[i].setForeground(colors.sub);
 		}
@@ -194,6 +250,7 @@ public:
 		_accent.setForeground(colors.accent);
 		_bold = QTextCharFormat();
 		_bold.setFontWeight(QFont::Bold);
+		_bold.setForeground(colors.heading);
 		_italic = QTextCharFormat();
 		_italic.setFontItalic(true);
 		_strike = QTextCharFormat();
@@ -201,7 +258,7 @@ public:
 		_markFormat = QTextCharFormat();
 		_markFormat.setBackground(colors.mark);
 		_link = QTextCharFormat();
-		_link.setForeground(colors.accent);
+		_link.setForeground(colors.link);
 		_link.setFontUnderline(true);
 		_code = QTextCharFormat();
 		_code.setFont(mono);
@@ -254,25 +311,26 @@ protected:
 		_covered.assign(length, false);
 		if (const auto m = quote.match(text); m.hasMatch()) {
 			merge(0, length, _quote);
-			merge(m.capturedStart(), 1, _marker);
+			merge(int(m.capturedEnd()) - 1, 1, _marker);
 		}
 		if (const auto m = list.match(text); m.hasMatch()) {
-			merge(m.capturedStart(2), m.capturedLength(2), _accent);
+			merge(int(m.capturedStart(2)), int(m.capturedLength(2)), _accent);
 			if (m.capturedLength(3)) {
-				merge(m.capturedStart(3), 3, _accent);
-				const auto checked = (text[m.capturedStart(3) + 1] != ' ');
-				if (checked) {
-					const auto from = m.capturedEnd(3);
+				const auto box = int(m.capturedStart(3));
+				merge(box, 3, _accent);
+				if (text[box + 1] != ' ') {
+					const auto from = int(m.capturedEnd(3));
 					merge(from, length - from, _done);
 				}
 			}
 		}
-		inline_(text);
+		highlightInline(text);
 	}
 
 private:
 	void merge(int from, int count, const QTextCharFormat &format) {
-		for (auto i = from; i < from + count && i < int(_covered.size()); ++i) {
+		const auto till = std::min(from + count, int(_covered.size()));
+		for (auto i = std::max(from, 0); i < till; ++i) {
 			auto current = this->format(i);
 			current.merge(format);
 			setFormat(i, 1, current);
@@ -280,13 +338,15 @@ private:
 	}
 
 	void cover(int from, int count) {
-		for (auto i = from; i < from + count && i < int(_covered.size()); ++i) {
+		const auto till = std::min(from + count, int(_covered.size()));
+		for (auto i = std::max(from, 0); i < till; ++i) {
 			_covered[i] = true;
 		}
 	}
 
 	[[nodiscard]] bool free(int from, int count) const {
-		for (auto i = from; i < from + count && i < int(_covered.size()); ++i) {
+		const auto till = std::min(from + count, int(_covered.size()));
+		for (auto i = std::max(from, 0); i < till; ++i) {
 			if (_covered[i]) {
 				return false;
 			}
@@ -294,25 +354,28 @@ private:
 		return true;
 	}
 
-	void inline_(const QString &text) {
+	void highlightInline(const QString &text) {
 		static const auto code = QRegularExpression(u"`[^`]+`"_q);
 		static const auto bold = QRegularExpression(
 			u"(\\*\\*|__)(?=\\S)(.+?)(?<=\\S)\\1"_q);
 		static const auto italic = QRegularExpression(
 			u"(?<![\\*\\w])([*_])(?=\\S)([^*_]+?)(?<=\\S)\\1(?![\\*\\w])"_q);
-		static const auto strike = QRegularExpression(u"~~(?=\\S)(.+?)(?<=\\S)~~"_q);
-		static const auto mark = QRegularExpression(u"==(?=\\S)(.+?)(?<=\\S)=="_q);
+		static const auto strike = QRegularExpression(
+			u"~~(?=\\S)(.+?)(?<=\\S)~~"_q);
+		static const auto mark = QRegularExpression(
+			u"==(?=\\S)(.+?)(?<=\\S)=="_q);
 		static const auto wiki = QRegularExpression(u"\\[\\[([^\\]]+)\\]\\]"_q);
-		static const auto link = QRegularExpression(u"\\[([^\\]]+)\\]\\(([^)\\s]+)\\)"_q);
+		static const auto link = QRegularExpression(
+			u"\\[([^\\]]+)\\]\\(([^)\\s]*)\\)"_q);
 		static const auto url = QRegularExpression(u"https?://[^\\s)\\]>]+"_q);
 		static const auto tag = QRegularExpression(
 			u"(?<![\\w#/])#[\\p{L}\\p{N}_/-]*\\p{L}[\\p{L}\\p{N}_/-]*"_q);
 
-		auto it = code.globalMatch(text);
-		while (it.hasNext()) {
-			const auto m = it.next();
-			merge(m.capturedStart(), m.capturedLength(), _code);
-			cover(m.capturedStart(), m.capturedLength());
+		auto codes = code.globalMatch(text);
+		while (codes.hasNext()) {
+			const auto m = codes.next();
+			merge(int(m.capturedStart()), int(m.capturedLength()), _code);
+			cover(int(m.capturedStart()), int(m.capturedLength()));
 		}
 		const auto markers = [&](
 				const QRegularExpression &re,
@@ -339,40 +402,47 @@ private:
 		auto links = link.globalMatch(text);
 		while (links.hasNext()) {
 			const auto m = links.next();
-			if (!free(m.capturedStart(), m.capturedLength())) {
+			const auto from = int(m.capturedStart());
+			const auto count = int(m.capturedLength());
+			if (!free(from, count)) {
 				continue;
 			}
-			merge(m.capturedStart(1), m.capturedLength(1), _link);
-			merge(m.capturedStart(2) - 2, m.capturedLength(2) + 3, _marker);
-			cover(m.capturedStart(), m.capturedLength());
+			merge(from, count, _marker);
+			merge(int(m.capturedStart(1)), int(m.capturedLength(1)), _link);
+			cover(from, count);
 		}
 		auto wikis = wiki.globalMatch(text);
 		while (wikis.hasNext()) {
 			const auto m = wikis.next();
-			if (!free(m.capturedStart(), m.capturedLength())) {
+			const auto from = int(m.capturedStart());
+			const auto count = int(m.capturedLength());
+			if (!free(from, count)) {
 				continue;
 			}
-			merge(m.capturedStart(), m.capturedLength(), _marker);
-			merge(m.capturedStart(1), m.capturedLength(1), _link);
-			cover(m.capturedStart(), m.capturedLength());
+			merge(from, count, _marker);
+			merge(int(m.capturedStart(1)), int(m.capturedLength(1)), _link);
+			cover(from, count);
 		}
 		auto urls = url.globalMatch(text);
 		while (urls.hasNext()) {
 			const auto m = urls.next();
-			if (free(m.capturedStart(), m.capturedLength())) {
-				merge(m.capturedStart(), m.capturedLength(), _link);
+			const auto from = int(m.capturedStart());
+			const auto count = int(m.capturedLength());
+			if (free(from, count)) {
+				merge(from, count, _link);
 			}
 		}
 		auto tags = tag.globalMatch(text);
 		while (tags.hasNext()) {
 			const auto m = tags.next();
-			if (free(m.capturedStart(), m.capturedLength())) {
-				merge(m.capturedStart(), m.capturedLength(), _accent);
+			const auto from = int(m.capturedStart());
+			const auto count = int(m.capturedLength());
+			if (free(from, count)) {
+				merge(from, count, _accent);
 			}
 		}
 	}
 
-	Colors _colors;
 	std::array<QTextCharFormat, 6> _heading;
 	std::array<QTextCharFormat, 6> _headingMarker;
 	QTextCharFormat _marker;
@@ -390,29 +460,549 @@ private:
 
 };
 
+// --- formatting --------------------------------------------------------------
+
+enum class Format {
+	Heading,
+	Bold,
+	Italic,
+	Strike,
+	Highlight,
+	Code,
+	Link,
+	Bullet,
+	Numbered,
+	Check,
+	Quote,
+	CodeBlock,
+};
+
+[[nodiscard]] const QRegularExpression &ListPrefix() {
+	static const auto result = QRegularExpression(
+		u"^(\\s*)(([-*+]) \\[[ xX]\\] |([-*+]) |(\\d+)([.)]) |> )"_q);
+	return result;
+}
+
+void ToggleInline(not_null<QTextEdit*> editor, const QString &marker) {
+	const auto document = editor->document();
+	const auto m = int(marker.size());
+	auto cursor = editor->textCursor();
+	cursor.beginEditBlock();
+	if (!cursor.hasSelection()) {
+		cursor.insertText(marker + marker);
+		cursor.movePosition(QTextCursor::Left, QTextCursor::MoveAnchor, m);
+	} else {
+		const auto start = cursor.selectionStart();
+		const auto end = cursor.selectionEnd();
+		const auto text = cursor.selectedText().replace(
+			QChar::ParagraphSeparator,
+			QChar('\n'));
+		auto before = QTextCursor(document);
+		before.setPosition(std::max(0, start - m));
+		before.setPosition(start, QTextCursor::KeepAnchor);
+		auto after = QTextCursor(document);
+		after.setPosition(end);
+		after.setPosition(
+			std::min(end + m, document->characterCount() - 1),
+			QTextCursor::KeepAnchor);
+		if (text.size() >= 2 * m
+			&& text.startsWith(marker)
+			&& text.endsWith(marker)) {
+			const auto inner = text.mid(m, text.size() - 2 * m);
+			cursor.insertText(inner);
+			cursor.setPosition(start);
+			cursor.setPosition(start + inner.size(), QTextCursor::KeepAnchor);
+		} else if (start >= m
+			&& before.selectedText() == marker
+			&& after.selectedText() == marker) {
+			after.removeSelectedText();
+			before.removeSelectedText();
+			cursor.setPosition(start - m);
+			cursor.setPosition(end - m, QTextCursor::KeepAnchor);
+		} else {
+			cursor.insertText(marker + text + marker);
+			cursor.setPosition(start + m);
+			cursor.setPosition(start + m + text.size(), QTextCursor::KeepAnchor);
+		}
+	}
+	cursor.endEditBlock();
+	editor->setTextCursor(cursor);
+}
+
+[[nodiscard]] std::vector<QTextBlock> SelectedBlocks(
+		not_null<QTextEdit*> editor) {
+	const auto cursor = editor->textCursor();
+	const auto document = editor->document();
+	const auto last = document->findBlock(cursor.selectionEnd());
+	auto result = std::vector<QTextBlock>();
+	for (auto block = document->findBlock(cursor.selectionStart())
+		; block.isValid()
+		; block = block.next()) {
+		result.push_back(block);
+		if (block == last) {
+			break;
+		}
+	}
+	return result;
+}
+
+void ReplaceBlock(const QTextBlock &block, const QString &text) {
+	if (block.text() == text) {
+		return;
+	}
+	auto cursor = QTextCursor(block);
+	cursor.movePosition(QTextCursor::StartOfBlock);
+	cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+	cursor.insertText(text);
+}
+
+void ToggleLines(not_null<QTextEdit*> editor, Format format) {
+	static const auto heading = QRegularExpression(u"^(#{1,6}) "_q);
+	static const auto indent = QRegularExpression(u"^\\s*"_q);
+	const auto blocks = SelectedBlocks(editor);
+	const auto has = [&](const QString &line) {
+		const auto m = ListPrefix().match(line);
+		if (!m.hasMatch()) {
+			return false;
+		}
+		switch (format) {
+		case Format::Bullet: return !m.captured(4).isEmpty();
+		case Format::Check: return !m.captured(3).isEmpty();
+		case Format::Numbered: return !m.captured(5).isEmpty();
+		case Format::Quote: return m.captured(2) == u"> "_q;
+		default: return false;
+		}
+	};
+	auto all = true;
+	for (const auto &block : blocks) {
+		if (!block.text().trimmed().isEmpty() && !has(block.text())) {
+			all = false;
+		}
+	}
+	auto cursor = editor->textCursor();
+	cursor.beginEditBlock();
+	auto number = 1;
+	for (const auto &block : blocks) {
+		const auto line = block.text();
+		if (format == Format::Heading) {
+			const auto m = heading.match(line);
+			if (!m.hasMatch()) {
+				ReplaceBlock(block, u"# "_q + line);
+			} else {
+				const auto level = int(m.capturedLength(1));
+				const auto body = line.mid(level + 1);
+				ReplaceBlock(block, (level >= 3)
+					? body
+					: (QString(level + 1, '#') + ' ' + body));
+			}
+			continue;
+		}
+		if (blocks.size() > 1 && line.trimmed().isEmpty()) {
+			continue;
+		}
+		const auto m = ListPrefix().match(line);
+		const auto lead = m.hasMatch()
+			? m.captured(1)
+			: indent.match(line).captured();
+		const auto body = m.hasMatch()
+			? line.mid(m.capturedEnd())
+			: line.mid(lead.size());
+		if (all) {
+			ReplaceBlock(block, lead + body);
+			continue;
+		}
+		const auto prefix = (format == Format::Bullet)
+			? u"- "_q
+			: (format == Format::Check)
+			? u"- [ ] "_q
+			: (format == Format::Numbered)
+			? (QString::number(number++) + u". "_q)
+			: u"> "_q;
+		ReplaceBlock(block, lead + prefix + body);
+	}
+	cursor.endEditBlock();
+	if (blocks.size() == 1) {
+		auto end = QTextCursor(blocks.front());
+		end.movePosition(QTextCursor::EndOfBlock);
+		editor->setTextCursor(end);
+	}
+}
+
+void InsertLink(not_null<QTextEdit*> editor) {
+	auto cursor = editor->textCursor();
+	const auto selected = cursor.selectedText();
+	const auto isUrl = selected.startsWith(u"http://"_q)
+		|| selected.startsWith(u"https://"_q);
+	cursor.beginEditBlock();
+	if (isUrl) {
+		cursor.insertText(u"[]("_q + selected + ')');
+		cursor.movePosition(
+			QTextCursor::Left,
+			QTextCursor::MoveAnchor,
+			int(selected.size()) + 3);
+	} else {
+		cursor.insertText('[' + selected + u"]()"_q);
+		cursor.movePosition(
+			QTextCursor::Left,
+			QTextCursor::MoveAnchor,
+			selected.isEmpty() ? 3 : 1);
+	}
+	cursor.endEditBlock();
+	editor->setTextCursor(cursor);
+}
+
+void InsertCodeBlock(not_null<QTextEdit*> editor) {
+	auto cursor = editor->textCursor();
+	cursor.beginEditBlock();
+	if (cursor.hasSelection()) {
+		const auto blocks = SelectedBlocks(editor);
+		cursor.setPosition(blocks.front().position());
+		cursor.setPosition(
+			blocks.back().position() + blocks.back().length() - 1,
+			QTextCursor::KeepAnchor);
+		const auto text = cursor.selectedText().replace(
+			QChar::ParagraphSeparator,
+			QChar('\n'));
+		cursor.insertText(u"```\n"_q + text + u"\n```"_q);
+	} else {
+		const auto atStart = cursor.atBlockStart();
+		cursor.insertText((atStart ? QString() : u"\n"_q) + u"```\n\n```"_q);
+		cursor.movePosition(QTextCursor::Up);
+	}
+	cursor.endEditBlock();
+	editor->setTextCursor(cursor);
+}
+
+void ApplyFormat(not_null<QTextEdit*> editor, Format format) {
+	switch (format) {
+	case Format::Bold: ToggleInline(editor, u"**"_q); break;
+	case Format::Italic: ToggleInline(editor, u"*"_q); break;
+	case Format::Strike: ToggleInline(editor, u"~~"_q); break;
+	case Format::Highlight: ToggleInline(editor, u"=="_q); break;
+	case Format::Code: ToggleInline(editor, u"`"_q); break;
+	case Format::Link: InsertLink(editor); break;
+	case Format::CodeBlock: InsertCodeBlock(editor); break;
+	case Format::Heading:
+	case Format::Bullet:
+	case Format::Numbered:
+	case Format::Check:
+	case Format::Quote: ToggleLines(editor, format); break;
+	}
+	editor->setFocus();
+}
+
 // --- editor ------------------------------------------------------------------
 
-class Editor final : public QPlainTextEdit {
+class Editor final : public QTextEdit {
 public:
-	explicit Editor(QWidget *parent) : QPlainTextEdit(parent) {
+	explicit Editor(QWidget *parent) : QTextEdit(parent) {
 		setFrameShape(QFrame::NoFrame);
-		setLineWrapMode(QPlainTextEdit::WidgetWidth);
+		setAcceptRichText(false);
+		setLineWrapMode(QTextEdit::WidgetWidth);
 		setTabChangesFocus(false);
-		setCenterOnScroll(false);
+		setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	}
 
 	Fn<void()> saveRequested;
+	Fn<void(Format)> formatRequested;
+
+	void load(const QString &text) {
+		setPlainText(text);
+		applyLineHeight();
+		document()->clearUndoRedoStacks();
+	}
+
+	void setSideMargin(int side) {
+		if (viewportMargins().left() != side) {
+			setViewportMargins(side, 0, side, 0);
+		}
+	}
+
+	void applyLineHeight() {
+		auto cursor = QTextCursor(document());
+		cursor.select(QTextCursor::Document);
+		auto format = QTextBlockFormat();
+		format.setLineHeight(kLineHeight, QTextBlockFormat::ProportionalHeight);
+		cursor.mergeBlockFormat(format);
+	}
 
 protected:
 	void keyPressEvent(QKeyEvent *e) override {
+		const auto mods = e->modifiers() & ~Qt::KeypadModifier;
+		const auto key = e->key();
 		if (e->matches(QKeySequence::Save)) {
 			if (saveRequested) {
 				saveRequested();
 			}
 			return;
+		} else if (mods == Qt::ControlModifier && formatRequested) {
+			const auto format = (key == Qt::Key_B)
+				? std::optional(Format::Bold)
+				: (key == Qt::Key_I)
+				? std::optional(Format::Italic)
+				: (key == Qt::Key_K)
+				? std::optional(Format::Link)
+				: (key == Qt::Key_E)
+				? std::optional(Format::Code)
+				: (key == Qt::Key_L)
+				? std::optional(Format::Check)
+				: std::nullopt;
+			if (format) {
+				formatRequested(*format);
+				return;
+			}
+		} else if (mods == (Qt::ControlModifier | Qt::ShiftModifier)
+			&& key == Qt::Key_X
+			&& formatRequested) {
+			formatRequested(Format::Strike);
+			return;
 		}
-		QPlainTextEdit::keyPressEvent(e);
+		if ((key == Qt::Key_Return || key == Qt::Key_Enter)
+			&& mods == Qt::NoModifier
+			&& continueList()) {
+			return;
+		} else if (key == Qt::Key_Tab && mods == Qt::NoModifier && indent(false)) {
+			return;
+		} else if (key == Qt::Key_Backtab && indent(true)) {
+			return;
+		}
+		QTextEdit::keyPressEvent(e);
 	}
+
+	void insertFromMimeData(const QMimeData *source) override {
+		if (source->hasText()) {
+			insertPlainText(source->text());
+		}
+	}
+
+private:
+	// Enter inside a list item starts the next item, on an empty item it
+	// ends the list, the way Obsidian does.
+	bool continueList() {
+		auto cursor = textCursor();
+		if (cursor.hasSelection()) {
+			return false;
+		}
+		const auto text = cursor.block().text();
+		const auto m = ListPrefix().match(text);
+		if (!m.hasMatch() || cursor.positionInBlock() < m.capturedEnd()) {
+			return false;
+		}
+		cursor.beginEditBlock();
+		if (text.mid(m.capturedEnd()).trimmed().isEmpty()) {
+			cursor.movePosition(QTextCursor::StartOfBlock);
+			cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+			cursor.removeSelectedText();
+		} else {
+			auto next = m.captured(1);
+			if (!m.captured(3).isEmpty()) {
+				next += m.captured(3) + u" [ ] "_q;
+			} else if (!m.captured(4).isEmpty()) {
+				next += m.captured(4) + ' ';
+			} else if (!m.captured(5).isEmpty()) {
+				next += QString::number(m.captured(5).toInt() + 1)
+					+ m.captured(6)
+					+ ' ';
+			} else {
+				next += u"> "_q;
+			}
+			cursor.insertBlock();
+			cursor.insertText(next);
+		}
+		cursor.endEditBlock();
+		setTextCursor(cursor);
+		ensureCursorVisible();
+		return true;
+	}
+
+	bool indent(bool back) {
+		auto cursor = textCursor();
+		if (cursor.hasSelection()
+			|| !ListPrefix().match(cursor.block().text()).hasMatch()) {
+			return false;
+		}
+		const auto text = cursor.block().text();
+		auto edit = QTextCursor(cursor.block());
+		edit.beginEditBlock();
+		if (!back) {
+			edit.insertText(u"\t"_q);
+		} else if (text.startsWith('\t')) {
+			edit.deleteChar();
+		} else {
+			auto spaces = 0;
+			while (spaces < 4 && spaces < text.size() && text[spaces] == ' ') {
+				++spaces;
+			}
+			for (auto i = 0; i != spaces; ++i) {
+				edit.deleteChar();
+			}
+		}
+		edit.endEditBlock();
+		return true;
+	}
+
+};
+
+// --- small widgets -----------------------------------------------------------
+
+class ToolButton final : public Ui::AbstractButton {
+public:
+	ToolButton(QWidget *parent, const style::icon &icon, int size)
+	: AbstractButton(parent)
+	, _icon(icon) {
+		resize(size, size);
+		setCursor(style::cur_pointer);
+	}
+
+	void setColors(QColor fg, QColor fgOver, QColor bgOver) {
+		_fg = fg;
+		_fgOver = fgOver;
+		_bgOver = bgOver;
+		update();
+	}
+
+	void setActive(bool active) {
+		if (_active != active) {
+			_active = active;
+			update();
+		}
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		const auto highlighted = isOver() || isDown() || _active;
+		if (highlighted) {
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(_bgOver);
+			const auto radius = st::notesRowRadius;
+			p.drawRoundedRect(rect(), radius, radius);
+		}
+		_icon.paint(
+			p,
+			(width() - _icon.width()) / 2,
+			(height() - _icon.height()) / 2,
+			width(),
+			highlighted ? _fgOver : _fg);
+	}
+
+	void onStateChanged(State was, StateChangeSource source) override {
+		update();
+	}
+
+private:
+	const style::icon &_icon;
+	QColor _fg;
+	QColor _fgOver;
+	QColor _bgOver;
+	bool _active = false;
+
+};
+
+class PillButton final : public Ui::AbstractButton {
+public:
+	PillButton(QWidget *parent, const QString &text, const style::icon &icon)
+	: AbstractButton(parent)
+	, _text(text)
+	, _icon(icon) {
+		setCursor(style::cur_pointer);
+		resize(
+			st::notesPillPadding * 2
+				+ _icon.width()
+				+ st::notesPillIconSkip
+				+ st::notesPillFont->width(_text),
+			st::notesPillHeight);
+	}
+
+	void setColors(QColor bg, QColor bgOver, QColor fg) {
+		_bg = bg;
+		_bgOver = bgOver;
+		_fg = fg;
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush((isOver() || isDown()) ? _bgOver : _bg);
+		const auto radius = st::notesPillRadius;
+		p.drawRoundedRect(rect(), radius, radius);
+		auto x = st::notesPillPadding;
+		_icon.paint(p, x, (height() - _icon.height()) / 2, width(), _fg);
+		x += _icon.width() + st::notesPillIconSkip;
+		p.setPen(_fg);
+		p.setFont(st::notesPillFont);
+		p.drawText(
+			QRect(x, 0, width() - x, height()),
+			_text,
+			style::al_left);
+	}
+
+	void onStateChanged(State was, StateChangeSource source) override {
+		update();
+	}
+
+private:
+	const QString _text;
+	const style::icon &_icon;
+	QColor _bg;
+	QColor _bgOver;
+	QColor _fg;
+
+};
+
+// Inline rename field; reports the result once, Escape cancels.
+class RenameField final : public QLineEdit {
+public:
+	RenameField(QWidget *parent, Fn<void(std::optional<QString>)> done)
+	: QLineEdit(parent)
+	, _done(std::move(done)) {
+		setFrame(false);
+		QObject::connect(this, &QLineEdit::editingFinished, [=] {
+			finish(text().trimmed());
+		});
+	}
+
+	void setColors(const Colors &colors) {
+		auto palette = this->palette();
+		palette.setColor(QPalette::Base, colors.bg);
+		palette.setColor(QPalette::Text, colors.fg);
+		palette.setColor(QPalette::Highlight, colors.selection);
+		palette.setColor(QPalette::HighlightedText, colors.fg);
+		setPalette(palette);
+		const auto padding = st::notesRenamePadding;
+		setStyleSheet(u"QLineEdit{border:1px solid %1;border-radius:%2px;"
+			"background:%3;padding:%4px %5px;}"_q
+			.arg(colors.accent.name())
+			.arg(st::notesRenameRadius)
+			.arg(colors.bg.name())
+			.arg(padding.top())
+			.arg(padding.left()));
+	}
+
+protected:
+	void keyPressEvent(QKeyEvent *e) override {
+		if (e->key() == Qt::Key_Escape) {
+			finish(std::nullopt);
+			return;
+		}
+		QLineEdit::keyPressEvent(e);
+	}
+
+private:
+	void finish(std::optional<QString> result) {
+		if (_finished) {
+			return;
+		}
+		_finished = true;
+		crl::on_main(this, [done = _done, result] { done(result); });
+	}
+
+	Fn<void(std::optional<QString>)> _done;
+	bool _finished = false;
 
 };
 
@@ -459,60 +1049,212 @@ protected:
 	return path.startsWith(root + '/');
 }
 
-void NameBox(
-		not_null<Ui::GenericBox*> box,
-		const QString &title,
-		const QString &initial,
-		Fn<bool(QString)> done) {
-	box->setTitle(rpl::single(title));
-	const auto field = box->addRow(object_ptr<Ui::InputField>(
-		box,
-		st::defaultInputField,
-		Ui::InputField::Mode::SingleLine,
-		rpl::single(u"Name"_q),
-		initial));
-	box->setFocusCallback([=] {
-		field->setFocusFast();
-		field->selectAll();
-	});
-	const auto submit = [=] {
-		const auto name = field->getLastText().trimmed();
-		if (!ValidName(name) || !done(name)) {
-			field->showError();
-			return;
-		}
-		box->closeBox();
-	};
-	field->submits() | rpl::on_next([=](auto&&) {
-		submit();
-	}, field->lifetime());
-	box->addButton(rpl::single(u"OK"_q), submit);
-	box->addButton(rpl::single(u"Cancel"_q), [=] { box->closeBox(); });
+[[nodiscard]] QString UniqueName(
+		const QString &dir,
+		const QString &base,
+		const QString &extension) {
+	auto name = base;
+	for (auto i = 1; QFile::exists(Absolute(Join(dir, name + extension))); ++i) {
+		name = base + ' ' + QString::number(i);
+	}
+	return name + extension;
 }
 
-[[nodiscard]] QString ThemeName(Theme theme) {
-	switch (theme) {
-	case Theme::Light: return u"Light"_q;
-	case Theme::Dark: return u"Dark"_q;
-	case Theme::Sepia: return u"Sepia"_q;
-	case Theme::Telegram: break;
+// --- settings box ------------------------------------------------------------
+
+class ThemeCard final : public Ui::AbstractButton {
+public:
+	ThemeCard(QWidget *parent, Theme theme)
+	: AbstractButton(parent)
+	, _theme(theme) {
+		setCursor(style::cur_pointer);
 	}
-	return u"Same as Telegram"_q;
-}
+
+	[[nodiscard]] Theme theme() const {
+		return _theme;
+	}
+
+	void setSelected(bool selected) {
+		_selected = selected;
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto colors = ComputeColors(_theme);
+		const auto radius = st::notesThemeCardRadius;
+		const auto outer = rect().marginsRemoved({ 1, 1, 1, 1 });
+		p.setPen(QPen(
+			_selected ? st::windowActiveTextFg->c : st::shadowFg->c,
+			_selected ? 2 : 1));
+		p.setBrush((isOver() && !_selected)
+			? st::windowBgOver->c
+			: st::windowBg->c);
+		p.drawRoundedRect(outer, radius, radius);
+
+		const auto padding = st::notesThemeCardPadding;
+		const auto swatch = QRect(
+			QPoint(padding.left(), (height() - st::notesThemeSwatch.height()) / 2),
+			st::notesThemeSwatch);
+		p.setPen(QPen(colors.line, 1));
+		p.setBrush(colors.bg);
+		p.drawRoundedRect(swatch, radius / 2, radius / 2);
+		p.setPen(Qt::NoPen);
+		p.setBrush(colors.sideBg);
+		p.drawRect(QRect(
+			swatch.x() + 1,
+			swatch.y() + 1,
+			swatch.width() / 4,
+			swatch.height() - 2));
+		p.setFont(st::notesThemeSampleFont);
+		p.setPen(colors.heading);
+		const auto sampleLeft = swatch.x() + swatch.width() / 4 + 4;
+		p.drawText(
+			QRect(sampleLeft, swatch.y(), swatch.right() - sampleLeft, swatch.height()),
+			u"Aa"_q,
+			style::al_center);
+		p.setBrush(colors.accent);
+		const auto dot = st::notesThemeCheckSize / 3;
+		p.drawEllipse(QRect(
+			swatch.right() - dot - 4,
+			swatch.bottom() - dot - 4,
+			dot,
+			dot));
+
+		const auto textLeft = swatch.right() + padding.left();
+		p.setFont(st::notesThemeNameFont);
+		p.setPen(st::windowFg->p);
+		const auto name = (_theme == Theme::Telegram)
+			? u"Telegram"_q
+			: ThemeName(_theme);
+		p.drawText(
+			QRect(textLeft, 0, width() - textLeft - padding.right(), height()),
+			st::notesThemeNameFont->elided(
+				name,
+				width() - textLeft - padding.right()),
+			style::al_left);
+	}
+
+	void onStateChanged(State was, StateChangeSource source) override {
+		update();
+	}
+
+private:
+	const Theme _theme;
+	bool _selected = false;
+
+};
+
+class ThemeGrid final : public Ui::RpWidget {
+public:
+	explicit ThemeGrid(QWidget *parent) : RpWidget(parent) {
+		auto themes = std::vector<Theme>{ Theme::Telegram };
+		for (const auto &spec : ThemeSpecs()) {
+			themes.push_back(spec.theme);
+		}
+		for (const auto theme : themes) {
+			const auto card = Ui::CreateChild<ThemeCard>(this, theme);
+			card->setClickedCallback([=] {
+				Current().theme = theme;
+				NotifyAppearanceChanged();
+				refresh();
+			});
+			_cards.push_back(card);
+		}
+		refresh();
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		const auto skip = st::notesThemeGridSkip;
+		const auto padding = st::boxRowPadding;
+		const auto cardWidth = (newWidth - padding.left() - padding.right() - skip) / 2;
+		const auto cardHeight = st::notesThemeCardHeight;
+		for (auto i = 0; i != int(_cards.size()); ++i) {
+			_cards[i]->setGeometry(
+				padding.left() + (i % 2) * (cardWidth + skip),
+				(i / 2) * (cardHeight + skip),
+				cardWidth,
+				cardHeight);
+		}
+		const auto rows = (int(_cards.size()) + 1) / 2;
+		return rows * cardHeight + (rows - 1) * skip;
+	}
+
+private:
+	void refresh() {
+		for (const auto card : _cards) {
+			card->setSelected(card->theme() == Current().theme);
+		}
+	}
+
+	std::vector<not_null<ThemeCard*>> _cards;
+
+};
 
 void SettingsBox(not_null<Ui::GenericBox*> box) {
 	box->setTitle(rpl::single(u"Notes settings"_q));
 	box->setWidth(st::boxWideWidth);
 	const auto content = box->verticalLayout();
 
+	Ui::AddSubsectionTitle(content, rpl::single(u"Theme"_q));
+	content->add(object_ptr<ThemeGrid>(content));
+	Ui::AddSkip(content);
+	Ui::AddDividerText(
+		content,
+		rpl::single(u"\"Telegram\" follows the chat theme but keeps the text "
+			"readable. Pictures in notes are never recolored."_q));
+
+	Ui::AddSkip(content);
+	Ui::AddSubsectionTitle(content, rpl::single(u"Editor"_q));
+	const auto toggle = [&](const QString &text, bool value, Fn<void(bool)> set) {
+		const auto button = ::Settings::AddButtonWithIcon(
+			content,
+			rpl::single(text),
+			st::settingsButtonNoIcon);
+		button->toggleOn(rpl::single(value));
+		button->toggledChanges() | rpl::on_next([=](bool enabled) {
+			set(enabled);
+			NotifyAppearanceChanged();
+		}, button->lifetime());
+	};
+	toggle(u"Formatting toolbar"_q, Current().toolbar, [](bool v) {
+		Current().toolbar = v;
+	});
+	toggle(u"Readable line length"_q, Current().readableWidth, [](bool v) {
+		Current().readableWidth = v;
+	});
+	Ui::AddSkip(content);
+	Ui::AddSubsectionTitle(content, rpl::single(u"Text size"_q));
+	const auto size = std::make_shared<Ui::RadioenumGroup<int>>(
+		Current().fontSize);
+	for (const auto value : { 13, 15, 17, 20 }) {
+		content->add(
+			object_ptr<Ui::Radioenum<int>>(
+				content,
+				size,
+				value,
+				u"%1 px"_q.arg(value),
+				st::defaultBoxCheckbox),
+			st::boxRowPadding + style::margins(0, 0, 0, st::boxOptionListSkip));
+	}
+	size->setChangedCallback([](int value) {
+		Current().fontSize = value;
+		NotifyAppearanceChanged();
+	});
+
+	Ui::AddSkip(content);
+	Ui::AddDivider(content);
+	Ui::AddSkip(content);
 	const auto folder = content->lifetime().make_state<rpl::variable<QString>>(
 		Folder());
 	Ui::AddSubsectionTitle(content, rpl::single(u"Folder"_q));
-	Ui::AddDividerText(content, folder->value());
-	Ui::AddSkip(content);
-	::Settings::AddButtonWithIcon(
+	::Settings::AddButtonWithLabel(
 		content,
 		rpl::single(u"Choose folder"_q),
+		folder->value(),
 		st::settingsButton,
 		{ &st::menuIconShowInFolder }
 	)->addClickHandler([=] {
@@ -554,56 +1296,11 @@ void SettingsBox(not_null<Ui::GenericBox*> box) {
 	)->addClickHandler([] {
 		QDesktopServices::openUrl(QUrl::fromLocalFile(Folder()));
 	});
-
-	Ui::AddSkip(content);
-	Ui::AddDivider(content);
-	Ui::AddSkip(content);
-	Ui::AddSubsectionTitle(content, rpl::single(u"Theme"_q));
-	const auto theme = std::make_shared<Ui::RadioenumGroup<Theme>>(
-		Current().theme);
-	for (const auto value : {
-			Theme::Telegram,
-			Theme::Light,
-			Theme::Dark,
-			Theme::Sepia }) {
-		content->add(
-			object_ptr<Ui::Radioenum<Theme>>(
-				content,
-				theme,
-				value,
-				ThemeName(value),
-				st::defaultBoxCheckbox),
-			st::boxRowPadding + style::margins(0, 0, 0, st::boxOptionListSkip));
-	}
-	theme->setChangedCallback([](Theme value) {
-		Current().theme = value;
-		NotifyAppearanceChanged();
-	});
-
-	Ui::AddSkip(content);
-	Ui::AddSubsectionTitle(content, rpl::single(u"Text size"_q));
-	const auto size = std::make_shared<Ui::RadioenumGroup<int>>(
-		Current().fontSize);
-	for (const auto value : { 13, 15, 17, 20 }) {
-		content->add(
-			object_ptr<Ui::Radioenum<int>>(
-				content,
-				size,
-				value,
-				u"%1 px"_q.arg(value),
-				st::defaultBoxCheckbox),
-			st::boxRowPadding + style::margins(0, 0, 0, st::boxOptionListSkip));
-	}
-	size->setChangedCallback([](int value) {
-		Current().fontSize = value;
-		NotifyAppearanceChanged();
-	});
 	Ui::AddSkip(content);
 	Ui::AddDividerText(
 		content,
 		rpl::single(u"Notes are plain Markdown files: the same folder can be "
-			"opened in Obsidian or any editor. \"Same as Telegram\" follows "
-			"the chat theme but keeps the text readable."_q));
+			"opened in Obsidian or any other editor."_q));
 	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
 }
 
@@ -614,6 +1311,8 @@ public:
 	struct Callbacks {
 		Fn<void(QString)> open;
 		Fn<void(QString rel, bool dir, QPoint global)> menu;
+		Fn<bool(QString from, QString toDir)> move;
+		Fn<bool(QString rel, QString name)> rename;
 	};
 
 	Tree(QWidget *parent, Callbacks callbacks)
@@ -630,25 +1329,39 @@ public:
 
 	void setColors(const Colors &colors) {
 		_colors = colors;
+		if (_rename) {
+			_rename->setColors(colors);
+		}
 		update();
 	}
 
 	void setCurrent(const QString &rel) {
 		_current = rel;
-		auto dir = ParentOf(rel);
-		auto changed = false;
-		while (!dir.isEmpty()) {
-			if (!_expanded.contains(dir)) {
-				_expanded.insert(dir);
-				changed = true;
-			}
-			dir = ParentOf(dir);
+		if (!rel.isEmpty()) {
+			_selected = rel;
 		}
-		if (changed) {
-			refresh();
-		} else {
+		if (!expandTo(rel)) {
 			update();
 		}
+	}
+
+	[[nodiscard]] QString selectedDir() const {
+		if (_selected.isEmpty()) {
+			return QString();
+		}
+		return QFileInfo(Absolute(_selected)).isDir()
+			? _selected
+			: ParentOf(_selected);
+	}
+
+	void select(const QString &rel) {
+		_selected = rel;
+		update();
+	}
+
+	void collapseAll() {
+		_expanded.clear();
+		refresh();
 	}
 
 	void refresh() {
@@ -659,22 +1372,58 @@ public:
 		}
 		appendDir(QString(), 0);
 		resizeToWidth(width());
+		if (_rename) {
+			placeRename();
+		}
 		update();
 	}
 
 	void renamed(const QString &from, const QString &to) {
+		const auto map = [&](const QString &path) {
+			return (path == from)
+				? to
+				: path.startsWith(from + '/')
+				? (to + path.mid(from.size()))
+				: path;
+		};
 		auto expanded = base::flat_set<QString>();
 		for (const auto &dir : _expanded) {
-			if (dir == from) {
-				expanded.insert(to);
-			} else if (dir.startsWith(from + '/')) {
-				expanded.insert(to + dir.mid(from.size()));
-			} else {
-				expanded.insert(dir);
-			}
+			expanded.insert(map(dir));
 		}
 		_expanded = std::move(expanded);
+		_selected = map(_selected);
 		refresh();
+	}
+
+	void startRename(const QString &rel) {
+		expandTo(rel);
+		if (rowIndex(rel) < 0) {
+			return;
+		}
+		_renaming = rel;
+		_selected = rel;
+		const auto dir = QFileInfo(Absolute(rel)).isDir();
+		_rename = base::make_unique_q<RenameField>(this, [=](
+				std::optional<QString> result) {
+			const auto renaming = base::take(_renaming);
+			_rename = nullptr;
+			if (result && *result != (dir ? NameOf(renaming) : Title(renaming))) {
+				_callbacks.rename(renaming, *result);
+			}
+			update();
+		});
+		_rename->setColors(_colors);
+		_rename->setFont(st::notesTreeFont->f);
+		_rename->setText(dir ? NameOf(rel) : Title(rel));
+		_rename->selectAll();
+		placeRename();
+		_rename->show();
+		_rename->setFocus();
+		update();
+	}
+
+	[[nodiscard]] rpl::producer<int> scrollToRequests() const {
+		return _scrollTo.events();
 	}
 
 protected:
@@ -698,48 +1447,91 @@ protected:
 				style::al_center);
 			return;
 		}
+		auto hq = PainterHighQualityEnabler(p);
 		const auto from = std::max(0, (e->rect().top() - top) / rowHeight);
 		const auto till = std::min(
 			int(_rows.size()),
 			(e->rect().bottom() - top) / rowHeight + 1);
-		const auto left = st::notesTreePadding.left();
-		const auto arrowWidth = st::notesTreeFont->width(u"▾ "_q);
+		const auto margin = st::notesRowMargin;
+		const auto radius = st::notesRowRadius;
+		const auto dropIndex = _dragging ? rowIndex(_dropDir) : -1;
+		if (_dragging && _dropDir.isEmpty()) {
+			p.setPen(QPen(_colors.accent, 1));
+			p.setBrush(Qt::NoBrush);
+			p.drawRoundedRect(
+				rect().marginsRemoved({ margin, margin, margin, margin }),
+				radius,
+				radius);
+		}
 		for (auto i = from; i < till; ++i) {
 			const auto &row = _rows[i];
 			const auto y = top + i * rowHeight;
-			const auto rect = QRect(4, y, width() - 8, rowHeight);
-			if (!row.dir && row.rel == _current) {
-				p.setPen(Qt::NoPen);
+			const auto rowRect = QRect(margin, y, width() - 2 * margin, rowHeight);
+			const auto current = !row.dir && (row.rel == _current);
+			if (i == dropIndex) {
+				p.setPen(QPen(_colors.accent, 1));
 				p.setBrush(_colors.rowActive);
-				p.drawRoundedRect(rect, 6, 6);
-			} else if (i == _over) {
+				p.drawRoundedRect(rowRect, radius, radius);
+			} else if (current || row.rel == _selected) {
+				p.setPen(Qt::NoPen);
+				p.setBrush(current ? _colors.rowActive : _colors.rowOver);
+				p.drawRoundedRect(rowRect, radius, radius);
+			} else if (i == _over && !_dragging) {
 				p.setPen(Qt::NoPen);
 				p.setBrush(_colors.rowOver);
-				p.drawRoundedRect(rect, 6, 6);
+				p.drawRoundedRect(rowRect, radius, radius);
 			}
-			auto x = left + row.depth * st::notesTreeIndent;
-			const auto textTop = y + (rowHeight - st::notesTreeFont->height) / 2;
+			auto x = st::notesTreePadding.left() + row.depth * st::notesTreeIndent;
+			const auto centerY = y + rowHeight / 2;
 			if (row.dir) {
-				p.setPen(_colors.sub);
-				p.drawText(
-					x,
-					textTop + st::notesTreeFont->ascent,
-					_expanded.contains(row.rel) ? u"▾"_q : u"▸"_q);
+				paintChevron(p, x, centerY, _expanded.contains(row.rel));
 			}
-			x += arrowWidth;
-			p.setPen(row.dir ? _colors.fg : (row.rel == _current
+			x += st::notesChevronWidth;
+			const auto &icon = row.dir
+				? st::notesIconNotesFolder
+				: st::notesIconNotesFile;
+			icon.paint(
+				p,
+				x,
+				centerY - icon.height() / 2,
+				width(),
+				row.dir ? _colors.accent : _colors.sub);
+			x += icon.width() + st::notesRowIconSkip;
+			if (row.rel == _renaming) {
+				continue;
+			}
+			p.setPen((current || row.dir)
 				? _colors.fg
-				: Mix(_colors.fg, _colors.sideBg, 0.15)));
+				: Mix(_colors.fg, _colors.sideBg, 0.15));
 			const auto available = width() - x - st::notesTreePadding.right();
 			p.drawText(
-				x,
-				textTop + st::notesTreeFont->ascent,
-				st::notesTreeFont->elided(row.name, available));
+				QRect(x, y, available, rowHeight),
+				st::notesTreeFont->elided(row.name, available),
+				style::al_left);
 		}
 	}
 
 	void mouseMoveEvent(QMouseEvent *e) override {
 		const auto over = rowAt(e->pos());
+		if (_pressed >= 0 && !_dragging) {
+			const auto distance = (e->pos() - _pressPoint).manhattanLength();
+			if (distance >= QApplication::startDragDistance()) {
+				_dragging = true;
+				setCursor(style::cur_sizeall);
+			}
+		}
+		if (_dragging) {
+			const auto dir = (over < 0)
+				? QString()
+				: _rows[over].dir
+				? _rows[over].rel
+				: ParentOf(_rows[over].rel);
+			if (_dropDir != dir) {
+				_dropDir = dir;
+				update();
+			}
+			return;
+		}
 		if (_over != over) {
 			_over = over;
 			setCursor((over >= 0) ? style::cur_pointer : style::cur_default);
@@ -756,26 +1548,70 @@ protected:
 
 	void mousePressEvent(QMouseEvent *e) override {
 		const auto index = rowAt(e->pos());
-		const auto row = (index >= 0) ? &_rows[index] : nullptr;
 		if (e->button() == Qt::RightButton) {
+			const auto row = (index >= 0) ? &_rows[index] : nullptr;
+			if (row) {
+				_selected = row->rel;
+				update();
+			}
 			_callbacks.menu(
 				row ? row->rel : QString(),
 				row ? row->dir : true,
 				e->globalPos());
 			return;
-		} else if (e->button() != Qt::LeftButton || !row) {
+		} else if (e->button() != Qt::LeftButton) {
 			return;
 		}
-		if (row->dir) {
-			const auto rel = row->rel;
-			if (_expanded.contains(rel)) {
-				_expanded.remove(rel);
+		_pressed = index;
+		_pressPoint = e->pos();
+		if (index < 0) {
+			_selected = QString();
+			update();
+		}
+	}
+
+	void mouseReleaseEvent(QMouseEvent *e) override {
+		const auto pressed = std::exchange(_pressed, -1);
+		if (std::exchange(_dragging, false)) {
+			setCursor(style::cur_default);
+			if (pressed < 0 || pressed >= int(_rows.size())) {
+				return;
+			}
+			const auto from = _rows[pressed].rel;
+			const auto to = base::take(_dropDir);
+			const auto blocked = (to == from)
+				|| to.startsWith(from + '/')
+				|| (ParentOf(from) == to);
+			if (!blocked) {
+				_callbacks.move(from, to);
+			}
+			update();
+			return;
+		}
+		if (pressed < 0
+			|| pressed >= int(_rows.size())
+			|| pressed != rowAt(e->pos())) {
+			return;
+		}
+		const auto row = _rows[pressed];
+		_selected = row.rel;
+		if (row.dir) {
+			if (_expanded.contains(row.rel)) {
+				_expanded.remove(row.rel);
 			} else {
-				_expanded.insert(rel);
+				_expanded.insert(row.rel);
 			}
 			refresh();
 		} else {
-			_callbacks.open(row->rel);
+			update();
+			_callbacks.open(row.rel);
+		}
+	}
+
+	void mouseDoubleClickEvent(QMouseEvent *e) override {
+		const auto index = rowAt(e->pos());
+		if (index >= 0 && e->button() == Qt::LeftButton) {
+			startRename(_rows[index].rel);
 		}
 	}
 
@@ -787,6 +1623,29 @@ private:
 		bool dir = false;
 	};
 
+	void paintChevron(QPainter &p, int x, int centerY, bool expanded) {
+		const auto size = st::notesChevronSize;
+		const auto cx = x + st::notesChevronWidth / 2;
+		auto path = QPainterPath();
+		if (expanded) {
+			path.moveTo(cx - size, centerY - size / 2);
+			path.lineTo(cx, centerY + size / 2);
+			path.lineTo(cx + size, centerY - size / 2);
+		} else {
+			path.moveTo(cx - size / 2, centerY - size);
+			path.lineTo(cx + size / 2, centerY);
+			path.lineTo(cx - size / 2, centerY + size);
+		}
+		p.setPen(QPen(
+			_colors.sub,
+			style::ConvertScaleExact(1.5),
+			Qt::SolidLine,
+			Qt::RoundCap,
+			Qt::RoundJoin));
+		p.setBrush(Qt::NoBrush);
+		p.drawPath(path);
+	}
+
 	[[nodiscard]] int rowAt(QPoint point) const {
 		const auto y = point.y() - st::notesTreePadding.top();
 		if (y < 0) {
@@ -794,6 +1653,57 @@ private:
 		}
 		const auto index = y / st::notesTreeRowHeight;
 		return (index < int(_rows.size())) ? index : -1;
+	}
+
+	[[nodiscard]] int rowIndex(const QString &rel) const {
+		if (rel.isEmpty()) {
+			return -1;
+		}
+		for (auto i = 0; i != int(_rows.size()); ++i) {
+			if (_rows[i].rel == rel) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	bool expandTo(const QString &rel) {
+		auto dir = ParentOf(rel);
+		auto changed = false;
+		while (!dir.isEmpty()) {
+			if (!_expanded.contains(dir)) {
+				_expanded.insert(dir);
+				changed = true;
+			}
+			dir = ParentOf(dir);
+		}
+		if (changed) {
+			refresh();
+		}
+		return changed;
+	}
+
+	void placeRename() {
+		const auto index = rowIndex(_renaming);
+		if (index < 0) {
+			_rename = nullptr;
+			return;
+		}
+		const auto &row = _rows[index];
+		const auto left = st::notesTreePadding.left()
+			+ row.depth * st::notesTreeIndent
+			+ st::notesChevronWidth
+			+ st::notesIconNotesFile.width()
+			+ st::notesRowIconSkip
+			- st::notesRenamePadding.left();
+		const auto top = st::notesTreePadding.top()
+			+ index * st::notesTreeRowHeight;
+		_rename->setGeometry(
+			left,
+			top + st::notesRenamePadding.top(),
+			width() - left - st::notesRowMargin,
+			st::notesTreeRowHeight - 2 * st::notesRenamePadding.top());
+		_scrollTo.fire_copy(top);
 	}
 
 	void appendDir(const QString &rel, int depth) {
@@ -829,7 +1739,15 @@ private:
 	std::vector<Row> _rows;
 	base::flat_set<QString> _expanded;
 	QString _current;
+	QString _selected;
+	QString _renaming;
+	base::unique_qptr<RenameField> _rename;
 	int _over = -1;
+	int _pressed = -1;
+	QPoint _pressPoint;
+	bool _dragging = false;
+	QString _dropDir;
+	rpl::event_stream<int> _scrollTo;
 	QFileSystemWatcher _watcher;
 	base::Timer _refreshTimer;
 
@@ -848,7 +1766,6 @@ public:
 	: RpWidget(parent)
 	, _callbacks(std::move(callbacks)) {
 		setMouseTracking(true);
-		resize(width(), st::notesTabHeight);
 	}
 
 	void setColors(const Colors &colors) {
@@ -869,6 +1786,7 @@ protected:
 		p.fillRect(rect(), _colors.sideBg);
 		p.setFont(st::notesTabFont);
 		auto hq = PainterHighQualityEnabler(p);
+		const auto radius = st::notesTabRadius;
 		for (auto i = 0; i != int(_tabs.size()); ++i) {
 			const auto r = tabRect(i);
 			if (r.left() >= width()) {
@@ -877,18 +1795,18 @@ protected:
 			if (i == _current) {
 				p.setPen(Qt::NoPen);
 				p.setBrush(_colors.bg);
-				p.drawRoundedRect(r.adjusted(0, 4, 0, 6), 7, 7);
+				p.drawRoundedRect(r.adjusted(0, radius / 2, 0, radius), radius, radius);
 			} else if (i == _over) {
 				p.setPen(Qt::NoPen);
 				p.setBrush(_colors.rowOver);
-				p.drawRoundedRect(r.adjusted(0, 4, 0, -2), 7, 7);
+				p.drawRoundedRect(r.adjusted(0, radius / 2, 0, -radius / 2), radius, radius);
 			}
 			const auto close = closeRect(i);
 			p.setPen((i == _current) ? _colors.fg : _colors.sub);
 			const auto textRect = QRect(
 				r.left() + st::notesTabPadding,
 				r.top(),
-				close.left() - r.left() - st::notesTabPadding - 4,
+				close.left() - r.left() - st::notesTabPadding,
 				r.height());
 			p.drawText(
 				textRect,
@@ -897,10 +1815,11 @@ protected:
 			if (i == _current || i == _over) {
 				p.setPen(QPen(
 					(_overClose && i == _over) ? _colors.fg : _colors.sub,
-					style::ConvertScaleExact(1.4)));
-				const auto m = close.marginsRemoved(QMargins(4, 4, 4, 4));
-				p.drawLine(m.topLeft(), m.bottomRight());
-				p.drawLine(m.topRight(), m.bottomLeft());
+					style::ConvertScaleExact(st::notesTabCloseStroke)));
+				const auto m = st::notesTabCloseMargin;
+				const auto x = close.marginsRemoved({ m, m, m, m });
+				p.drawLine(x.topLeft(), x.bottomRight());
+				p.drawLine(x.topRight(), x.bottomLeft());
 			}
 		}
 		p.setPen(_colors.line);
@@ -944,13 +1863,13 @@ private:
 		const auto text = st::notesTabFont->width(Title(_tabs[index]));
 		return std::min(
 			st::notesTabMaxWidth,
-			st::notesTabPadding * 2 + text + 4 + st::notesTabCloseSize);
+			st::notesTabPadding * 2 + text + st::notesTabCloseSize);
 	}
 
 	[[nodiscard]] QRect tabRect(int index) const {
-		auto left = 6;
+		auto left = st::notesTabsLeft;
 		for (auto i = 0; i != index; ++i) {
-			left += tabWidth(i) + 2;
+			left += tabWidth(i) + st::notesTabSkip;
 		}
 		return QRect(left, 0, tabWidth(index), height());
 	}
@@ -960,7 +1879,7 @@ private:
 		const auto size = st::notesTabCloseSize;
 		return QRect(
 			r.right() - st::notesTabPadding / 2 - size,
-			r.top() + (r.height() - size) / 2 + 1,
+			r.top() + (r.height() - size) / 2,
 			size,
 			size);
 	}
@@ -983,6 +1902,29 @@ private:
 
 };
 
+struct ToolSpec {
+	Format format;
+	const style::icon *icon;
+	QString tooltip;
+};
+
+[[nodiscard]] std::vector<ToolSpec> Tools() {
+	return {
+		{ Format::Heading, &st::notesIconFmtHeading, u"Heading"_q },
+		{ Format::Bold, &st::notesIconFmtBold, u"Bold (Ctrl+B)"_q },
+		{ Format::Italic, &st::notesIconFmtItalic, u"Italic (Ctrl+I)"_q },
+		{ Format::Strike, &st::notesIconFmtStrike, u"Strikethrough (Ctrl+Shift+X)"_q },
+		{ Format::Highlight, &st::notesIconFmtHighlight, u"Highlight"_q },
+		{ Format::Code, &st::notesIconFmtCode, u"Inline code (Ctrl+E)"_q },
+		{ Format::Link, &st::notesIconFmtLink, u"Link (Ctrl+K)"_q },
+		{ Format::Bullet, &st::notesIconFmtList, u"Bulleted list"_q },
+		{ Format::Numbered, &st::notesIconFmtNumbered, u"Numbered list"_q },
+		{ Format::Check, &st::notesIconFmtChecklist, u"Checklist (Ctrl+L)"_q },
+		{ Format::Quote, &st::notesIconFmtQuote, u"Quote"_q },
+		{ Format::CodeBlock, &st::notesIconFmtCodeblock, u"Code block"_q },
+	};
+}
+
 } // namespace
 
 // --- panel -------------------------------------------------------------------
@@ -1004,7 +1946,9 @@ protected:
 private:
 	[[nodiscard]] bool treeShown() const;
 	[[nodiscard]] int treeWidth() const;
+	[[nodiscard]] int contentLeft() const;
 	[[nodiscard]] QRect splitterRect() const;
+	[[nodiscard]] QString targetDir() const;
 	void setTreeShown(bool shown);
 	void applyAppearance();
 	void updateGeometries();
@@ -1018,11 +1962,13 @@ private:
 	void saveNow();
 	void rememberCursor();
 	void fileChanged();
+	void renameCurrent(const QString &title);
 
 	void showMenu(const QString &rel, bool dir, QPoint global);
-	void newNote(const QString &dir);
-	void newFolder(const QString &dir);
-	void rename(const QString &rel);
+	void newNote();
+	void newFolder();
+	bool rename(const QString &rel, QString name);
+	bool move(const QString &from, const QString &toDir);
 	void remove(const QString &rel);
 	void moved(const QString &from, const QString &to);
 
@@ -1030,13 +1976,23 @@ private:
 	bool _compact = false;
 	Colors _colors;
 
-	object_ptr<Ui::IconButton> _treeToggle;
-	object_ptr<Ui::IconButton> _new;
-	object_ptr<Ui::IconButton> _settings;
-	object_ptr<Ui::IconButton> _close;
+	object_ptr<ToolButton> _treeToggle;
+	object_ptr<ToolButton> _new;
+	object_ptr<ToolButton> _settings;
+	object_ptr<ToolButton> _close;
+	object_ptr<ToolButton> _treeNew;
+	object_ptr<ToolButton> _treeNewFolder;
+	object_ptr<ToolButton> _treeCollapse;
 	object_ptr<Ui::ScrollArea> _treeScroll;
 	QPointer<Tree> _tree;
 	object_ptr<Tabs> _tabs;
+	object_ptr<Ui::RpWidget> _toolbar;
+	std::vector<not_null<ToolButton*>> _tools;
+	std::vector<ToolSpec> _toolSpecs;
+	ToolButton *_toolsMore = nullptr;
+	object_ptr<QLineEdit> _title;
+	object_ptr<PillButton> _emptyNote;
+	object_ptr<PillButton> _emptyFolder;
 	Editor *_editor = nullptr;
 	Highlighter *_highlighter = nullptr;
 
@@ -1060,25 +2016,40 @@ Panel::Panel(
 	not_null<Window::SessionController*> controller)
 : RpWidget(parent)
 , _controller(controller)
-, _treeToggle(this, st::notesHeaderButton)
-, _new(this, st::notesHeaderButton)
-, _settings(this, st::notesHeaderButton)
-, _close(this, st::notesHeaderButton)
+, _treeToggle(this, st::notesIconNotesTree, st::notesHeaderButtonSize)
+, _new(this, st::notesIconNotesNew, st::notesHeaderButtonSize)
+, _settings(this, st::notesSettingsIcon, st::notesHeaderButtonSize)
+, _close(this, st::notesCloseIcon, st::notesHeaderButtonSize)
+, _treeNew(this, st::notesIconNotesNew, st::notesToolButtonSize)
+, _treeNewFolder(this, st::notesIconNotesFolderNew, st::notesToolButtonSize)
+, _treeCollapse(this, st::notesIconNotesCollapse, st::notesToolButtonSize)
 , _treeScroll(this, st::defaultSolidScroll)
 , _tabs(this, Tabs::Callbacks{
 	.select = [=](int index) { select(index); },
 	.close = [=](int index) { closeTab(index); },
 })
+, _toolbar(this)
+, _title(this)
+, _emptyNote(this, u"New note"_q, st::notesIconNotesNew)
+, _emptyFolder(this, u"New folder"_q, st::notesIconNotesFolderNew)
 , _saveTimer([=] { saveNow(); }) {
 	setMouseTracking(true);
-	_new->setIconOverride(&st::notesNewIcon, &st::notesNewIconOver);
-	_settings->setIconOverride(
-		&st::notesSettingsIcon,
-		&st::notesSettingsIconOver);
-	_close->setIconOverride(&st::notesCloseIcon, &st::notesCloseIconOver);
+
+	_treeToggle->setToolTip(u"Show or hide the list"_q);
+	_new->setToolTip(u"New note"_q);
+	_settings->setToolTip(u"Notes settings"_q);
+	_close->setToolTip(u"Close notes"_q);
+	_treeNew->setToolTip(u"New note"_q);
+	_treeNewFolder->setToolTip(u"New folder"_q);
+	_treeCollapse->setToolTip(u"Collapse all"_q);
 
 	_treeToggle->setClickedCallback([=] { setTreeShown(!treeShown()); });
-	_new->setClickedCallback([=] { newNote(ParentOf(_current)); });
+	_new->setClickedCallback([=] { newNote(); });
+	_treeNew->setClickedCallback([=] { newNote(); });
+	_emptyNote->setClickedCallback([=] { newNote(); });
+	_treeNewFolder->setClickedCallback([=] { newFolder(); });
+	_emptyFolder->setClickedCallback([=] { newFolder(); });
+	_treeCollapse->setClickedCallback([=] { _tree->collapseAll(); });
 	_settings->setClickedCallback([=] {
 		_controller->show(Box(SettingsBox));
 	});
@@ -1091,12 +2062,22 @@ Panel::Panel(
 			.menu = [=](QString rel, bool dir, QPoint global) {
 				showMenu(rel, dir, global);
 			},
+			.move = [=](QString from, QString to) { return move(from, to); },
+			.rename = [=](QString rel, QString name) {
+				return rename(rel, name);
+			},
 		}));
+	_tree->scrollToRequests() | rpl::on_next([=](int top) {
+		_treeScroll->scrollToY(top, top + st::notesTreeRowHeight);
+	}, _tree->lifetime());
 
 	_editor = new Editor(this);
 	_editor->saveRequested = [=] { saveNow(); };
+	_editor->formatRequested = [=](Format format) {
+		ApplyFormat(_editor, format);
+	};
 	_highlighter = new Highlighter(_editor->document());
-	QObject::connect(_editor, &QPlainTextEdit::textChanged, [=] {
+	QObject::connect(_editor, &QTextEdit::textChanged, [=] {
 		if (_loading || _current.isEmpty()) {
 			return;
 		}
@@ -1108,12 +2089,54 @@ Panel::Panel(
 		&QFileSystemWatcher::fileChanged,
 		[=] { fileChanged(); });
 
+	_toolSpecs = Tools();
+	for (const auto &tool : _toolSpecs) {
+		const auto button = Ui::CreateChild<ToolButton>(
+			_toolbar.data(),
+			*tool.icon,
+			st::notesToolButtonSize);
+		button->setToolTip(tool.tooltip);
+		const auto format = tool.format;
+		button->setClickedCallback([=] { ApplyFormat(_editor, format); });
+		_tools.push_back(button);
+	}
+	_toolsMore = Ui::CreateChild<ToolButton>(
+		_toolbar.data(),
+		st::notesIconFmtMore,
+		st::notesToolButtonSize);
+	_toolsMore->setToolTip(u"More formatting"_q);
+	_toolsMore->setClickedCallback([=] {
+		_menu = base::make_unique_q<Ui::PopupMenu>(
+			this,
+			st::popupMenuWithIcons);
+		for (auto i = 0; i != int(_tools.size()); ++i) {
+			if (_tools[i]->isHidden()) {
+				const auto format = _toolSpecs[i].format;
+				_menu->addAction(_toolSpecs[i].tooltip, [=] {
+					ApplyFormat(_editor, format);
+				}, _toolSpecs[i].icon);
+			}
+		}
+		_menu->popup(_toolsMore->mapToGlobal(
+			QPoint(0, _toolsMore->height())));
+	});
+
+	_title->setFrame(false);
+	_title->setPlaceholderText(u"Untitled"_q);
+	QObject::connect(_title.data(), &QLineEdit::editingFinished, [=] {
+		renameCurrent(_title->text().trimmed());
+	});
+	QObject::connect(_title.data(), &QLineEdit::returnPressed, [=] {
+		_editor->setFocus();
+	});
+
 	applyAppearance();
 	rpl::merge(
 		style::PaletteChanged(),
 		AppearanceChanges()
 	) | rpl::on_next([=] {
 		applyAppearance();
+		updateGeometries();
 	}, lifetime());
 	FolderChanges() | rpl::on_next([=] {
 		folderChanged();
@@ -1168,12 +2191,26 @@ int Panel::treeWidth() const {
 		width() / 2));
 }
 
+int Panel::contentLeft() const {
+	const auto left = _compact ? st::lineWidth : 0;
+	return left + (treeShown() ? (treeWidth() + st::lineWidth) : 0);
+}
+
 QRect Panel::splitterRect() const {
 	if (!treeShown()) {
 		return QRect();
 	}
-	const auto x = (_compact ? 1 : 0) + treeWidth();
-	return QRect(x - 3, st::notesHeaderHeight, 6, height());
+	const auto x = contentLeft() - st::lineWidth;
+	const auto half = st::notesSplitterWidth / 2;
+	return QRect(x - half, st::notesHeaderHeight, 2 * half, height());
+}
+
+QString Panel::targetDir() const {
+	const auto selected = _tree->selectedDir();
+	if (!selected.isEmpty() && QFileInfo(Absolute(selected)).isDir()) {
+		return selected;
+	}
+	return ParentOf(_current);
 }
 
 void Panel::setTreeShown(bool shown) {
@@ -1183,6 +2220,7 @@ void Panel::setTreeShown(bool shown) {
 		Current().treeShownWide = shown;
 	}
 	SaveDelayed();
+	_treeToggle->setActive(shown);
 	updateGeometries();
 	update();
 }
@@ -1200,22 +2238,60 @@ void Panel::applyAppearance() {
 	palette.setColor(QPalette::PlaceholderText, _colors.sub);
 	_editor->setPalette(palette);
 	_editor->viewport()->setPalette(palette);
+	_editor->viewport()->setAutoFillBackground(false);
 	const auto handle = Mix(_colors.bg, _colors.fg, 0.25);
 	_editor->verticalScrollBar()->setStyleSheet(
-		u"QScrollBar:vertical{background:transparent;width:10px;margin:2px;}"
-		"QScrollBar::handle:vertical{background:%1;border-radius:3px;"
-		"min-height:32px;}"
+		u"QScrollBar:vertical{background:transparent;width:%2px;margin:%3px;}"
+		"QScrollBar::handle:vertical{background:%1;border-radius:%4px;"
+		"min-height:%5px;}"
 		"QScrollBar::add-line,QScrollBar::sub-line{height:0;}"
 		"QScrollBar::add-page,QScrollBar::sub-page{background:transparent;}"_q
-			.arg(handle.name()));
-	_editor->document()->setDocumentMargin(
-		style::ConvertScale(st::notesEditorPadding.left() / 2));
+			.arg(handle.name())
+			.arg(st::notesScrollBarWidth)
+			.arg(st::notesScrollBarMargin)
+			.arg(st::notesScrollBarRadius)
+			.arg(st::notesScrollBarMinHeight));
+	_editor->document()->setDocumentMargin(0);
 	_editor->setTabStopDistance(
 		QFontMetricsF(_editor->font()).horizontalAdvance(' ') * 4);
 	_editor->setPlaceholderText(u"Start writing…"_q);
 	_highlighter->setStyle(_colors, size);
+
+	_title->setFont(TitleFont(size));
+	auto titlePalette = _title->palette();
+	titlePalette.setColor(QPalette::Base, _colors.bg);
+	titlePalette.setColor(QPalette::Text, _colors.heading);
+	titlePalette.setColor(QPalette::PlaceholderText, _colors.sub);
+	titlePalette.setColor(QPalette::Highlight, _colors.selection);
+	titlePalette.setColor(QPalette::HighlightedText, _colors.heading);
+	_title->setPalette(titlePalette);
+	_title->setStyleSheet(
+		u"QLineEdit{background:transparent;border:none;padding:0;}"_q);
+
+	for (const auto button : {
+			_treeToggle.data(),
+			_new.data(),
+			_settings.data(),
+			_close.data(),
+			_treeNew.data(),
+			_treeNewFolder.data(),
+			_treeCollapse.data() }) {
+		button->setColors(_colors.sub, _colors.fg, _colors.rowOver);
+	}
+	for (const auto tool : _tools) {
+		tool->setColors(_colors.sub, _colors.fg, _colors.rowOver);
+	}
+	_toolsMore->setColors(_colors.sub, _colors.fg, _colors.rowOver);
+	_treeToggle->setActive(treeShown());
+	_emptyNote->setColors(
+		_colors.accent,
+		Mix(_colors.accent, _colors.fg, 0.15),
+		Readable(_colors.bg, _colors.accent, 4.5));
+	_emptyFolder->setColors(_colors.rowOver, _colors.rowActive, _colors.fg);
+
 	_tree->setColors(_colors);
 	_tabs->setColors(_colors);
+	_toolbar->update();
 	update();
 }
 
@@ -1226,93 +2302,202 @@ void Panel::resizeEvent(QResizeEvent *e) {
 void Panel::updateGeometries() {
 	const auto left = _compact ? st::lineWidth : 0;
 	const auto header = st::notesHeaderHeight;
-	_treeToggle->moveToLeft(left + 4, 0);
-	auto right = 4;
-	_close->moveToRight(right, 0);
-	right += _close->width();
-	_settings->moveToRight(right, 0);
-	right += _settings->width();
-	_new->moveToRight(right, 0);
+	const auto buttonTop = (header - st::notesHeaderButtonSize) / 2;
+	const auto skip = st::notesHeaderSkip;
+	_treeToggle->moveToLeft(left + skip, buttonTop);
+	_close->moveToRight(skip, buttonTop);
+	_settings->moveToRight(skip + _close->width(), buttonTop);
+	_new->moveToRight(skip + _close->width() + _settings->width(), buttonTop);
+	_treeToggle->setActive(treeShown());
 
 	const auto tree = treeShown();
 	const auto treeW = tree ? treeWidth() : 0;
+	const auto treeHeader = st::notesTreeHeaderHeight;
+	for (const auto button : {
+			_treeNew.data(),
+			_treeNewFolder.data(),
+			_treeCollapse.data() }) {
+		button->setVisible(tree);
+	}
+	_new->setVisible(!tree);
 	_treeScroll->setVisible(tree);
 	if (tree) {
-		_treeScroll->setGeometry(left, header, treeW, height() - header);
+		const auto top = header + (treeHeader - st::notesToolButtonSize) / 2;
+		auto right = left + treeW - skip;
+		for (const auto button : {
+				_treeCollapse.data(),
+				_treeNewFolder.data(),
+				_treeNew.data() }) {
+			right -= button->width();
+			button->moveToLeft(right, top);
+		}
+		_treeScroll->setGeometry(
+			left,
+			header + treeHeader,
+			treeW,
+			height() - header - treeHeader);
 		_tree->resizeToWidth(treeW);
 	}
-	const auto contentLeft = left + treeW + (tree ? st::lineWidth : 0);
-	const auto contentWidth = std::max(width() - contentLeft, 0);
+
+	const auto contentX = contentLeft();
+	const auto contentWidth = std::max(width() - contentX, 0);
 	const auto tabsShown = !Current().tabs.isEmpty();
 	_tabs->setVisible(tabsShown);
 	auto top = header;
 	if (tabsShown) {
-		_tabs->setGeometry(contentLeft, top, contentWidth, st::notesTabHeight);
+		_tabs->setGeometry(contentX, top, contentWidth, st::notesTabHeight);
 		top += st::notesTabHeight;
 	}
+
 	const auto padding = _compact
-		? style::margins(8, 6, 4, 6)
+		? st::notesCompactEditorPadding
 		: st::notesEditorPadding;
+	const auto innerLeft = contentX + padding.left();
+	const auto innerWidth = std::max(
+		contentWidth - padding.left() - padding.right(),
+		0);
+	const auto readable = (Current().readableWidth && !_compact)
+		? st::notesReadableWidth
+		: innerWidth;
+	const auto side = std::max((innerWidth - readable) / 2, 0);
+	const auto textLeft = innerLeft + side;
+	const auto textWidth = innerWidth - 2 * side;
+
+	const auto opened = !_current.isEmpty();
+	const auto toolbar = opened && Current().toolbar;
+	_toolbar->setVisible(toolbar);
+	if (toolbar) {
+		const auto toolPadding = st::notesToolbarPadding;
+		_toolbar->setGeometry(contentX, top, contentWidth, st::notesToolbarHeight);
+		const auto startX = std::max(
+			textLeft - contentX - toolPadding.left(),
+			toolPadding.left());
+		const auto y = (st::notesToolbarHeight - st::notesToolButtonSize) / 2;
+		const auto step = st::notesToolButtonSize + st::notesToolbarSkip;
+		const auto limit = contentWidth - toolPadding.right();
+		const auto count = int(_tools.size());
+		const auto all = (startX + count * step - st::notesToolbarSkip <= limit);
+		const auto room = all ? count : std::max((limit - startX) / step - 1, 0);
+		auto x = startX;
+		for (auto i = 0; i != count; ++i) {
+			_tools[i]->setVisible(i < room);
+			_tools[i]->moveToLeft(x, y);
+			x += step;
+		}
+		_toolsMore->setVisible(!all);
+		_toolsMore->moveToLeft(startX + room * step, y);
+		top += st::notesToolbarHeight;
+	}
+
+	_title->setVisible(opened);
+	if (opened) {
+		const auto titleHeight = QFontMetrics(_title->font()).height()
+			+ st::notesInlineTitleSkip;
+		_title->setGeometry(textLeft, top + padding.top(), textWidth, titleHeight);
+		top += padding.top() + titleHeight + st::notesInlineTitleSkip;
+	} else {
+		top += padding.top();
+	}
 	_editor->setGeometry(
-		contentLeft + padding.left(),
-		top + padding.top(),
-		std::max(contentWidth - padding.left() - padding.right(), 0),
-		std::max(height() - top - padding.top() - padding.bottom(), 0));
-	_editor->setVisible(!_current.isEmpty());
+		innerLeft,
+		top,
+		std::max(innerWidth + padding.right(), 0),
+		std::max(height() - top - padding.bottom(), 0));
+	_editor->setSideMargin(side);
+	_editor->setVisible(opened);
+
+	_emptyNote->setVisible(!opened);
+	_emptyFolder->setVisible(!opened);
+	if (!opened) {
+		const auto both = _emptyNote->width()
+			+ st::notesPillSkip
+			+ _emptyFolder->width();
+		const auto centerY = header + (height() - header) / 2;
+		const auto x = contentX + (contentWidth - both) / 2;
+		_emptyNote->moveToLeft(x, centerY + st::notesEmptySkip);
+		_emptyFolder->moveToLeft(
+			x + _emptyNote->width() + st::notesPillSkip,
+			centerY + st::notesEmptySkip);
+	}
 }
 
 void Panel::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto left = _compact ? st::lineWidth : 0;
+	const auto header = st::notesHeaderHeight;
 	p.fillRect(rect(), _colors.bg);
-	p.fillRect(0, 0, width(), st::notesHeaderHeight, _colors.sideBg);
-	if (_compact) {
-		p.fillRect(0, 0, st::lineWidth, height(), _colors.line);
-	}
-	p.fillRect(
-		0,
-		st::notesHeaderHeight - st::lineWidth,
-		width(),
-		st::lineWidth,
-		_colors.line);
+	p.fillRect(0, 0, width(), header, _colors.sideBg);
 	if (treeShown()) {
+		p.fillRect(left, header, treeWidth(), height() - header, _colors.sideBg);
 		p.fillRect(
-			left + treeWidth(),
-			st::notesHeaderHeight,
+			contentLeft() - st::lineWidth,
+			header,
 			st::lineWidth,
 			height(),
 			_colors.line);
+		p.setFont(st::notesTitleFont);
+		p.setPen(_colors.sub);
+		const auto labelLeft = left + st::notesTreePadding.left();
+		const auto labelRight = _treeNew->x() - st::notesHeaderSkip;
+		p.drawText(
+			QRect(labelLeft, header, labelRight - labelLeft, st::notesTreeHeaderHeight),
+			st::notesTitleFont->elided(
+				QDir(Folder()).dirName(),
+				std::max(labelRight - labelLeft, 0)),
+			style::al_left);
 	}
-	const auto titleLeft = _treeToggle->x() + _treeToggle->width() + 6;
-	const auto titleRight = _new->x() - 6;
+	if (_compact) {
+		p.fillRect(0, 0, st::lineWidth, height(), _colors.line);
+	}
+	p.fillRect(0, header - st::lineWidth, width(), st::lineWidth, _colors.line);
+	if (_toolbar->isVisible()) {
+		p.fillRect(
+			_toolbar->x(),
+			_toolbar->y() + _toolbar->height() - st::lineWidth,
+			_toolbar->width(),
+			st::lineWidth,
+			_colors.line);
+	}
+
+	const auto titleLeft = _treeToggle->x()
+		+ _treeToggle->width()
+		+ st::notesHeaderSkip;
+	const auto titleRight = (_new->isVisible() ? _new->x() : _settings->x())
+		- st::notesHeaderSkip;
 	if (titleRight > titleLeft) {
+		const auto folder = ParentOf(_current);
+		const auto name = _current.isEmpty() ? u"Notes"_q : Title(_current);
+		const auto full = folder.isEmpty()
+			? name
+			: (folder.split('/').join(u" / "_q) + u" / "_q + name);
 		p.setFont(st::notesTitleFont);
 		p.setPen(_colors.fg);
-		const auto title = _current.isEmpty() ? u"Notes"_q : Title(_current);
 		p.drawText(
-			QRect(titleLeft, 0, titleRight - titleLeft, st::notesHeaderHeight),
-			st::notesTitleFont->elided(title, titleRight - titleLeft),
+			QRect(titleLeft, 0, titleRight - titleLeft, header),
+			st::notesTitleFont->elided(
+				full,
+				titleRight - titleLeft,
+				Qt::ElideLeft),
 			style::al_left);
 	}
 	if (_current.isEmpty()) {
-		const auto contentLeft = left
-			+ (treeShown() ? treeWidth() + st::lineWidth : 0);
+		const auto contentX = contentLeft();
+		const auto centerY = header + (height() - header) / 2;
 		p.setFont(st::normalFont);
 		p.setPen(_colors.sub);
 		p.drawText(
 			QRect(
-				contentLeft,
-				st::notesHeaderHeight,
-				width() - contentLeft,
-				height() - st::notesHeaderHeight),
-			u"Create a note with the button above\nor pick one in the list."_q,
-			style::al_center);
+				contentX,
+				centerY - st::notesEmptyIconSize,
+				width() - contentX,
+				st::notesEmptyIconSize),
+			u"No note is open"_q,
+			style::al_bottom);
 	}
 }
 
 void Panel::mousePressEvent(QMouseEvent *e) {
-	if (e->button() == Qt::LeftButton
-		&& splitterRect().contains(e->pos())) {
+	if (e->button() == Qt::LeftButton && splitterRect().contains(e->pos())) {
 		_splitterDrag = true;
 		_splitterStart = e->globalPos().x();
 		_splitterStartWidth = treeWidth();
@@ -1346,6 +2531,7 @@ void Panel::updateTabs() {
 	const auto &tabs = Current().tabs;
 	_tabs->setTabs(tabs, int(tabs.indexOf(_current)));
 	_tree->setCurrent(_current);
+	_title->setText(_current.isEmpty() ? QString() : Title(_current));
 	updateGeometries();
 	update();
 }
@@ -1410,7 +2596,7 @@ void Panel::loadCurrent() {
 	_dirty = false;
 	_loading = true;
 	if (_current.isEmpty()) {
-		_editor->clear();
+		_editor->load(QString());
 		_loading = false;
 		updateGeometries();
 		update();
@@ -1424,7 +2610,7 @@ void Panel::loadCurrent() {
 		file.close();
 	}
 	_lastSaved = text;
-	_editor->setPlainText(text);
+	_editor->load(text);
 	_loading = false;
 	_fileWatcher.addPath(path);
 	if (const auto i = _positions.find(_current); i != end(_positions)) {
@@ -1491,6 +2677,15 @@ void Panel::fileChanged() {
 	loadCurrent();
 }
 
+void Panel::renameCurrent(const QString &title) {
+	if (_current.isEmpty() || title == Title(_current)) {
+		return;
+	}
+	if (!rename(_current, title)) {
+		_title->setText(Title(_current));
+	}
+}
+
 void Panel::folderChanged() {
 	saveNow();
 	_current = Current().current;
@@ -1504,17 +2699,16 @@ void Panel::showMenu(const QString &rel, bool dir, QPoint global) {
 	_menu = base::make_unique_q<Ui::PopupMenu>(
 		this,
 		st::popupMenuWithIcons);
-	const auto inDir = dir ? rel : ParentOf(rel);
 	_menu->addAction(u"New note"_q, [=] {
-		newNote(inDir);
+		newNote();
 	}, &st::menuIconEdit);
 	_menu->addAction(u"New folder"_q, [=] {
-		newFolder(inDir);
+		newFolder();
 	}, &st::menuIconAdd);
 	if (!rel.isEmpty()) {
 		_menu->addSeparator();
 		_menu->addAction(u"Rename"_q, [=] {
-			rename(rel);
+			_tree->startRename(rel);
 		}, &st::menuIconEdit);
 		_menu->addAction(u"Show in folder"_q, [=] {
 			File::ShowInFolder(Absolute(rel));
@@ -1526,70 +2720,74 @@ void Panel::showMenu(const QString &rel, bool dir, QPoint global) {
 	_menu->popup(global);
 }
 
-void Panel::newNote(const QString &dir) {
-	auto name = u"Untitled"_q;
-	for (auto i = 1; QFile::exists(Absolute(Join(dir, name + kNoteExtension))); ++i) {
-		name = u"Untitled %1"_q.arg(i);
+void Panel::newNote() {
+	const auto dir = targetDir();
+	const auto rel = Join(dir, UniqueName(dir, u"Untitled"_q, kNoteExtension));
+	const auto path = Absolute(rel);
+	if (!Inside(rel)) {
+		return;
 	}
-	_controller->show(Box(NameBox, u"New note"_q, name, [=](QString name) {
-		if (!name.endsWith(kNoteExtension, Qt::CaseInsensitive)) {
-			name += kNoteExtension;
-		}
-		const auto rel = Join(dir, name);
-		const auto path = Absolute(rel);
-		if (!Inside(rel) || QFile::exists(path)) {
-			return false;
-		}
-		QDir().mkpath(QFileInfo(path).absolutePath());
-		auto file = QFile(path);
-		if (!file.open(QIODevice::WriteOnly)) {
-			return false;
-		}
-		file.close();
-		_tree->refresh();
-		open(rel);
-		return true;
-	}));
+	QDir().mkpath(QFileInfo(path).absolutePath());
+	auto file = QFile(path);
+	if (!file.open(QIODevice::WriteOnly)) {
+		return;
+	}
+	file.close();
+	_tree->refresh();
+	open(rel);
+	_title->setFocus();
+	_title->selectAll();
 }
 
-void Panel::newFolder(const QString &dir) {
-	_controller->show(Box(NameBox, u"New folder"_q, QString(), [=](QString name) {
-		const auto rel = Join(dir, name);
-		if (!Inside(rel) || QFile::exists(Absolute(rel))) {
-			return false;
-		}
-		if (!QDir().mkpath(Absolute(rel))) {
-			return false;
-		}
-		_tree->setCurrent(Join(rel, QString()));
-		_tree->refresh();
-		return true;
-	}));
+void Panel::newFolder() {
+	const auto dir = targetDir();
+	const auto rel = Join(dir, UniqueName(dir, u"New folder"_q, QString()));
+	if (!Inside(rel) || !QDir().mkpath(Absolute(rel))) {
+		return;
+	}
+	_tree->refresh();
+	_tree->startRename(rel);
 }
 
-void Panel::rename(const QString &rel) {
+bool Panel::rename(const QString &rel, QString name) {
+	name = name.trimmed();
+	if (!ValidName(name)) {
+		return false;
+	}
 	const auto dir = QFileInfo(Absolute(rel)).isDir();
-	const auto initial = dir ? NameOf(rel) : Title(rel);
-	_controller->show(Box(NameBox, u"Rename"_q, initial, [=](QString name) {
-		if (!dir && !name.endsWith(kNoteExtension, Qt::CaseInsensitive)) {
-			name += kNoteExtension;
-		}
-		const auto to = Join(ParentOf(rel), name);
-		if (to == rel) {
-			return true;
-		}
-		if (!Inside(to) || QFile::exists(Absolute(to))) {
-			return false;
-		}
-		if (rel == _current || _current.startsWith(rel + '/')) {
-			saveNow();
-		}
-		if (!QDir().rename(Absolute(rel), Absolute(to))) {
-			return false;
-		}
-		moved(rel, to);
+	if (!dir && !name.endsWith(kNoteExtension, Qt::CaseInsensitive)) {
+		name += kNoteExtension;
+	}
+	const auto to = Join(ParentOf(rel), name);
+	if (to == rel) {
 		return true;
-	}));
+	}
+	if (!Inside(to) || QFile::exists(Absolute(to))) {
+		return false;
+	}
+	if (rel == _current || _current.startsWith(rel + '/')) {
+		saveNow();
+	}
+	if (!QDir().rename(Absolute(rel), Absolute(to))) {
+		return false;
+	}
+	moved(rel, to);
+	return true;
+}
+
+bool Panel::move(const QString &from, const QString &toDir) {
+	const auto to = Join(toDir, NameOf(from));
+	if (!Inside(to) || QFile::exists(Absolute(to))) {
+		return false;
+	}
+	if (from == _current || _current.startsWith(from + '/')) {
+		saveNow();
+	}
+	if (!QDir().rename(Absolute(from), Absolute(to))) {
+		return false;
+	}
+	moved(from, to);
+	return true;
 }
 
 void Panel::remove(const QString &rel) {
@@ -1618,6 +2816,7 @@ void Panel::remove(const QString &rel) {
 					closeTab(i);
 				}
 			}
+			_tree->select(QString());
 			_tree->refresh();
 			close();
 		},
@@ -1637,18 +2836,21 @@ void Panel::moved(const QString &from, const QString &to) {
 	for (auto &tab : tabs) {
 		tab = map(tab);
 	}
-	const auto current = map(_current);
 	auto positions = base::flat_map<QString, std::pair<int, int>>();
 	for (const auto &[path, position] : _positions) {
 		positions.emplace(map(path), position);
 	}
 	_positions = std::move(positions);
+	const auto current = map(_current);
 	_tree->renamed(from, to);
 	if (current != _current) {
 		_current = current;
 		Current().current = current;
-		rememberCursor();
-		loadCurrent();
+		const auto watched = _fileWatcher.files();
+		if (!watched.isEmpty()) {
+			_fileWatcher.removePaths(watched);
+		}
+		_fileWatcher.addPath(Absolute(current));
 	}
 	SaveDelayed();
 	updateTabs();
@@ -1699,7 +2901,7 @@ int Host::layout(QRect area, bool chatShown, bool oneColumn) {
 			_floating->show();
 		}
 		_floating->moveToLeft(
-			_areaRight - _floating->width() - 4,
+			_areaRight - _floating->width() - st::notesRowMargin,
 			area.y());
 		_floating->raise();
 	} else {
@@ -1722,7 +2924,6 @@ int Host::layout(QRect area, bool chatShown, bool oneColumn) {
 	const auto minimal = st::notesColumnMinWidth;
 	const auto maximal = area.width() - st::columnMinimalWidthMain;
 	if (maximal < minimal) {
-		// No room for both: notes cover the chat until closed.
 		_resize = nullptr;
 		_panel->setCompact(true);
 		_panel->setGeometry(area);
@@ -1734,11 +2935,7 @@ int Host::layout(QRect area, bool chatShown, bool oneColumn) {
 		: st::notesColumnDefaultWidth;
 	const auto width = std::clamp(saved, minimal, maximal);
 	_panel->setCompact(true);
-	_panel->setGeometry(
-		_areaRight - width,
-		area.y(),
-		width,
-		area.height());
+	_panel->setGeometry(_areaRight - width, area.y(), width, area.height());
 	_panel->raise();
 	if (!_resize) {
 		_resize = base::make_unique_q<Ui::ResizeArea>(_parent);
