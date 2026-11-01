@@ -5,6 +5,7 @@
 #include "xogram/notes/notes_markdown.h"
 
 #include <QtCore/QRegularExpression>
+#include <QtCore/QUrl>
 
 namespace Xogram::Notes {
 namespace {
@@ -110,6 +111,60 @@ private:
 
 } // namespace
 
+bool IsImageName(const QString &name) {
+	static const auto extensions = QStringList{
+		u"png"_q, u"jpg"_q, u"jpeg"_q, u"gif"_q, u"webp"_q, u"bmp"_q,
+	};
+	const auto dot = name.lastIndexOf('.');
+	return (dot > 0) && extensions.contains(name.mid(dot + 1).toLower());
+}
+
+std::optional<ImageEmbed> FindImageEmbed(const QString &line) {
+	static const auto regex = QRegularExpression(
+		u"!\\[\\[([^\\]|#]+)(?:#[^\\]|]*)?(?:\\|([^\\]]*))?\\]\\]"
+		"|!\\[[^\\]]*\\]\\(<?([^)>]+?)>?(?:\\s+\"[^\"]*\")?\\)"_q);
+	if (!line.contains(u"!["_q)) {
+		return std::nullopt;
+	}
+	auto it = regex.globalMatch(line);
+	while (it.hasNext()) {
+		const auto m = it.next();
+		const auto wiki = !m.captured(1).isEmpty();
+		auto target = (wiki ? m.captured(1) : m.captured(3)).trimmed();
+		if (!wiki) {
+			target = QUrl::fromPercentEncoding(target.toUtf8());
+		}
+		if (!IsImageName(target)) {
+			continue;
+		}
+		return ImageEmbed{
+			.from = int(m.capturedStart()),
+			.length = int(m.capturedLength()),
+			.target = target,
+			.width = wiki ? m.captured(2).section('x', 0, 0).toInt() : 0,
+		};
+	}
+	return std::nullopt;
+}
+
+QStringList ImageEmbeds(const QString &markdown) {
+	auto result = QStringList();
+	auto inCode = false;
+	for (const auto &line : markdown.split('\n')) {
+		const auto trimmed = line.trimmed();
+		if (trimmed.startsWith(u"```"_q) || trimmed.startsWith(u"~~~"_q)) {
+			inCode = !inCode;
+		} else if (!inCode) {
+			auto rest = line;
+			while (const auto embed = FindImageEmbed(rest)) {
+				result.push_back(embed->target);
+				rest = rest.mid(embed->from + embed->length);
+			}
+		}
+	}
+	return result;
+}
+
 TextWithEntities MarkdownToTelegram(const QString &markdown) {
 	static const auto fence = QRegularExpression(u"^\\s*(```|~~~)\\s*(\\S*)"_q);
 	static const auto heading = QRegularExpression(u"^#{1,6}\\s+(.*)$"_q);
@@ -135,7 +190,17 @@ TextWithEntities MarkdownToTelegram(const QString &markdown) {
 			quoteStart = -1;
 		}
 	};
-	for (const auto &line : lines.split('\n')) {
+	for (auto line : lines.split('\n')) {
+		if (!inCode) {
+			auto embedded = false;
+			while (const auto embed = FindImageEmbed(line)) {
+				line.remove(embed->from, embed->length);
+				embedded = true;
+			}
+			if (embedded && line.trimmed().isEmpty()) {
+				continue; // the picture goes as a photo
+			}
+		}
 		if (const auto m = fence.match(line); m.hasMatch()) {
 			if (!inCode) {
 				closeQuote();

@@ -1057,7 +1057,8 @@ void PhotoEditorControls::showAnimated(
 	const auto buttonsLeft = (width() - _transformButtons->width()) / 2;
 	const auto buttonsTop = bottomButtonsTop();
 
-	const auto visibleBar = _transformButtons->isVisible()
+	// xogram: isHidden, so a mode set before the layer is shown works.
+	const auto visibleBar = !_transformButtons->isHidden()
 		? _transformButtons.get()
 		: _paintBottomButtons.get();
 

@@ -4,6 +4,7 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/notes/notes_panel.h"
 
+#include "xogram/notes/notes_drawing.h"
 #include "xogram/notes/notes_markdown.h"
 #include "xogram/notes/notes_reminders.h"
 #include "xogram/notes/notes_settings.h"
@@ -14,9 +15,14 @@
 #include "base/unixtime.h"
 #include "chat_helpers/compose/compose_show.h"
 #include "data/data_peer.h"
+#include "data/data_premium_limits.h"
 #include "data/data_session.h"
 #include "data/data_thread.h"
 #include "history/history.h"
+#include "storage/localimageloader.h"
+#include "storage/storage_media_prepare.h"
+#include "ui/chat/attach/attach_prepare.h"
+#include "ui/chat/attach/attach_send_files_way.h"
 #include "history/view/history_view_schedule_box.h"
 #include "main/main_session.h"
 #include "menu/menu_send.h"
@@ -48,11 +54,17 @@
 #include "styles/style_window.h"
 
 #include <QtCore/QDir>
+#include <QtCore/QDirIterator>
 #include <QtCore/QFileSystemWatcher>
 #include <QtCore/QMimeData>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSaveFile>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
+#include <QtGui/QClipboard>
 #include <QtGui/QDesktopServices>
+#include <QtGui/QImageReader>
+#include <QtGui/QAbstractTextDocumentLayout>
 #include <QtGui/QSyntaxHighlighter>
 #include <QtGui/QTextBlock>
 #include <QtWidgets/QApplication>
@@ -510,6 +522,7 @@ enum class Format {
 	Quote,
 	CodeBlock,
 	Reminder, // handled by the panel, it needs a box
+	Drawing, // same
 };
 
 [[nodiscard]] const QRegularExpression &ListPrefix() {
@@ -717,7 +730,8 @@ void ApplyFormat(not_null<QTextEdit*> editor, Format format) {
 	case Format::Code: ToggleInline(editor, u"`"_q); break;
 	case Format::Link: InsertLink(editor); break;
 	case Format::CodeBlock: InsertCodeBlock(editor); break;
-	case Format::Reminder: return;
+	case Format::Reminder:
+	case Format::Drawing: return;
 	case Format::Heading:
 	case Format::Bullet:
 	case Format::Numbered:
@@ -741,11 +755,86 @@ public:
 
 	Fn<void()> saveRequested;
 	Fn<void(Format)> formatRequested;
+	Fn<QString(const QString &target)> resolveImage;
+	Fn<void(const QString &path, QPoint global)> imageClicked;
+	Fn<bool(const QMimeData *data)> insertImages;
 
 	void load(const QString &text) {
 		setPlainText(text);
 		applyLineHeight();
+		refreshEmbeds(true);
 		document()->clearUndoRedoStacks();
+	}
+
+	[[nodiscard]] bool updatingFormats() const {
+		return _updatingFormats;
+	}
+
+	void setImageColors(QColor border) {
+		_imageBorder = border;
+		viewport()->update();
+	}
+
+	void dropImageCache(const QString &path = QString()) {
+		if (path.isEmpty()) {
+			_images.clear();
+		} else {
+			_images.remove(path);
+		}
+		refreshEmbeds(false);
+		viewport()->update();
+	}
+
+	// Pictures are drawn in the space below their line: the line gets
+	// a bottom margin, the Markdown text itself stays untouched.
+	void refreshEmbeds(bool loading) {
+		_embedsQueued = false;
+		auto embeds = std::vector<Embed>();
+		auto cursor = QTextCursor(document());
+		auto started = false;
+		auto inCode = false;
+		_updatingFormats = true;
+		for (auto block = document()->begin(); block.isValid(); block = block.next()) {
+			const auto text = block.text();
+			const auto trimmed = text.trimmed();
+			if (trimmed.startsWith(u"```"_q) || trimmed.startsWith(u"~~~"_q)) {
+				inCode = !inCode;
+			}
+			auto margin = 0;
+			if (!inCode && resolveImage) {
+				if (const auto embed = FindImageEmbed(text)) {
+					const auto path = resolveImage(embed->target);
+					const auto size = path.isEmpty()
+						? QSize()
+						: displaySize(path, embed->width);
+					if (!size.isEmpty()) {
+						margin = size.height() + 2 * st::notesImageSkip;
+						embeds.push_back({ block.blockNumber(), path, size });
+					}
+				}
+			}
+			if (int(block.blockFormat().bottomMargin()) != margin) {
+				if (!started) {
+					started = true;
+					// Joined to the edit that added the picture, so a single
+					// undo removes both and the undo history stays clean.
+					if (!loading && document()->availableUndoSteps() > 0) {
+						cursor.joinPreviousEditBlock();
+					} else {
+						cursor.beginEditBlock();
+					}
+				}
+				auto format = QTextBlockFormat();
+				format.setBottomMargin(margin);
+				QTextCursor(block).mergeBlockFormat(format);
+			}
+		}
+		if (started) {
+			cursor.endEditBlock();
+		}
+		_updatingFormats = false;
+		_embeds = std::move(embeds);
+		viewport()->update();
 	}
 
 	void setSideMargin(int side) {
@@ -755,14 +844,102 @@ public:
 	}
 
 	void applyLineHeight() {
+		_updatingFormats = true;
 		auto cursor = QTextCursor(document());
 		cursor.select(QTextCursor::Document);
 		auto format = QTextBlockFormat();
 		format.setLineHeight(kLineHeight, QTextBlockFormat::ProportionalHeight);
 		cursor.mergeBlockFormat(format);
+		_updatingFormats = false;
+	}
+
+	void queueEmbeds() {
+		if (!_embedsQueued) {
+			_embedsQueued = true;
+			crl::on_main(this, [=] {
+				if (_embedsQueued) {
+					refreshEmbeds(false);
+				}
+			});
+		}
 	}
 
 protected:
+	void paintEvent(QPaintEvent *e) override {
+		QTextEdit::paintEvent(e);
+		_imageRects.clear();
+		if (_embeds.empty()) {
+			return;
+		}
+		auto p = QPainter(viewport());
+		auto hq = PainterHighQualityEnabler(p);
+		const auto layout = document()->documentLayout();
+		const auto shift = QPoint(
+			-horizontalScrollBar()->value(),
+			-verticalScrollBar()->value());
+		const auto clip = e->rect();
+		const auto skip = st::notesImageSkip;
+		const auto radius = st::notesImageRadius;
+		for (const auto &embed : _embeds) {
+			const auto block = document()->findBlockByNumber(embed.block);
+			if (!block.isValid()) {
+				continue;
+			}
+			const auto rect = layout->blockBoundingRect(block).toRect().translated(shift);
+			auto size = embed.size;
+			const auto available = rect.width();
+			if (size.width() > available && available > 0) {
+				size = QSize(
+					available,
+					std::max(1, size.height() * available / size.width()));
+			}
+			// The bounding rect ends with the text, the margin follows it.
+			const auto target = QRect(
+				QPoint(rect.x(), rect.y() + rect.height() + skip),
+				size);
+			if (!target.intersects(clip)) {
+				_imageRects.emplace_back(target, embed.path);
+				continue;
+			}
+			const auto &image = scaledImage(embed.path, size);
+			if (image.isNull()) {
+				continue;
+			}
+			auto path = QPainterPath();
+			path.addRoundedRect(target, radius, radius);
+			p.save();
+			p.setClipPath(path);
+			p.drawImage(target, image);
+			p.restore();
+			if (_imageBorder.isValid()) {
+				p.setPen(QPen(_imageBorder, st::lineWidth));
+				p.setBrush(Qt::NoBrush);
+				p.drawRoundedRect(target, radius, radius);
+			}
+			_imageRects.emplace_back(target, embed.path);
+		}
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		if (e->button() == Qt::LeftButton && imageClicked) {
+			for (const auto &[rect, path] : _imageRects) {
+				if (rect.contains(e->pos())) {
+					imageClicked(path, e->globalPosition().toPoint());
+					return;
+				}
+			}
+		}
+		QTextEdit::mousePressEvent(e);
+	}
+
+	void mouseMoveEvent(QMouseEvent *e) override {
+		QTextEdit::mouseMoveEvent(e);
+		const auto over = ranges::any_of(_imageRects, [&](const auto &pair) {
+			return pair.first.contains(e->pos());
+		});
+		viewport()->setCursor(over ? Qt::PointingHandCursor : Qt::IBeamCursor);
+	}
+
 	void keyPressEvent(QKeyEvent *e) override {
 		const auto mods = e->modifiers() & ~Qt::KeypadModifier;
 		const auto key = e->key();
@@ -788,11 +965,13 @@ protected:
 				return;
 			}
 		} else if (mods == (Qt::ControlModifier | Qt::ShiftModifier)
-			&& (key == Qt::Key_X || key == Qt::Key_R)
+			&& (key == Qt::Key_X || key == Qt::Key_R || key == Qt::Key_D)
 			&& formatRequested) {
 			formatRequested((key == Qt::Key_X)
 				? Format::Strike
-				: Format::Reminder);
+				: (key == Qt::Key_R)
+				? Format::Reminder
+				: Format::Drawing);
 			return;
 		}
 		if ((key == Qt::Key_Return || key == Qt::Key_Enter)
@@ -807,13 +986,77 @@ protected:
 		QTextEdit::keyPressEvent(e);
 	}
 
+	bool canInsertFromMimeData(const QMimeData *source) const override {
+		return source->hasImage() || QTextEdit::canInsertFromMimeData(source);
+	}
+
 	void insertFromMimeData(const QMimeData *source) override {
-		if (source->hasText()) {
+		if (insertImages && insertImages(source)) {
+			return;
+		} else if (source->hasText()) {
 			insertPlainText(source->text());
 		}
 	}
 
 private:
+	struct Embed {
+		int block = 0;
+		QString path;
+		QSize size;
+	};
+	struct CachedImage {
+		qint64 modified = 0;
+		QSize natural;
+		QImage scaled;
+	};
+
+	CachedImage &cached(const QString &path) {
+		auto &result = _images[path];
+		const auto modified = QFileInfo(path).lastModified().toMSecsSinceEpoch();
+		if (result.modified != modified) {
+			result = CachedImage{
+				.modified = modified,
+				.natural = QImageReader(path).size(),
+			};
+		}
+		return result;
+	}
+
+	[[nodiscard]] QSize displaySize(const QString &path, int width) {
+		const auto natural = cached(path).natural;
+		if (natural.isEmpty()) {
+			return QSize();
+		}
+		const auto maxWidth = width ? width : st::notesImageMaxWidth;
+		auto w = std::min(natural.width(), maxWidth);
+		auto h = std::max(1, natural.height() * w / natural.width());
+		if (h > st::notesImageMaxHeight) {
+			h = st::notesImageMaxHeight;
+			w = std::max(1, natural.width() * h / natural.height());
+		}
+		return QSize(w, h);
+	}
+
+	[[nodiscard]] const QImage &scaledImage(const QString &path, QSize size) {
+		auto &entry = cached(path);
+		const auto ratio = style::DevicePixelRatio();
+		if (entry.scaled.size() != size * ratio) {
+			auto reader = QImageReader(path);
+			reader.setAutoTransform(true);
+			reader.setScaledSize(size * ratio);
+			entry.scaled = reader.read();
+			entry.scaled.setDevicePixelRatio(ratio);
+		}
+		return entry.scaled;
+	}
+
+	std::vector<Embed> _embeds;
+	std::vector<std::pair<QRect, QString>> _imageRects;
+	base::flat_map<QString, CachedImage> _images;
+	QColor _imageBorder;
+	bool _updatingFormats = false;
+	bool _embedsQueued = false;
+
 	// Enter inside a list item starts the next item, on an empty item it
 	// ends the list, the way Obsidian does.
 	bool continueList() {
@@ -1975,6 +2218,7 @@ struct ToolSpec {
 		{ Format::Numbered, &st::notesIconFmtNumbered, u"Numbered list"_q },
 		{ Format::Check, &st::notesIconFmtChecklist, u"Checklist (Ctrl+L)"_q },
 		{ Format::Reminder, &st::notesIconAlarm, u"Reminder (Ctrl+Shift+R)"_q },
+		{ Format::Drawing, &st::notesIconFmtDraw, u"Drawing (Ctrl+Shift+D)"_q },
 		{ Format::Quote, &st::notesIconFmtQuote, u"Quote"_q },
 		{ Format::CodeBlock, &st::notesIconFmtCodeblock, u"Code block"_q },
 	};
@@ -2044,6 +2288,14 @@ private:
 		const QString &before,
 		const QString &after);
 	void applyFormat(Format format);
+	[[nodiscard]] QString attachmentsDir() const;
+	[[nodiscard]] QString resolveImage(const QString &target);
+	[[nodiscard]] QString saveAttachment(const QString &name, const QImage &image);
+	bool insertImages(const QMimeData *data);
+	void insertEmbeds(const QStringList &names);
+	void newDrawing();
+	void editDrawing(const QString &path);
+	void showImageMenu(const QString &path, QPoint global);
 	[[nodiscard]] QString textToSend() const;
 	void chooseAndSend(bool scheduled);
 	void schedule(not_null<Data::Thread*> thread, const QString &markdown);
@@ -2085,6 +2337,7 @@ private:
 	Highlighter *_highlighter = nullptr;
 
 	QString _current;
+	base::flat_map<QString, QString> _resolved;
 	int _cursorBlock = -1;
 	bool _dirty = false;
 	bool _loading = false;
@@ -2171,6 +2424,23 @@ Panel::Panel(
 	_editor->formatRequested = [=](Format format) {
 		applyFormat(format);
 	};
+	_editor->resolveImage = [=](const QString &target) {
+		return resolveImage(target);
+	};
+	_editor->imageClicked = [=](const QString &path, QPoint global) {
+		showImageMenu(path, global);
+	};
+	_editor->insertImages = [=](const QMimeData *data) {
+		return insertImages(data);
+	};
+	QObject::connect(
+		_editor->document(),
+		&QTextDocument::contentsChange,
+		[=](int, int removed, int added) {
+			if (!_editor->updatingFormats() && (removed || added)) {
+				_editor->queueEmbeds();
+			}
+		});
 	QObject::connect(_editor, &QTextEdit::cursorPositionChanged, [=] {
 		const auto block = _editor->textCursor().blockNumber();
 		if (block != _cursorBlock) {
@@ -2182,7 +2452,7 @@ Panel::Panel(
 	});
 	_highlighter = new Highlighter(_editor->document());
 	QObject::connect(_editor, &QTextEdit::textChanged, [=] {
-		if (_loading || _current.isEmpty()) {
+		if (_loading || _current.isEmpty() || _editor->updatingFormats()) {
 			return;
 		}
 		_dirty = true;
@@ -2376,6 +2646,7 @@ void Panel::applyAppearance() {
 		QFontMetricsF(_editor->font()).horizontalAdvance(' ') * 4);
 	_editor->setPlaceholderText(u"Start writing…"_q);
 	_highlighter->setStyle(_colors, size);
+	_editor->setImageColors(_colors.line);
 
 	_title->setFont(TitleFont(size));
 	auto titlePalette = _title->palette();
@@ -2734,6 +3005,7 @@ void Panel::loadCurrent() {
 	_dirty = false;
 	_loading = true;
 	_cursorBlock = -1;
+	_resolved.clear();
 	if (_current.isEmpty()) {
 		_editor->load(QString());
 		_loading = false;
@@ -2933,16 +3205,61 @@ void Panel::send(
 		const QString &markdown,
 		Api::SendOptions options) {
 	const auto text = MarkdownToTelegram(markdown);
-	if (text.text.trimmed().isEmpty()) {
+	auto images = QStringList();
+	for (const auto &target : ImageEmbeds(markdown)) {
+		const auto path = resolveImage(target);
+		if (!path.isEmpty() && !images.contains(path)) {
+			images.push_back(path);
+		}
+	}
+	const auto hasText = !text.text.trimmed().isEmpty();
+	if (!hasText && images.isEmpty()) {
 		return;
 	}
-	auto message = Api::MessageToSend(Api::SendAction(thread, options));
-	message.textWithTags = TextWithTags{
+	const auto session = &thread->session();
+	const auto tags = TextWithTags{
 		text.text,
 		TextUtilities::ConvertEntitiesToTextTags(text.entities),
 	};
-	message.webPage.removed = true;
-	thread->session().api().sendMessage(std::move(message));
+	auto groups = std::vector<Ui::PreparedGroup>();
+	if (!images.isEmpty()) {
+		auto list = Storage::PrepareMediaList(
+			images,
+			st::sendMediaPreviewSize,
+			session->premium());
+		if (list.error == Ui::PreparedList::Error::None) {
+			auto way = Ui::SendFilesWay();
+			way.setGroupFiles(true);
+			way.setSendImagesAsPhotos(true);
+			groups = Ui::DivideByGroups(std::move(list), way, false);
+		}
+	}
+	// Short text rides as the caption of a single album, long text goes
+	// first as its own message.
+	const auto asCaption = hasText
+		&& groups.size() == 1
+		&& !groups.front().list.files.empty()
+		&& text.text.size()
+			<= Data::PremiumLimits(session).captionLengthCurrent();
+	if (hasText && !asCaption) {
+		auto message = Api::MessageToSend(Api::SendAction(thread, options));
+		message.textWithTags = tags;
+		message.webPage.removed = true;
+		session->api().sendMessage(std::move(message));
+	}
+	if (asCaption) {
+		groups.front().list.files.front().caption = tags;
+	}
+	for (auto &group : groups) {
+		const auto album = (group.type != Ui::AlbumType::None)
+			? std::make_shared<SendingAlbum>()
+			: nullptr;
+		session->api().sendFiles(
+			std::move(group.list),
+			SendMediaType::Photo,
+			album,
+			Api::SendAction(thread, options));
+	}
 	const auto name = thread->peer()->isSelf()
 		? u"Saved Messages"_q
 		: thread->peer()->name();
@@ -2951,9 +3268,216 @@ void Panel::send(
 		: u"Sent to %1"_q.arg(name));
 }
 
+// Obsidian keeps new pictures where .obsidian/app.json says, we follow it.
+QString Panel::attachmentsDir() const {
+	auto setting = u"attachments"_q;
+	auto file = QFile(QDir(Folder()).filePath(u".obsidian/app.json"_q));
+	if (file.open(QIODevice::ReadOnly)) {
+		const auto value = QJsonDocument::fromJson(file.readAll()).object()
+			.value(u"attachmentFolderPath"_q).toString();
+		if (!value.isEmpty()) {
+			setting = value;
+		}
+	}
+	if (setting == u"/"_q) {
+		return QString();
+	} else if (setting == u"./"_q || setting == u"."_q) {
+		return ParentOf(_current);
+	} else if (setting.startsWith(u"./"_q)) {
+		return Join(ParentOf(_current), setting.mid(2));
+	}
+	return setting;
+}
+
+QString Panel::resolveImage(const QString &target) {
+	if (const auto i = _resolved.find(target); i != end(_resolved)) {
+		return i->second;
+	}
+	const auto exists = [](const QString &rel) {
+		return !rel.isEmpty() && Inside(rel) && QFile::exists(Absolute(rel));
+	};
+	auto result = QString();
+	const auto clean = QDir::cleanPath(target);
+	for (const auto &rel : {
+			clean,
+			Join(ParentOf(_current), clean),
+			Join(attachmentsDir(), clean) }) {
+		if (exists(rel)) {
+			result = Absolute(rel);
+			break;
+		}
+	}
+	if (result.isEmpty()) {
+		// "![[name.png]]" may point anywhere in the vault, like in Obsidian.
+		const auto name = NameOf(clean);
+		auto it = QDirIterator(
+			Folder(),
+			{ name },
+			QDir::Files,
+			QDirIterator::Subdirectories);
+		const auto base = QDir(Folder());
+		while (it.hasNext()) {
+			const auto path = it.next();
+			const auto rel = base.relativeFilePath(path);
+			if (!rel.startsWith('.') && !rel.contains(u"/."_q)) {
+				result = path;
+				break;
+			}
+		}
+	}
+	_resolved.emplace(target, result);
+	return result;
+}
+
+QString Panel::saveAttachment(const QString &name, const QImage &image) {
+	const auto dir = attachmentsDir();
+	QDir().mkpath(Absolute(dir));
+	const auto dot = name.lastIndexOf('.');
+	const auto unique = UniqueName(dir, name.left(dot), name.mid(dot));
+	const auto rel = Join(dir, unique);
+	if (!image.save(Absolute(rel), "PNG")) {
+		_controller->showToast(u"Could not save the picture."_q);
+		return QString();
+	}
+	_resolved.clear();
+	return unique;
+}
+
+bool Panel::insertImages(const QMimeData *data) {
+	if (_current.isEmpty()) {
+		return false;
+	}
+	auto names = QStringList();
+	if (data->hasUrls()) {
+		const auto dir = attachmentsDir();
+		for (const auto &url : data->urls()) {
+			const auto path = url.toLocalFile();
+			if (path.isEmpty() || !IsImageName(path)) {
+				continue;
+			}
+			const auto info = QFileInfo(path);
+			const auto inside = QDir(Folder()).relativeFilePath(
+				info.absoluteFilePath());
+			if (!inside.startsWith(u".."_q) && Inside(inside)) {
+				names.push_back(info.fileName()); // already in the vault
+				continue;
+			}
+			QDir().mkpath(Absolute(dir));
+			const auto unique = UniqueName(
+				dir,
+				info.completeBaseName(),
+				u"."_q + info.suffix());
+			if (QFile::copy(path, Absolute(Join(dir, unique)))) {
+				names.push_back(unique);
+			}
+		}
+	}
+	if (names.isEmpty() && data->hasImage()) {
+		const auto image = qvariant_cast<QImage>(data->imageData());
+		if (!image.isNull()) {
+			const auto name = saveAttachment(
+				u"Pasted image %1.png"_q.arg(
+					QDateTime::currentDateTime().toString(
+						u"yyyyMMddHHmmss"_q)),
+				image);
+			if (!name.isEmpty()) {
+				names.push_back(name);
+			}
+		}
+	}
+	if (names.isEmpty()) {
+		return false;
+	}
+	_resolved.clear();
+	insertEmbeds(names);
+	return true;
+}
+
+void Panel::insertEmbeds(const QStringList &names) {
+	auto lines = QStringList();
+	for (const auto &name : names) {
+		lines.push_back(u"![["_q + name + u"]]"_q);
+	}
+	auto cursor = _editor->textCursor();
+	cursor.clearSelection();
+	cursor.beginEditBlock();
+	if (cursor.block().text().trimmed().isEmpty()) {
+		cursor.movePosition(QTextCursor::StartOfBlock);
+		cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+		cursor.insertText(lines.join('\n'));
+	} else {
+		cursor.movePosition(QTextCursor::EndOfBlock);
+		cursor.insertText(u"\n"_q + lines.join('\n'));
+	}
+	cursor.insertText(u"\n"_q);
+	cursor.endEditBlock();
+	_editor->setTextCursor(cursor);
+	_editor->ensureCursorVisible();
+	_editor->setFocus();
+}
+
+void Panel::newDrawing() {
+	if (_current.isEmpty()) {
+		return;
+	}
+	OpenDrawing(this, _controller, BlankCanvas(), crl::guard(this, [=](
+			QImage image) {
+		const auto name = saveAttachment(
+			u"Drawing %1.png"_q.arg(
+				QDateTime::currentDateTime().toString(
+					u"yyyy-MM-dd HHmmss"_q)),
+			image);
+		if (!name.isEmpty()) {
+			insertEmbeds({ name });
+		}
+	}));
+}
+
+void Panel::editDrawing(const QString &path) {
+	auto reader = QImageReader(path);
+	reader.setAutoTransform(true);
+	auto image = reader.read();
+	if (image.isNull()) {
+		return;
+	}
+	OpenDrawing(this, _controller, std::move(image), crl::guard(this, [=](
+			QImage result) {
+		auto file = QSaveFile(path);
+		const auto format = QFileInfo(path).suffix().toLower().toUtf8();
+		if (file.open(QIODevice::WriteOnly)
+			&& result.save(&file, format.constData())
+			&& file.commit()) {
+			_editor->dropImageCache(path);
+		} else {
+			_controller->showToast(u"Could not save the picture."_q);
+		}
+	}));
+}
+
+void Panel::showImageMenu(const QString &path, QPoint global) {
+	_menu = base::make_unique_q<Ui::PopupMenu>(
+		this,
+		st::popupMenuWithIcons);
+	_menu->addAction(u"Draw on it"_q, crl::guard(this, [=] {
+		editDrawing(path);
+	}), &st::menuIconDraw);
+	_menu->addAction(u"Open"_q, [=] {
+		QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+	}, &st::menuIconPhoto);
+	_menu->addAction(u"Copy"_q, [=] {
+		QGuiApplication::clipboard()->setImage(QImage(path));
+	}, &st::menuIconCopy);
+	_menu->addAction(u"Show in folder"_q, [=] {
+		File::ShowInFolder(path);
+	}, &st::menuIconShowInFolder);
+	_menu->popup(global);
+}
+
 void Panel::applyFormat(Format format) {
 	if (format == Format::Reminder) {
 		addReminder();
+	} else if (format == Format::Drawing) {
+		newDrawing();
 	} else {
 		ApplyFormat(_editor, format);
 	}

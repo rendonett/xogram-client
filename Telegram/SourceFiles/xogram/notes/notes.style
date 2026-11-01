@@ -86,6 +86,7 @@ notesIconNotesFile: icon {{ "xogram/notes_file-20x20", menuIconFg }};
 notesIconNotesNew: icon {{ "xogram/notes_new-20x20", menuIconFg }};
 notesIconNotesTree: icon {{ "xogram/notes_tree-20x20", menuIconFg }};
 notesIconAlarm: icon {{ "xogram/notes_alarm-20x20", menuIconFg }};
+notesIconFmtDraw: icon {{ "xogram/fmt_draw-20x20", menuIconFg }};
 
 notesToolButtonSize: 30px;
 notesToolbarHeight: 38px;
@@ -130,3 +131,8 @@ notesThemeCardPadding: margins(10px, 8px, 10px, 8px);
 notesThemeNameFont: font(13px semibold);
 notesThemeSampleFont: font(15px semibold);
 notesThemeCheckSize: 18px;
+
+notesImageMaxWidth: 520px;
+notesImageMaxHeight: 420px;
+notesImageSkip: 8px;
+notesImageRadius: 8px;

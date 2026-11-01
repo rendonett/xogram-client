@@ -430,6 +430,13 @@ PhotoEditor::PhotoEditor(
 				.mode = PhotoEditorMode::Mode::Transform,
 				.action = PhotoEditorMode::Action::Save,
 			};
+			if (data.paintOnly) {
+				_mode = PhotoEditorMode{
+					.mode = PhotoEditorMode::Mode::Out,
+					.action = PhotoEditorMode::Action::Save,
+				};
+				save();
+			}
 		} else if (mode == PhotoEditorMode::Mode::Transform) {
 			_mode = PhotoEditorMode{
 				.mode = PhotoEditorMode::Mode::Out,
@@ -447,6 +454,13 @@ PhotoEditor::PhotoEditor(
 				.mode = PhotoEditorMode::Mode::Transform,
 				.action = PhotoEditorMode::Action::Discard,
 			};
+			if (data.paintOnly) {
+				_mode = PhotoEditorMode{
+					.mode = PhotoEditorMode::Mode::Out,
+					.action = PhotoEditorMode::Action::Discard,
+				};
+				_cancel.fire({});
+			}
 		} else if (mode == PhotoEditorMode::Mode::Transform) {
 			_mode = PhotoEditorMode{
 				.mode = PhotoEditorMode::Mode::Out,
@@ -557,6 +571,19 @@ PhotoEditor::PhotoEditor(
 		_colorPicker->setColor(brush.color);
 		_colorPicker->setToolSelectionVisible(true);
 	}, lifetime());
+
+	if (data.paintOnly) {
+		// Paint mode needs the laid out canvas.
+		_content->innerRect(
+		) | rpl::filter([](QRect inner) {
+			return !inner.isEmpty();
+		}) | rpl::take(1) | rpl::on_next([=] {
+			_mode = PhotoEditorMode{
+				.mode = PhotoEditorMode::Mode::Paint,
+				.action = PhotoEditorMode::Action::None,
+			};
+		}, lifetime());
+	}
 }
 
 void PhotoEditor::keyPressEvent(QKeyEvent *e) {

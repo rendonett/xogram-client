@@ -45,6 +45,7 @@ struct EditorData {
 	bool fixedCrop = false;
 	bool forOtherUser = false;
 	bool composeAnimated = false;
+	bool paintOnly = false; // xogram: notes drawings skip the crop step
 };
 
 struct PhotoModifications {

@@ -8,6 +8,18 @@ namespace Xogram::Notes {
 
 // Markdown (Obsidian flavour) to Telegram formatting: headings become bold,
 // lists get bullets and checkboxes, [[links]] become plain text.
+// Image embeds are left out, ImageEmbeds() lists them for sending.
 [[nodiscard]] TextWithEntities MarkdownToTelegram(const QString &markdown);
+
+// "![[Drawing.png]]", "![[photo.jpg|300]]" or "![alt](path/to/image.png)".
+struct ImageEmbed {
+	int from = 0;
+	int length = 0;
+	QString target; // as written: a file name or a path
+	int width = 0; // "|300", 0 if not set
+};
+[[nodiscard]] bool IsImageName(const QString &name);
+[[nodiscard]] std::optional<ImageEmbed> FindImageEmbed(const QString &line);
+[[nodiscard]] QStringList ImageEmbeds(const QString &markdown);
 
 } // namespace Xogram::Notes
