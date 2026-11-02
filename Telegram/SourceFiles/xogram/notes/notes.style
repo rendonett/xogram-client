@@ -88,6 +88,8 @@ notesIconNotesTree: icon {{ "xogram/notes_tree-20x20", menuIconFg }};
 notesIconAlarm: icon {{ "xogram/notes_alarm-20x20", menuIconFg }};
 notesIconFmtDraw: icon {{ "xogram/fmt_draw-20x20", menuIconFg }};
 notesIconNotesSearch: icon {{ "xogram/notes_search-20x20", menuIconFg }};
+notesIconGraph: icon {{ "xogram/notes_graph-20x20", menuIconFg }};
+notesMenuGraph: icon {{ "xogram/notes_graph-24x24", menuIconColor }};
 notesIconAi: icon {{ "xogram/notes_ai-20x20", menuIconFg }};
 notesMenuAi: icon {{ "xogram/notes_ai-24x24", menuIconColor }};
 notesIconAiClear: icon {{ "xogram/notes_ai_clear-20x20", menuIconFg }};

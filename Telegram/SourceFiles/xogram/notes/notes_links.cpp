@@ -266,6 +266,64 @@ std::vector<SearchHit> Backlinks(const QString &rel, const TextOf &textOf) {
 	return result;
 }
 
+NoteRefs CollectRefs(const QString &text) {
+	auto result = NoteRefs();
+	static const auto markdown = QRegularExpression(
+		u"(?<!!)\\[[^\\]]*\\]\\(<?([^)>]+?\\.md)(?:#[^)>]*)?>?\\)"_q,
+		QRegularExpression::CaseInsensitiveOption);
+	ForEachLine(text, [&](int, const QString &line) {
+		for (const auto &link : FindWikiLinks(line)) {
+			if (!link.target.isEmpty()) {
+				result.links.push_back(link.target);
+			}
+		}
+		if (line.contains(u"]("_q)) {
+			auto it = markdown.globalMatch(line);
+			while (it.hasNext()) {
+				const auto target = it.next().captured(1);
+				if (!target.contains(u"://"_q)) {
+					result.links.push_back(
+						QUrl::fromPercentEncoding(target.toUtf8()));
+				}
+			}
+		}
+		if (line.contains('#')) {
+			auto it = TagRegex().globalMatch(line);
+			while (it.hasNext()) {
+				result.tags.push_back(it.next().captured().toLower());
+			}
+		}
+	});
+	result.links.removeDuplicates();
+	result.tags.removeDuplicates();
+	return result;
+}
+
+NoteIndex::NoteIndex(const QStringList &all) {
+	for (const auto &rel : all) {
+		_byPath.emplace(rel.toLower(), rel);
+		_byTitle.emplace(NoteTitle(rel).toLower(), rel);
+	}
+}
+
+QString NoteIndex::resolve(const QString &target) const {
+	auto clean = QDir::cleanPath(target.trimmed());
+	if (clean.isEmpty() || clean.startsWith(u".."_q)) {
+		return QString();
+	}
+	if (!clean.endsWith(u".md"_q, Qt::CaseInsensitive)) {
+		clean += u".md"_q;
+	}
+	if (const auto i = _byPath.find(clean.toLower()); i != end(_byPath)) {
+		return i->second;
+	}
+	const auto title = NoteTitle(clean).toLower();
+	if (const auto i = _byTitle.find(title); i != end(_byTitle)) {
+		return i->second;
+	}
+	return QString();
+}
+
 std::optional<QString> RenameLinks(
 		const QString &text,
 		const QString &oldTitle,

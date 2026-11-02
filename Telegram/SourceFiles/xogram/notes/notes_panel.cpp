@@ -7,6 +7,7 @@
 #include "xogram/notes/notes_ai.h"
 #include "xogram/notes/notes_ai_panel.h"
 #include "xogram/notes/notes_drawing.h"
+#include "xogram/notes/notes_graph.h"
 #include "xogram/notes/notes_links.h"
 #include "xogram/notes/notes_markdown.h"
 #include "xogram/notes/notes_reminders.h"
@@ -814,6 +815,7 @@ public:
 	Fn<void(LinkHit)> linkActivated;
 	Fn<bool(int key)> suggestKey; // true if the link suggestions took it
 	Fn<void()> searchRequested;
+	Fn<void()> graphRequested;
 
 	void load(const QString &text) {
 		setPlainText(text);
@@ -1047,6 +1049,12 @@ protected:
 			&& key == Qt::Key_F
 			&& searchRequested) {
 			searchRequested();
+			return;
+		}
+		if (mods == Qt::ControlModifier
+			&& key == Qt::Key_G
+			&& graphRequested) {
+			graphRequested();
 			return;
 		}
 		if (e->matches(QKeySequence::Save)) {
@@ -2698,6 +2706,8 @@ private:
 	void showAlignMenu();
 	void showMoreMenu();
 	void toggleAi(bool shown);
+	void toggleGraph(bool shown);
+	[[nodiscard]] GraphColors graphColors() const;
 	[[nodiscard]] AiContext aiContext();
 	[[nodiscard]] AiColors aiColors() const;
 	void applyAlignment(Qt::Alignment alignment);
@@ -2737,6 +2747,8 @@ private:
 	ToolButton *_toolsMore = nullptr;
 	ToolButton *_aiTool = nullptr;
 	base::unique_qptr<AiPanel> _ai;
+	object_ptr<ToolButton> _graphButton = { nullptr };
+	base::unique_qptr<GraphView> _graph;
 
 	// Search sidebar, [[link]] suggestions.
 	void setSearchMode(bool enabled, const QString &query = QString());
@@ -2808,6 +2820,11 @@ Panel::Panel(
 	_new->setToolTip(u"New note"_q);
 	_send->setToolTip(u"Send the note (or the selected text) to a chat"_q);
 	_send->setClickedCallback([=] { showSendMenu(); });
+	_graphButton.create(this, st::notesIconGraph, st::notesHeaderButtonSize);
+	_graphButton->setToolTip(u"Graph of linked notes (Ctrl+G)"_q);
+	_graphButton->setClickedCallback([=] {
+		toggleGraph(!_graph || _graph->isHidden());
+	});
 	_reminders->setToolTip(u"Reminders"_q);
 	_reminders->setClickedCallback([=] { showReminders(); });
 	_settings->setToolTip(u"Notes settings"_q);
@@ -2898,6 +2915,7 @@ Panel::Panel(
 		return !_suggest->isHidden() && _suggest->key(key);
 	};
 	_editor->searchRequested = [=] { setSearchMode(true); };
+	_editor->graphRequested = [=] { toggleGraph(true); };
 	QObject::connect(_editor, &QTextEdit::cursorPositionChanged, [=] {
 		updateSuggest();
 	});
@@ -3155,6 +3173,10 @@ void Panel::applyAppearance() {
 	if (_ai) {
 		_ai->setColors(aiColors());
 	}
+	if (_graph) {
+		_graph->setColors(graphColors());
+	}
+	_graphButton->setColors(_colors.sub, _colors.fg, _colors.rowOver);
 	_treeToggle->setActive(treeShown());
 	_emptyNote->setColors(
 		_colors.accent,
@@ -3203,6 +3225,13 @@ void Panel::updateGeometries() {
 			+ (tree ? 0 : _new->width())
 			+ (_current.isEmpty() ? 0 : _send->width()),
 		buttonTop);
+	_graphButton->moveToRight(
+		rightButtons
+			+ (tree ? 0 : _new->width())
+			+ (_current.isEmpty() ? 0 : _send->width())
+			+ _reminders->width(),
+		buttonTop);
+	_graphButton->setActive(_graph && !_graph->isHidden());
 	_treeScroll->setVisible(tree && !_searchMode);
 	_searchScroll->setVisible(tree && _searchMode);
 	_searchField->setVisible(tree && _searchMode);
@@ -3248,6 +3277,13 @@ void Panel::updateGeometries() {
 		_ai->raise();
 	}
 	const auto contentWidth = std::max(width() - contentX - aiWidth, 0);
+	if (_graph && !_graph->isHidden()) {
+		_graph->setGeometry(contentX, header, contentWidth, height() - header);
+		_graph->raise();
+		if (aiShown) {
+			_ai->raise();
+		}
+	}
 	const auto tabsShown = !Current().tabs.isEmpty();
 	_tabs->setVisible(tabsShown);
 	auto top = header;
@@ -3479,6 +3515,9 @@ void Panel::open(const QString &rel) {
 	SaveDelayed();
 	updateTabs();
 	loadCurrent();
+	if (_graph) {
+		_graph->setCurrent(rel);
+	}
 	if (_searchMode && _searchField->text().trimmed().isEmpty()) {
 		_searchTimer.callOnce(0);
 	}
@@ -4043,6 +4082,11 @@ void Panel::showMoreMenu() {
 	if (hidden) {
 		_menu->addSeparator();
 	}
+	const auto graphOpen = _graph && !_graph->isHidden();
+	_menu->addAction(
+		graphOpen ? u"Close the graph"_q : u"Graph view"_q,
+		crl::guard(this, [=] { toggleGraph(!graphOpen); }),
+		&st::notesMenuGraph);
 	const auto aiOpen = _ai && !_ai->isHidden();
 	_menu->addAction(
 		aiOpen ? u"Close the AI assistant"_q : u"AI assistant"_q,
@@ -4061,6 +4105,61 @@ void Panel::showMoreMenu() {
 		_controller->show(Box(AiSettingsBox));
 	}), &st::menuIconSettings);
 	_menu->popup(_toolsMore->mapToGlobal(QPoint(0, _toolsMore->height())));
+}
+
+GraphColors Panel::graphColors() const {
+	return {
+		.bg = _colors.bg,
+		.fg = _colors.fg,
+		.sub = _colors.sub,
+		.accent = _colors.accent,
+		.tag = _colors.dark ? QColor(0x6c, 0xc6, 0x8e) : QColor(0x2a, 0x9d, 0x5c),
+		.line = Mix(_colors.line, _colors.sub, 0.45),
+		.dark = _colors.dark,
+	};
+}
+
+void Panel::toggleGraph(bool shown) {
+	if (!shown) {
+		if (_graph) {
+			_graph->hide();
+			if (!_current.isEmpty()) {
+				_editor->setFocus();
+			}
+		}
+		updateGeometries();
+		return;
+	}
+	if (!_graph) {
+		saveNow();
+		_graph = base::make_unique_q<GraphView>(this, GraphView::Callbacks{
+			.textOf = [=](const QString &rel) { return textOf(rel); },
+			.open = crl::guard(this, [=](QString target) {
+				toggleGraph(false);
+				if (Inside(target) && QFile::exists(Absolute(target))) {
+					open(target);
+				} else {
+					followLink({ .kind = LinkHit::Kind::Note, .target = target });
+				}
+			}),
+			.openTag = crl::guard(this, [=](QString tag) {
+				toggleGraph(false);
+				if (!treeShown()) {
+					setTreeShown(true);
+				}
+				setSearchMode(true, tag);
+			}),
+			.close = crl::guard(this, [=] { toggleGraph(false); }),
+		});
+		_graph->setColors(graphColors());
+	} else {
+		saveNow();
+	}
+	_graph->setCurrent(_current);
+	_graph->reload();
+	_graph->show();
+	updateGeometries();
+	_graph->setFocus();
 }
 
 AiColors Panel::aiColors() const {

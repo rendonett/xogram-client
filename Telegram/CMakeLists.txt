@@ -128,6 +128,8 @@ set(xogram_files
         xogram/notes/notes_ai_panel.h
         xogram/notes/notes_drawing.cpp
         xogram/notes/notes_drawing.h
+        xogram/notes/notes_graph.cpp
+        xogram/notes/notes_graph.h
         xogram/notes/notes_links.cpp
         xogram/notes/notes_links.h
         xogram/notes/notes_markdown.cpp

@@ -58,6 +58,26 @@ struct SearchResult {
 	const QString &rel,
 	const TextOf &textOf);
 
+// Every note a text links to ([[wiki]] and [x](note.md)) and its #tags
+// (lowercase), code blocks skipped.
+struct NoteRefs {
+	QStringList links;
+	QStringList tags;
+};
+[[nodiscard]] NoteRefs CollectRefs(const QString &text);
+
+// ResolveNote() against a list made once, for many lookups.
+class NoteIndex final {
+public:
+	explicit NoteIndex(const QStringList &all);
+	[[nodiscard]] QString resolve(const QString &target) const;
+
+private:
+	base::flat_map<QString, QString> _byPath;
+	base::flat_map<QString, QString> _byTitle;
+
+};
+
 // [[Old]] -> [[New]] keeping headings and aliases. Returns the new text
 // or nothing when there was no link.
 [[nodiscard]] std::optional<QString> RenameLinks(
