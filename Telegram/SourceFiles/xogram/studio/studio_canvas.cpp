@@ -42,6 +42,11 @@ constexpr auto kMaxZoom = 64.;
 	return std::atan2(p.y(), p.x()) * 180. / M_PI;
 }
 
+[[nodiscard]] QColor MaskColor(QColor color) {
+	const auto gray = qGray(color.rgb());
+	return QColor(gray, gray, gray, color.alpha());
+}
+
 [[nodiscard]] QImage SelectionMask(const QPainterPath &path, QSize size) {
 	auto result = Blank(size);
 	auto p = QPainter(&result);
@@ -102,7 +107,10 @@ void Canvas::setDocument(Document *document) {
 	}, _documentLifetime);
 	document->layersChanged() | rpl::on_next([=] {
 		const auto layer = _document->active();
-		if (_transform.on && (!layer || layer->id != _transform.layerId)) {
+		if (_transform.on
+			&& (!layer
+				|| layer->id != _transform.layerId
+				|| _document->activeTarget().mask != _transform.mask)) {
 			commitTransform();
 		}
 	}, _documentLifetime);
@@ -772,7 +780,11 @@ void Canvas::beginPaint(QPointF doc, double pressure, bool eraser) {
 		_strokeBrush.glow = 0.;
 		_strokeBrush.blend = EditorExt::BrushPreset::Blend::Normal;
 	}
-	_strokeColor = eraser ? QColor(0, 0, 0) : settings.primary;
+	_strokeColor = eraser
+		? QColor(0, 0, 0)
+		: _document->editingMask()
+		? MaskColor(settings.primary)
+		: settings.primary;
 	_strokeSize = eraser ? settings.eraserSize : settings.brushSize;
 	if (_stroke.size() != _document->size()) {
 		_stroke = Blank(_document->size());
@@ -845,12 +857,14 @@ void Canvas::finishPaint() {
 	_overlayOn = false;
 
 	const auto layer = _document->active();
+	const auto targetPixels = _document->activeTarget();
+	const auto image = _document->activePixels();
 	const auto docRect = _document->rect();
 	const auto source = _strokeBounds
 		.marginsAdded({ margin, margin, margin, margin })
 		.toAlignedRect()
 		.intersected(docRect);
-	if (!layer || source.isEmpty()) {
+	if (!layer || !image || source.isEmpty()) {
 		_stroke.fill(Qt::transparent);
 		_dirty = docRect;
 		update();
@@ -866,9 +880,9 @@ void Canvas::finishPaint() {
 		_strokeBrush,
 		_strokeColor,
 		_strokeSize).toImage();
-	const auto before = layer->image.copy(area);
+	const auto before = image->copy(area);
 	{
-		auto p = QPainter(&layer->image);
+		auto p = QPainter(image);
 		p.setRenderHint(QPainter::SmoothPixmapTransform);
 		if (!_document->selection().isEmpty()) {
 			p.setRenderHint(QPainter::Antialiasing);
@@ -877,7 +891,9 @@ void Canvas::finishPaint() {
 		auto mode = _eraser
 			? QPainter::CompositionMode_DestinationOut
 			: EditorExt::CompositionFor(_strokeBrush.blend);
-		if (layer->alphaLocked && mode == QPainter::CompositionMode_SourceOver) {
+		if (layer->alphaLocked
+			&& !targetPixels.mask
+			&& mode == QPainter::CompositionMode_SourceOver) {
 			mode = QPainter::CompositionMode_SourceAtop;
 		}
 		p.setCompositionMode(mode);
@@ -898,7 +914,7 @@ void Canvas::finishPaint() {
 		q.fillRect(source, Qt::transparent);
 	}
 	_document->pushPixels(
-		layer->id,
+		targetPixels,
 		area,
 		before,
 		_eraser ? u"Eraser"_q : u"Brush"_q);
@@ -907,16 +923,21 @@ void Canvas::finishPaint() {
 
 void Canvas::fill(QPointF doc) {
 	const auto layer = _document->active();
-	if (!layer) {
+	const auto target = _document->activeTarget();
+	const auto image = _document->activePixels();
+	if (!layer || !image) {
 		return;
 	}
+	const auto color = [&](QColor value) {
+		return target.mask ? MaskColor(value) : value;
+	};
 	const auto source = _settings->fillAllLayers
 		? _document->flatten()
-		: layer->image;
+		: *image;
 	auto result = EditorExt::FloodFill(
 		source,
 		doc.toPoint(),
-		_settings->primary,
+		color(_settings->primary),
 		_settings->fillTolerance,
 		_settings->fillGrow);
 	if (result.image.isNull()) {
@@ -924,19 +945,19 @@ void Canvas::fill(QPointF doc) {
 	}
 	const auto area = QRect(result.offset, result.image.size())
 		.intersected(_document->rect());
-	const auto before = layer->image.copy(area);
+	const auto before = image->copy(area);
 	{
-		auto p = QPainter(&layer->image);
+		auto p = QPainter(image);
 		if (!_document->selection().isEmpty()) {
 			p.setRenderHint(QPainter::Antialiasing);
 			p.setClipPath(_document->selection());
 		}
-		if (layer->alphaLocked) {
+		if (layer->alphaLocked && !target.mask) {
 			p.setCompositionMode(QPainter::CompositionMode_SourceAtop);
 		}
 		p.drawImage(result.offset, result.image);
 	}
-	_document->pushPixels(layer->id, area, before, u"Fill"_q);
+	_document->pushPixels(target, area, before, u"Fill"_q);
 	markDirty(area);
 }
 
@@ -955,13 +976,18 @@ void Canvas::pick(QPointF doc) {
 
 void Canvas::commitGradient(QPointF from, QPointF to) {
 	const auto layer = _document->active();
-	if (!layer) {
+	const auto target = _document->activeTarget();
+	const auto image = _document->activePixels();
+	if (!layer || !image) {
 		return;
 	}
+	const auto color = [&](QColor value) {
+		return target.mask ? MaskColor(value) : value;
+	};
 	const auto &settings = *_settings;
 	auto end = settings.gradientToTransparent
-		? settings.primary
-		: settings.secondary;
+		? color(settings.primary)
+		: color(settings.secondary);
 	if (settings.gradientToTransparent) {
 		end.setAlpha(0);
 	}
@@ -969,29 +995,29 @@ void Canvas::commitGradient(QPointF from, QPointF to) {
 	const auto area = selection.isEmpty()
 		? _document->rect()
 		: selection.boundingRect().toAlignedRect().intersected(_document->rect());
-	const auto before = layer->image.copy(area);
+	const auto before = image->copy(area);
 	{
-		auto p = QPainter(&layer->image);
+		auto p = QPainter(image);
 		p.setRenderHint(QPainter::Antialiasing);
 		if (!selection.isEmpty()) {
 			p.setClipPath(selection);
 		}
-		if (layer->alphaLocked) {
+		if (layer->alphaLocked && !target.mask) {
 			p.setCompositionMode(QPainter::CompositionMode_SourceAtop);
 		}
 		if (settings.gradientRadial) {
 			auto brush = QRadialGradient(from, Length(to - from));
-			brush.setColorAt(0., settings.primary);
+			brush.setColorAt(0., color(settings.primary));
 			brush.setColorAt(1., end);
 			p.fillRect(area, brush);
 		} else {
 			auto brush = QLinearGradient(from, to);
-			brush.setColorAt(0., settings.primary);
+			brush.setColorAt(0., color(settings.primary));
 			brush.setColorAt(1., end);
 			p.fillRect(area, brush);
 		}
 	}
-	_document->pushPixels(layer->id, area, before, u"Gradient"_q);
+	_document->pushPixels(target, area, before, u"Gradient"_q);
 	markDirty(area);
 }
 
@@ -1031,9 +1057,14 @@ QPainterPath Canvas::shapePath(
 
 void Canvas::commitShape(QPointF from, QPointF to, Qt::KeyboardModifiers mods) {
 	const auto layer = _document->active();
-	if (!layer) {
+	const auto target = _document->activeTarget();
+	const auto image = _document->activePixels();
+	if (!layer || !image) {
 		return;
 	}
+	const auto color = [&](QColor value) {
+		return target.mask ? MaskColor(value) : value;
+	};
 	const auto path = shapePath(from, to, mods);
 	const auto width = _settings->shapeWidth;
 	const auto area = path.boundingRect()
@@ -1043,21 +1074,21 @@ void Canvas::commitShape(QPointF from, QPointF to, Qt::KeyboardModifiers mods) {
 	if (area.isEmpty()) {
 		return;
 	}
-	const auto before = layer->image.copy(area);
+	const auto before = image->copy(area);
 	{
-		auto p = QPainter(&layer->image);
+		auto p = QPainter(image);
 		p.setRenderHint(QPainter::Antialiasing);
 		if (!_document->selection().isEmpty()) {
 			p.setClipPath(_document->selection());
 		}
-		if (layer->alphaLocked) {
+		if (layer->alphaLocked && !target.mask) {
 			p.setCompositionMode(QPainter::CompositionMode_SourceAtop);
 		}
 		if (_settings->shapeFill && currentTool() != Tool::Line) {
 			p.setPen(Qt::NoPen);
-			p.setBrush(_settings->primary);
+			p.setBrush(color(_settings->primary));
 		} else {
-			auto pen = QPen(_settings->primary, width);
+			auto pen = QPen(color(_settings->primary), width);
 			pen.setCapStyle(Qt::RoundCap);
 			pen.setJoinStyle(Qt::RoundJoin);
 			p.setPen(pen);
@@ -1065,7 +1096,7 @@ void Canvas::commitShape(QPointF from, QPointF to, Qt::KeyboardModifiers mods) {
 		}
 		p.drawPath(path);
 	}
-	_document->pushPixels(layer->id, area, before, u"Shape"_q);
+	_document->pushPixels(target, area, before, u"Shape"_q);
 	markDirty(area);
 }
 
@@ -1131,22 +1162,22 @@ void Canvas::wand(QPointF doc) {
 }
 
 void Canvas::beginMove() {
-	const auto layer = _document->active();
-	if (!layer) {
+	const auto image = _document->activePixels();
+	if (!image) {
 		_gesture = Gesture::None;
 		return;
 	}
 	const auto &selection = _document->selection();
 	_floatingWhole = selection.isEmpty();
 	if (_floatingWhole) {
-		_floating = layer->image;
+		_floating = *image;
 		_floatingFrom = QPoint();
 		_cutout = QImage();
 	} else {
 		const auto bounds = selection.boundingRect().toAlignedRect()
 			.intersected(_document->rect());
 		_cutout = SelectionMask(selection, _document->size());
-		_floating = layer->image.copy(bounds);
+		_floating = image->copy(bounds);
 		auto p = QPainter(&_floating);
 		p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
 		p.drawImage(-bounds.topLeft(), _cutout);
@@ -1166,9 +1197,10 @@ void Canvas::beginMove() {
 
 void Canvas::commitMove() {
 	_overlayOn = false;
-	const auto layer = _document->active();
+	const auto target = _document->activeTarget();
+	const auto image = _document->activePixels();
 	const auto offset = _floatingAt - _floatingFrom;
-	if (!layer || offset.isNull()) {
+	if (!image || offset.isNull()) {
 		_dirty = _document->rect();
 		update();
 		return;
@@ -1179,9 +1211,9 @@ void Canvas::commitMove() {
 		: QRect(_floatingFrom, _floating.size())
 			.united(QRect(_floatingAt, _floating.size()))
 			.intersected(docRect);
-	const auto before = layer->image.copy(area);
+	const auto before = image->copy(area);
 	{
-		auto p = QPainter(&layer->image);
+		auto p = QPainter(image);
 		if (_floatingWhole) {
 			p.setCompositionMode(QPainter::CompositionMode_Source);
 			p.fillRect(docRect, Qt::transparent);
@@ -1195,7 +1227,7 @@ void Canvas::commitMove() {
 	}
 	const auto &selection = _document->selection();
 	_document->pushPixels(
-		layer->id,
+		target,
 		area,
 		before,
 		u"Move"_q,
@@ -1241,15 +1273,20 @@ void Canvas::beginTransform() {
 		return;
 	}
 	const auto &selection = _document->selection();
+	const auto image = _document->activePixels();
+	if (!image) {
+		return;
+	}
 	auto t = Transforming();
 	t.layerId = layer->id;
+	t.mask = _document->activeTarget().mask;
 	t.whole = selection.isEmpty();
 	if (t.whole) {
-		t.source = OpaqueBounds(layer->image);
+		t.source = OpaqueBounds(*image);
 		if (t.source.isEmpty()) {
 			return;
 		}
-		t.floating = layer->image.copy(t.source);
+		t.floating = image->copy(t.source);
 	} else {
 		t.source = selection.boundingRect().toAlignedRect()
 			.intersected(_document->rect());
@@ -1257,7 +1294,7 @@ void Canvas::beginTransform() {
 			return;
 		}
 		t.cutout = SelectionMask(selection, _document->size());
-		t.floating = layer->image.copy(t.source);
+		t.floating = image->copy(t.source);
 		auto p = QPainter(&t.floating);
 		p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
 		p.drawImage(-t.source.topLeft(), t.cutout);
@@ -1390,17 +1427,17 @@ void Canvas::commitTransform() {
 	auto t = std::exchange(_transform, Transforming());
 	_overlayOn = false;
 	_overlay = Overlay();
-	const auto index = _document->indexOf(t.layerId);
+	const auto pixelsTarget = PixelsTarget(t.layerId, t.mask);
+	const auto image = _document->pixels(pixelsTarget);
 	const auto matrix = quadMatrix(t.quad, t.floating.size());
 	const auto r = QRectF(t.source);
 	const auto unchanged = (t.quad == std::array<QPointF, 4>{
 		r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft() });
-	if (index < 0 || !matrix || unchanged) {
+	if (!image || !matrix || unchanged) {
 		_dirty = _document->rect();
 		update();
 		return;
 	}
-	auto &layer = _document->layers()[index];
 	const auto docRect = _document->rect();
 	const auto target = QPolygonF{ t.quad[0], t.quad[1], t.quad[2], t.quad[3] }
 		.boundingRect()
@@ -1409,9 +1446,9 @@ void Canvas::commitTransform() {
 	const auto area = t.whole
 		? docRect
 		: t.source.united(target).intersected(docRect);
-	const auto before = layer.image.copy(area);
+	const auto before = image->copy(area);
 	{
-		auto p = QPainter(&layer.image);
+		auto p = QPainter(image);
 		if (t.whole) {
 			p.setCompositionMode(QPainter::CompositionMode_Source);
 			p.fillRect(docRect, Qt::transparent);
@@ -1428,7 +1465,7 @@ void Canvas::commitTransform() {
 	}
 	const auto &selection = _document->selection();
 	_document->pushPixels(
-		layer.id,
+		pixelsTarget,
 		area,
 		before,
 		u"Transform"_q,

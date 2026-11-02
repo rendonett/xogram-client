@@ -94,6 +94,16 @@ void PaintGlyph(QPainter &p, QRectF r, QColor color, const QString &kind) {
 		p.drawRoundedRect(QRectF(at(6, 10), at(18, 20)), 2 * s, 2 * s);
 		p.drawArc(QRectF(at(8, 4), at(16, 14)), 0, 180 * 16);
 		PaintChecker(p, QRectF(at(9, 13), at(15, 17)));
+	} else if (kind == u"mask"_q) {
+		p.drawRoundedRect(QRectF(at(4, 5), at(20, 19)), 2.5 * s, 2.5 * s);
+		auto half = QPainterPath();
+		half.moveTo(at(12, 7.5));
+		half.arcTo(QRectF(at(7.5, 7.5), at(16.5, 16.5)), 90, 180);
+		half.closeSubpath();
+		p.setBrush(color);
+		p.drawPath(half);
+		p.setBrush(Qt::NoBrush);
+		p.drawEllipse(QRectF(at(7.5, 7.5), at(16.5, 16.5)));
 	}
 }
 
@@ -362,6 +372,7 @@ public:
 		const auto count = document ? int(document->layers().size()) : 0;
 		resize(width(), std::max(count, 1) * row());
 		_thumbs.clear();
+		_maskThumbs.clear();
 		update();
 	}
 
@@ -415,24 +426,47 @@ protected:
 				r.y() + Px(5),
 				h - Px(10),
 				h - Px(10));
-			auto &cached = _thumbs[layer.id];
-			if (cached.isNull()) {
-				cached = document->thumbnail(index, thumb.size() * devicePixelRatioF());
+			const auto hasMask = !layer.mask.isNull();
+			const auto editingMask = active && document->editingMask();
+			const auto paintThumb = [&](QRect where, bool mask) {
+				auto &cached = mask ? _maskThumbs[layer.id] : _thumbs[layer.id];
+				if (cached.isNull()) {
+					cached = document->thumbnail(
+						index,
+						where.size() * devicePixelRatioF(),
+						mask);
+				}
+				if (!mask) {
+					PaintChecker(p, QRectF(where));
+				}
+				if (!cached.isNull()) {
+					const auto size = cached.size() / devicePixelRatioF();
+					p.drawImage(QRectF(
+						where.x() + (where.width() - size.width()) / 2.,
+						where.y() + (where.height() - size.height()) / 2.,
+						size.width(),
+						size.height()), cached);
+				}
+				const auto edited = active && hasMask && (mask == editingMask);
+				p.setPen(edited
+					? QPen(theme.accent, 2.)
+					: QPen(theme.border, 1.));
+				p.setBrush(Qt::NoBrush);
+				p.drawRect(edited ? where.adjusted(-1, -1, 1, 1) : where);
+				if (mask && !layer.maskEnabled) {
+					p.setPen(QPen(QColor(0xe5, 0x39, 0x35), 2.));
+					p.drawLine(where.topLeft(), where.bottomRight());
+					p.drawLine(where.topRight(), where.bottomLeft());
+				}
+			};
+			paintThumb(thumb, false);
+			auto last = thumb;
+			if (hasMask) {
+				last = thumb.translated(thumb.width() + Px(5), 0);
+				paintThumb(last, true);
 			}
-			PaintChecker(p, QRectF(thumb));
-			if (!cached.isNull()) {
-				const auto size = cached.size() / devicePixelRatioF();
-				p.drawImage(QRectF(
-					thumb.x() + (thumb.width() - size.width()) / 2.,
-					thumb.y() + (thumb.height() - size.height()) / 2.,
-					size.width(),
-					size.height()), cached);
-			}
-			p.setPen(QPen(theme.border, 1));
-			p.setBrush(Qt::NoBrush);
-			p.drawRect(thumb);
 			// Name and details.
-			const auto left = thumb.right() + Px(10);
+			const auto left = last.right() + Px(10);
 			const auto textWidth = width() - left - Px(36);
 			p.setFont(st::semiboldFont->f);
 			p.setPen(theme.fg);
@@ -488,6 +522,19 @@ protected:
 			});
 		} else {
 			document->setActive(index);
+			const auto &layer = document->layers()[index];
+			if (!layer.mask.isNull()) {
+				const auto thumb = row() - Px(10);
+				const auto maskLeft = Px(38) + thumb + Px(5);
+				const auto onMask = (x >= maskLeft && x < maskLeft + thumb);
+				if (onMask && (e->modifiers() & Qt::ShiftModifier)) {
+					document->setLayerProperty(index, u"Turn mask on / off"_q, [](Layer &l) {
+						l.maskEnabled = !l.maskEnabled;
+					});
+				} else if (x < maskLeft + thumb) {
+					document->setEditingMask(onMask);
+				}
+			}
 		}
 	}
 
@@ -552,6 +599,7 @@ private:
 
 	const Fn<Document*()> _document;
 	base::flat_map<int, QImage> _thumbs;
+	base::flat_map<int, QImage> _maskThumbs;
 	int _over = -1;
 
 };
@@ -616,6 +664,14 @@ LayersDock::LayersDock(QWidget *parent, Fn<Document*()> document)
 	});
 	button(u"up"_q, u"Move up"_q, [](Document *d) { d->moveLayer(1); });
 	button(u"down"_q, u"Move down"_q, [](Document *d) { d->moveLayer(-1); });
+	button(u"mask"_q, u"Add a mask: from the selection, if there is one"_q, [](Document *d) {
+		const auto layer = d->active();
+		if (layer && layer->mask.isNull()) {
+			d->addMask(!d->selection().isEmpty());
+		} else if (layer) {
+			d->setEditingMask(!d->editingMask());
+		}
+	});
 	button(u"delete"_q, u"Delete layer"_q, [](Document *d) {
 		d->removeLayer();
 	});

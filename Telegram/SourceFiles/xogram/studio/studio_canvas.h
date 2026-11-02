@@ -142,6 +142,7 @@ private:
 	struct Transforming {
 		bool on = false;
 		int layerId = 0;
+		bool mask = false;
 		QImage floating;
 		QImage cutout;
 		QRect source;

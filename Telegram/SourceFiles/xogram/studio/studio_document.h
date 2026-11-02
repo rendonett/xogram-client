@@ -37,6 +37,18 @@ struct Layer {
 	bool visible = true;
 	bool locked = false;
 	bool alphaLocked = false; // paint only where there is paint
+	QImage mask; // gray, white shows the layer; null if there is none
+	bool maskEnabled = true;
+};
+
+// The pixels a tool changes: of a layer or of its mask.
+struct PixelsTarget {
+	PixelsTarget(int layerId, bool mask = false)
+	: layerId(layerId)
+	, mask(mask) {
+	}
+	int layerId = 0;
+	bool mask = false;
 };
 
 // What is being drawn and not committed yet, shown over the active layer.
@@ -75,6 +87,15 @@ public:
 	}
 	[[nodiscard]] Layer *active();
 	void setActive(int index);
+	[[nodiscard]] PixelsTarget activeTarget() const;
+	[[nodiscard]] QImage *pixels(PixelsTarget target);
+	[[nodiscard]] QImage *activePixels();
+
+	// Masks of the active layer, all undoable but the editing switch.
+	[[nodiscard]] bool editingMask() const;
+	void setEditingMask(bool editing);
+	void addMask(bool fromSelection);
+	void removeMask(bool apply);
 	[[nodiscard]] int indexOf(int id) const;
 
 	// Layers, all undoable.
@@ -105,7 +126,7 @@ public:
 
 	// Pixels of a layer changed in `rect`: `before` is what was there.
 	void pushPixels(
-		int layerId,
+		PixelsTarget target,
 		QRect rect,
 		QImage before,
 		const QString &what,
@@ -114,7 +135,10 @@ public:
 	// Paints `rect` of the picture into `target` (document sized, cleared).
 	void composite(QImage &target, QRect rect, const Overlay *overlay) const;
 	[[nodiscard]] QImage flatten() const;
-	[[nodiscard]] QImage thumbnail(int layerIndex, QSize size) const;
+	[[nodiscard]] QImage thumbnail(
+		int layerIndex,
+		QSize size,
+		bool mask = false) const;
 
 	// History.
 	[[nodiscard]] bool canUndo() const;
@@ -153,6 +177,7 @@ private:
 	std::vector<Layer> _layers;
 	int _active = 0;
 	int _nextId = 1;
+	bool _editMask = false;
 	QPainterPath _selection;
 
 	std::vector<Step> _steps;

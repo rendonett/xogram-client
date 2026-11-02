@@ -714,6 +714,28 @@ void Window::showMenu(int index, QPoint at) {
 		add(u"Delete"_q, QString(), [=] { _document->removeLayer(); });
 		_menu->addSeparator();
 		add(u"Flatten the picture"_q, QString(), [=] { _document->flattenImage(); });
+		_menu->addSeparator();
+		if (const auto layer = _document->active(); layer && !layer->mask.isNull()) {
+			const auto editing = _document->editingMask();
+			add(editing ? u"Edit the layer, not the mask"_q : u"Edit the mask"_q, QString(), [=] {
+				_document->setEditingMask(!editing);
+			});
+			add(layer->maskEnabled ? u"Turn the mask off"_q : u"Turn the mask on"_q, QString(), [=] {
+				_document->setLayerProperty(
+					_document->activeIndex(),
+					u"Turn mask on / off"_q,
+					[](Layer &l) { l.maskEnabled = !l.maskEnabled; });
+			});
+			add(u"Apply the mask"_q, QString(), [=] { _document->removeMask(true); });
+			add(u"Delete the mask"_q, QString(), [=] { _document->removeMask(false); });
+		} else {
+			add(u"Add a mask"_q, QString(), [=] { _document->addMask(false); });
+			if (!_document->selection().isEmpty()) {
+				add(u"Add a mask from the selection"_q, QString(), [=] {
+					_document->addMask(true);
+				});
+			}
+		}
 		break;
 	case 4:
 		add(u"Canvas size…"_q, QString(), [=] { canvasSize(); });
@@ -949,20 +971,24 @@ void Window::fillSelection() {
 	const auto area = selection.isEmpty()
 		? _document->rect()
 		: selection.boundingRect().toAlignedRect().intersected(_document->rect());
-	const auto before = layer->image.copy(area);
+	const auto target = _document->activeTarget();
+	const auto image = _document->activePixels();
+	const auto gray = qGray(_settings.primary.rgb());
+	const auto color = target.mask ? QColor(gray, gray, gray) : _settings.primary;
+	const auto before = image->copy(area);
 	{
-		auto p = QPainter(&layer->image);
+		auto p = QPainter(image);
 		p.setRenderHint(QPainter::Antialiasing);
-		if (layer->alphaLocked) {
+		if (layer->alphaLocked && !target.mask) {
 			p.setCompositionMode(QPainter::CompositionMode_SourceAtop);
 		}
 		if (selection.isEmpty()) {
-			p.fillRect(area, _settings.primary);
+			p.fillRect(area, color);
 		} else {
-			p.fillPath(selection, _settings.primary);
+			p.fillPath(selection, color);
 		}
 	}
-	_document->pushPixels(layer->id, area, before, u"Fill selection"_q);
+	_document->pushPixels(target, area, before, u"Fill selection"_q);
 	_document->repaint(area);
 }
 
@@ -971,8 +997,10 @@ void Window::applyFilter(Filter filter) {
 	if (!layer || layer->locked) {
 		return;
 	}
-	const auto before = layer->image;
-	auto result = ApplyFilter(layer->image, filter);
+	const auto target = _document->activeTarget();
+	const auto image = _document->activePixels();
+	const auto before = *image;
+	auto result = ApplyFilter(before, filter);
 	const auto &selection = _document->selection();
 	if (!selection.isEmpty()) {
 		auto limited = before;
@@ -984,8 +1012,8 @@ void Window::applyFilter(Filter filter) {
 		p.end();
 		result = limited;
 	}
-	layer->image = result;
-	_document->pushPixels(layer->id, _document->rect(), before, FilterName(filter));
+	*image = result;
+	_document->pushPixels(target, _document->rect(), before, FilterName(filter));
 	_document->repaint();
 }
 

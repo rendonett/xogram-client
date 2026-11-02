@@ -24,6 +24,46 @@ constexpr auto kMaxHistoryBytes = qint64(768) * 1024 * 1024;
 	return result;
 }
 
+// `image` covers the mask from `at`; the gray of the mask scales it.
+void MultiplyByMask(QImage &image, QPoint at, const QImage &mask) {
+	const auto w = image.width();
+	const auto h = image.height();
+	for (auto y = 0; y != h; ++y) {
+		const auto my = at.y() + y;
+		if (my < 0 || my >= mask.height()) {
+			continue;
+		}
+		auto line = reinterpret_cast<uint32*>(image.scanLine(y));
+		const auto m = reinterpret_cast<const uint32*>(mask.constScanLine(my));
+		for (auto x = 0; x != w; ++x) {
+			const auto mx = at.x() + x;
+			if (mx < 0 || mx >= mask.width()) {
+				continue;
+			}
+			const auto k = uint32(qGreen(m[mx]));
+			if (k == 255) {
+				continue;
+			} else if (!k) {
+				line[x] = 0;
+				continue;
+			}
+			const auto p = line[x];
+			const auto scale = [&](int shift) {
+				return ((((p >> shift) & 0xFF) * k + 127) / 255) << shift;
+			};
+			line[x] = scale(24) | scale(16) | scale(8) | scale(0);
+		}
+	}
+}
+
+[[nodiscard]] QImage OpaqueMask(const QImage &mask, QColor background) {
+	auto result = QImage(mask.size(), QImage::Format_ARGB32_Premultiplied);
+	result.fill(background);
+	auto p = QPainter(&result);
+	p.drawImage(0, 0, mask);
+	return result;
+}
+
 void Blit(QImage &target, QPoint at, const QImage &source) {
 	auto p = QPainter(&target);
 	p.setCompositionMode(QPainter::CompositionMode_Source);
@@ -151,10 +191,115 @@ Layer *Document::active() {
 		: nullptr;
 }
 
+PixelsTarget Document::activeTarget() const {
+	if (_active < 0 || _active >= int(_layers.size())) {
+		return PixelsTarget(0);
+	}
+	const auto &layer = _layers[_active];
+	return PixelsTarget(layer.id, _editMask && !layer.mask.isNull());
+}
+
+QImage *Document::pixels(PixelsTarget target) {
+	const auto i = indexOf(target.layerId);
+	if (i < 0) {
+		return nullptr;
+	}
+	auto &layer = _layers[i];
+	if (target.mask) {
+		return layer.mask.isNull() ? nullptr : &layer.mask;
+	}
+	return &layer.image;
+}
+
+QImage *Document::activePixels() {
+	return pixels(activeTarget());
+}
+
+bool Document::editingMask() const {
+	return activeTarget().mask;
+}
+
+void Document::setEditingMask(bool editing) {
+	if (_editMask != editing) {
+		_editMask = editing;
+		_layersChanged.fire({});
+		_repaints.fire(QRect());
+	}
+}
+
+void Document::addMask(bool fromSelection) {
+	const auto layer = active();
+	if (!layer || !layer->mask.isNull()) {
+		return;
+	}
+	auto mask = QImage(_size, QImage::Format_ARGB32_Premultiplied);
+	if (fromSelection && !_selection.isEmpty()) {
+		mask.fill(Qt::black);
+		auto p = QPainter(&mask);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.fillPath(_selection, Qt::white);
+	} else {
+		mask.fill(Qt::white);
+	}
+	const auto id = layer->id;
+	const auto apply = [=](QImage value, bool edit) {
+		const auto i = indexOf(id);
+		if (i < 0) {
+			return;
+		}
+		_layers[i].mask = value;
+		_layers[i].maskEnabled = true;
+		_editMask = edit;
+		structureChanged();
+	};
+	apply(mask, true);
+	push({
+		.name = u"Add mask"_q,
+		.undo = [=] { apply(QImage(), false); },
+		.redo = [=] { apply(mask, true); },
+		.bytes = mask.sizeInBytes(),
+	});
+}
+
+void Document::removeMask(bool apply) {
+	const auto layer = active();
+	if (!layer || layer->mask.isNull()) {
+		return;
+	}
+	const auto before = *layer;
+	auto after = before;
+	if (apply && before.maskEnabled) {
+		MultiplyByMask(after.image, QPoint(), after.mask);
+	}
+	after.mask = QImage();
+	const auto id = layer->id;
+	const auto set = [=](const Layer &state) {
+		const auto i = indexOf(id);
+		if (i < 0) {
+			return;
+		}
+		_layers[i].image = state.image;
+		_layers[i].mask = state.mask;
+		_layers[i].maskEnabled = state.maskEnabled;
+		_editMask = false;
+		structureChanged();
+	};
+	set(after);
+	push({
+		.name = apply ? u"Apply mask"_q : u"Delete mask"_q,
+		.undo = [=] { set(before); },
+		.redo = [=] { set(after); },
+		.bytes = before.mask.sizeInBytes() + (apply
+			? (before.image.sizeInBytes() * 2)
+			: 0),
+	});
+}
+
 void Document::setActive(int index) {
 	index = std::clamp(index, 0, int(_layers.size()) - 1);
 	if (_active != index) {
 		_active = index;
+		_editMask = false;
 		_layersChanged.fire({});
 	}
 }
@@ -259,7 +404,7 @@ void Document::duplicateLayer() {
 			}
 		},
 		.redo = redo,
-		.bytes = copy.image.sizeInBytes(),
+		.bytes = copy.image.sizeInBytes() + copy.mask.sizeInBytes(),
 	});
 }
 
@@ -319,11 +464,21 @@ void Document::mergeDown() {
 	const auto upper = _layers[at];
 	const auto lower = _layers[at - 1];
 	auto merged = lower;
+	if (!merged.mask.isNull()) {
+		if (merged.maskEnabled) {
+			MultiplyByMask(merged.image, QPoint(), merged.mask);
+		}
+		merged.mask = QImage();
+	}
 	{
+		auto upperImage = upper.image;
+		if (!upper.mask.isNull() && upper.maskEnabled) {
+			MultiplyByMask(upperImage, QPoint(), upper.mask);
+		}
 		auto p = QPainter(&merged.image);
 		p.setOpacity(upper.visible ? upper.opacity : 0.);
 		p.setCompositionMode(BlendMode(upper.blend));
-		p.drawImage(0, 0, upper.image);
+		p.drawImage(0, 0, upperImage);
 	}
 	const auto redo = [=] {
 		_layers[at - 1] = merged;
@@ -354,10 +509,10 @@ void Document::setLayerProperty(
 	}
 	const auto id = _layers[index].id;
 	auto before = _layers[index];
-	before.image = QImage(); // the pixels stay
+	before.image = before.mask = QImage(); // the pixels stay
 	change(_layers[index]);
 	auto after = _layers[index];
-	after.image = QImage();
+	after.image = after.mask = QImage();
 	const auto apply = [=](const Layer &state) {
 		const auto i = indexOf(id);
 		if (i < 0) {
@@ -370,6 +525,7 @@ void Document::setLayerProperty(
 		layer.visible = state.visible;
 		layer.locked = state.locked;
 		layer.alphaLocked = state.alphaLocked;
+		layer.maskEnabled = state.maskEnabled;
 		structureChanged();
 	};
 	structureChanged();
@@ -391,25 +547,30 @@ void Document::setLayerProperty(
 
 void Document::clearLayer() {
 	const auto layer = active();
-	if (!layer || layer->locked) {
+	const auto target = activeTarget();
+	const auto image = activePixels();
+	if (!layer || layer->locked || !image) {
 		return;
 	}
-	auto before = layer->image;
 	const auto area = _selection.isEmpty()
 		? rect()
 		: _selection.boundingRect().toAlignedRect().intersected(rect());
-	before = before.copy(area);
+	const auto before = image->copy(area);
 	{
-		auto p = QPainter(&layer->image);
-		p.setCompositionMode(QPainter::CompositionMode_Clear);
+		auto p = QPainter(image);
+		// A mask is cleared to black: hiding, as the eraser does.
+		const auto fill = target.mask ? QColor(Qt::black) : QColor(Qt::transparent);
+		p.setCompositionMode(target.mask
+			? QPainter::CompositionMode_Source
+			: QPainter::CompositionMode_Clear);
 		if (!_selection.isEmpty()) {
 			p.setRenderHint(QPainter::Antialiasing);
-			p.fillPath(_selection, Qt::transparent);
+			p.fillPath(_selection, fill);
 		} else {
-			p.fillRect(rect(), Qt::transparent);
+			p.fillRect(rect(), fill);
 		}
 	}
-	pushPixels(layer->id, area, before, u"Clear"_q);
+	pushPixels(target, area, before, u"Clear"_q);
 	_repaints.fire_copy(area);
 }
 
@@ -454,6 +615,12 @@ void Document::transformImage(
 	for (auto &layer : after) {
 		layer.image = transform(layer.image).convertToFormat(
 			QImage::Format_ARGB32_Premultiplied);
+		if (!layer.mask.isNull()) {
+			// New space shows the layer; what was hidden stays hidden.
+			layer.mask = OpaqueMask(
+				transform(OpaqueMask(layer.mask, Qt::black)),
+				Qt::white);
+		}
 	}
 	const auto apply = [=](
 			const std::vector<Layer> &layers,
@@ -467,7 +634,7 @@ void Document::transformImage(
 	apply(after, size, QPainterPath());
 	auto bytes = qint64(0);
 	for (const auto &layer : before) {
-		bytes += layer.image.sizeInBytes() * 2;
+		bytes += (layer.image.sizeInBytes() + layer.mask.sizeInBytes()) * 2;
 	}
 	push({
 		.name = what,
@@ -507,22 +674,21 @@ void Document::setSelection(QPainterPath path, const QString &what) {
 }
 
 void Document::pushPixels(
-		int layerId,
+		PixelsTarget target,
 		QRect rect,
 		QImage before,
 		const QString &what,
 		std::optional<QPainterPath> selection) {
-	const auto index = indexOf(layerId);
+	const auto image = pixels(target);
 	rect = rect.intersected(this->rect());
-	if (index < 0 || rect.isEmpty()) {
+	if (!image || rect.isEmpty()) {
 		return;
 	}
-	const auto after = _layers[index].image.copy(rect);
+	const auto after = image->copy(rect);
 	const auto selectionBefore = _selection;
-	const auto apply = [=](const QImage &pixels, const QPainterPath &path) {
-		const auto i = indexOf(layerId);
-		if (i >= 0) {
-			Blit(_layers[i].image, rect.topLeft(), pixels);
+	const auto apply = [=](const QImage &value, const QPainterPath &path) {
+		if (const auto image = pixels(target)) {
+			Blit(*image, rect.topLeft(), value);
 			if (selection) {
 				_selection = path;
 				_repaints.fire(QRect());
@@ -562,18 +728,22 @@ void Document::composite(
 			continue;
 		}
 		const auto special = overlay && (i == _active);
-		if (!special) {
+		const auto masked = !layer.mask.isNull()
+			&& (layer.maskEnabled || (special && _editMask));
+		if (!special && !masked) {
 			p.setOpacity(layer.opacity);
 			p.setCompositionMode(BlendMode(layer.blend));
 			p.drawImage(rect.topLeft(), layer.image, rect);
 			continue;
 		}
-		auto temp = overlay->hideActive
-			? Blank(rect.size())
-			: overlay->replacement
-			? overlay->replacement->copy(rect)
-			: layer.image.copy(rect);
-		{
+		const auto editMask = special && _editMask && !layer.mask.isNull();
+		// What is drawn and not committed goes over the pixels it edits.
+		const auto overlaid = [&](const QImage &base, bool image) {
+			auto temp = overlay->hideActive
+				? Blank(rect.size())
+				: (image && overlay->replacement)
+				? overlay->replacement->copy(rect)
+				: base.copy(rect);
 			auto q = QPainter(&temp);
 			q.translate(-rect.topLeft());
 			if (overlay->cutout) {
@@ -586,6 +756,7 @@ void Document::composite(
 				}
 				auto mode = overlay->mode;
 				if (layer.alphaLocked
+					&& !editMask
 					&& mode == QPainter::CompositionMode_SourceOver) {
 					mode = QPainter::CompositionMode_SourceAtop;
 				}
@@ -613,6 +784,17 @@ void Document::composite(
 					q.drawImage(overlay->floatingAt, *overlay->floating);
 				}
 			}
+			return temp;
+		};
+		auto temp = (special && !editMask)
+			? overlaid(layer.image, true)
+			: layer.image.copy(rect);
+		if (masked) {
+			if (editMask) {
+				MultiplyByMask(temp, QPoint(), overlaid(layer.mask, false));
+			} else {
+				MultiplyByMask(temp, rect.topLeft(), layer.mask);
+			}
 		}
 		p.setOpacity(layer.opacity);
 		p.setCompositionMode(BlendMode(layer.blend));
@@ -626,11 +808,20 @@ QImage Document::flatten() const {
 	return result;
 }
 
-QImage Document::thumbnail(int layerIndex, QSize size) const {
+QImage Document::thumbnail(int layerIndex, QSize size, bool mask) const {
 	if (layerIndex < 0 || layerIndex >= int(_layers.size())) {
 		return QImage();
 	}
-	return _layers[layerIndex].image.scaled(
+	const auto &layer = _layers[layerIndex];
+	if (mask) {
+		return layer.mask.isNull()
+			? QImage()
+			: OpaqueMask(layer.mask, Qt::black).scaled(
+				size,
+				Qt::KeepAspectRatio,
+				Qt::SmoothTransformation);
+	}
+	return layer.image.scaled(
 		size,
 		Qt::KeepAspectRatio,
 		Qt::SmoothTransformation);
@@ -753,6 +944,18 @@ bool Document::saveOra(const QString &path) const {
 			if (layer.locked) {
 				xml.writeAttribute(u"edit-locked"_q, u"true"_q);
 			}
+			if (!layer.mask.isNull()) {
+				// Other apps show `src`, masked; xogram keeps both apart.
+				xml.writeAttribute(
+					u"xogram-content"_q,
+					u"data/layer%1-content.png"_q.arg(i));
+				xml.writeAttribute(
+					u"xogram-mask"_q,
+					u"data/layer%1-mask.png"_q.arg(i));
+				xml.writeAttribute(
+					u"xogram-mask-enabled"_q,
+					layer.maskEnabled ? u"true"_q : u"false"_q);
+			}
 			xml.writeEndElement();
 		}
 		xml.writeEndElement();
@@ -761,7 +964,22 @@ bool Document::saveOra(const QString &path) const {
 	}
 	add(u"stack.xml"_q, stack, false);
 	for (auto i = 0; i != int(_layers.size()); ++i) {
-		add(u"data/layer%1.png"_q.arg(i), Png(_layers[i].image), false);
+		const auto &layer = _layers[i];
+		if (layer.mask.isNull()) {
+			add(u"data/layer%1.png"_q.arg(i), Png(layer.image), false);
+			continue;
+		}
+		auto shown = layer.image;
+		if (layer.maskEnabled) {
+			MultiplyByMask(shown, QPoint(), layer.mask);
+		}
+		add(u"data/layer%1.png"_q.arg(i), Png(shown), false);
+		add(u"data/layer%1-content.png"_q.arg(i), Png(layer.image), false);
+		add(
+			u"data/layer%1-mask.png"_q.arg(i),
+			Png(OpaqueMask(layer.mask, Qt::black).convertToFormat(
+				QImage::Format_Grayscale8)),
+			false);
 	}
 	const auto flat = flatten();
 	add(u"mergedimage.png"_q, Png(flat), false);
@@ -800,6 +1018,9 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 		bool visible = true;
 		bool locked = false;
 		Blend blend = Blend::Normal;
+		QString content;
+		QString mask;
+		bool maskEnabled = true;
 	};
 	auto entries = std::vector<Entry>();
 	auto size = QSize();
@@ -827,6 +1048,10 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 				.locked = (attributes.value(u"edit-locked"_q) == u"true"_q),
 				.blend = OraBlend(
 					attributes.value(u"composite-op"_q).toString()),
+				.content = attributes.value(u"xogram-content"_q).toString(),
+				.mask = attributes.value(u"xogram-mask"_q).toString(),
+				.maskEnabled = (attributes.value(u"xogram-mask-enabled"_q)
+					!= u"false"_q),
 			});
 		}
 	}
@@ -838,20 +1063,40 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 	// The stack lists the top first.
 	for (auto i = int(entries.size()) - 1; i >= 0; --i) {
 		const auto &entry = entries[i];
-		auto image = QImage();
-		if (zip.locateFile(
-				entry.src.toUtf8().constData(),
-				zlib::kCaseSensitive) == UNZ_OK) {
-			image.loadFromData(
-				zip.readCurrentFileContent(256 * 1024 * 1024),
-				"PNG");
-		}
-		auto placed = Blank(size);
-		if (!image.isNull()) {
+		const auto read = [&](const QString &name) {
+			auto image = QImage();
+			if (!name.isEmpty()
+				&& zip.locateFile(
+					name.toUtf8().constData(),
+					zlib::kCaseSensitive) == UNZ_OK) {
+				image.loadFromData(
+					zip.readCurrentFileContent(256 * 1024 * 1024),
+					"PNG");
+			}
+			return image;
+		};
+		const auto place = [&](const QImage &image, QColor background) {
+			auto placed = Blank(size);
 			auto p = QPainter(&placed);
-			p.drawImage(entry.at, image);
+			if (background.alpha()) {
+				p.fillRect(placed.rect(), background);
+			}
+			if (!image.isNull()) {
+				p.drawImage(entry.at, image);
+			}
+			p.end();
+			return placed;
+		};
+		const auto content = read(entry.content);
+		const auto mask = content.isNull() ? QImage() : read(entry.mask);
+		const auto masked = !mask.isNull();
+		auto layer = result->makeLayer(
+			entry.name,
+			place(masked ? content : read(entry.src), Qt::transparent));
+		if (masked) {
+			layer.mask = place(mask, Qt::white);
+			layer.maskEnabled = entry.maskEnabled;
 		}
-		auto layer = result->makeLayer(entry.name, placed);
 		layer.opacity = std::clamp(entry.opacity, 0., 1.);
 		layer.visible = entry.visible;
 		layer.locked = entry.locked;
