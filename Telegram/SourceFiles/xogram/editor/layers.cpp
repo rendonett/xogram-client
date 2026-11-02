@@ -56,7 +56,10 @@ void Renumber(const std::vector<not_null<LayerItem*>> &layers) {
 }
 
 void Adopt(not_null<LayerItem*> layer, not_null<QGraphicsItem*> item) {
-	const auto position = item->scenePos();
+	// Not scenePos(): that is mapToScene(0, 0) and includes the item's own
+	// transform (the select tool rotates / scales strokes with it).
+	const auto parent = item->parentItem();
+	const auto position = parent ? parent->mapToScene(item->pos()) : item->pos();
 	item->setParentItem(layer);
 	item->setPos(layer->mapFromScene(position));
 }

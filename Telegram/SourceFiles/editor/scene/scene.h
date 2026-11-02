@@ -110,6 +110,7 @@ protected:
 	void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override;
 	void mouseMoveEvent(QGraphicsSceneMouseEvent *event) override;
 	void drawForeground(QPainter *painter, const QRectF &rect) override; // xogram
+	void keyPressEvent(QKeyEvent *event) override; // xogram
 private:
 	// xogram: fill / select tools, the grid.
 	void xogramInitTools();

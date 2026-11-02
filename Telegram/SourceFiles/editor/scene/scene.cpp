@@ -191,6 +191,18 @@ public:
 		}
 	}
 
+	void restore(SaveState state) override {
+		if (!hasState(state)) {
+			return;
+		}
+		ItemAction::restore(state);
+		if (isNormalStatus()) {
+			apply();
+		} else {
+			revert();
+		}
+	}
+
 private:
 	static void set(const Target &target, bool before) {
 		const auto &change = target.change;
@@ -204,6 +216,41 @@ private:
 	}
 
 	std::vector<Target> _targets;
+};
+
+// xogram: the select tool deletes items, undoably.
+class ItemRemoval final : public ItemAction {
+public:
+	explicit ItemRemoval(std::vector<std::shared_ptr<NumberedItem>> targets)
+	: _targets(std::move(targets)) {
+	}
+
+	void apply() override {
+		for (const auto &target : _targets) {
+			target->setStatus(NumberedItem::Status::Removed);
+		}
+	}
+
+	void revert() override {
+		for (const auto &target : _targets) {
+			target->setStatus(NumberedItem::Status::Normal);
+		}
+	}
+
+	void restore(SaveState state) override {
+		if (!hasState(state)) {
+			return;
+		}
+		ItemAction::restore(state);
+		if (isNormalStatus()) {
+			apply();
+		} else {
+			revert();
+		}
+	}
+
+private:
+	std::vector<std::shared_ptr<NumberedItem>> _targets;
 };
 
 bool SkipMouseEvent(not_null<QGraphicsSceneMouseEvent*> event) {
@@ -461,6 +508,46 @@ void Scene::xogramInitTools() {
 				addItem(std::make_shared<ItemTransform>(std::move(targets)));
 			}
 		},
+		.remove = [=](std::vector<QGraphicsItem*> items) {
+			auto targets = std::vector<ItemPtr>();
+			for (const auto item : items) {
+				if (auto shared = itemShared(item)) {
+					targets.push_back(std::move(shared));
+				}
+			}
+			if (targets.empty()) {
+				return;
+			}
+			auto removal = std::make_shared<ItemRemoval>(std::move(targets));
+			removal->apply();
+			addItem(std::move(removal));
+		},
+		.duplicate = [=](std::vector<QGraphicsItem*> items) {
+			auto result = std::vector<QGraphicsItem*>();
+			const auto shift = std::max(sceneRect().width(), sceneRect().height())
+				/ 60.;
+			for (const auto item : items) {
+				if (const auto line = dynamic_cast<ItemLine*>(item)) {
+					auto copy = std::make_shared<ItemLine>(QPixmap(line->pixmap()));
+					copy->setCompositionMode(line->compositionMode());
+					copy->setTransform(line->transform());
+					const auto parent = line->parentItem();
+					copy->setPos((parent ? parent->mapToScene(line->pos()) : line->pos())
+						+ QPointF(shift, shift));
+					addItem(copy);
+					copy->setZValue(line->zValue());
+					result.push_back(copy.get());
+				} else if (item->type() >= ItemBase::Type) {
+					const auto count = _items.size();
+					static_cast<ItemBase*>(item)->xogramDuplicate();
+					if (_items.size() > count) {
+						result.push_back(_items.back().get());
+					}
+				}
+			}
+			_canvas->setZValue(++_lastLineZ);
+			return result;
+		},
 	});
 }
 
@@ -516,6 +603,14 @@ QImage Scene::xogramComposite(bool activeLayerOnly) {
 	}
 	_canvas->setVisible(canvasVisible);
 	return result;
+}
+
+void Scene::keyPressEvent(QKeyEvent *event) {
+	if (_xogramTools && _xogramTools->key(event)) {
+		event->accept();
+		return;
+	}
+	QGraphicsScene::keyPressEvent(event);
 }
 
 void Scene::drawForeground(QPainter *painter, const QRectF &rect) {
@@ -1076,6 +1171,16 @@ void Scene::save(SaveState state) {
 void Scene::restore(SaveState state) {
 	if (_xogramTools) {
 		_xogramTools->reset();
+	}
+	// xogram: undo the actions that are about to be forgotten (made after
+	// the state was kept), newest first, so "Cancel" really cancels moves,
+	// erasing and deletions.
+	for (const auto &item : items(Qt::DescendingOrder)) {
+		if (!item->hasState(state) && item->isNormalStatus()) {
+			if (const auto action = dynamic_cast<ItemAction*>(item.get())) {
+				action->revert();
+			}
+		}
 	}
 	removeIf([=](const ItemPtr &item) {
 		return !item->hasState(state);

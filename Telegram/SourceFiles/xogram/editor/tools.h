@@ -8,8 +8,11 @@
 
 class QGraphicsScene;
 class QGraphicsSceneMouseEvent;
+class QKeyEvent;
 
 namespace Xogram::EditorExt {
+
+class CanvasTools;
 
 // Extra tools of the paint mode, on top of the pen / arrow / marker / blur /
 // eraser of the photo editor.
@@ -44,6 +47,9 @@ void NotifyGridChanged();
 [[nodiscard]] rpl::producer<> GridChanges();
 
 void SaveToolSettings();
+
+// The tools of the scene being edited, for the studio's buttons.
+[[nodiscard]] CanvasTools *ActiveCanvasTools();
 void LoadToolSettings();
 
 struct FillResult {
@@ -75,6 +81,8 @@ public:
 		Fn<void(QImage image, QPoint offset)> addFill;
 		Fn<std::vector<QGraphicsItem*>()> candidates; // active layer items
 		Fn<void(std::vector<TransformChange>)> commit;
+		Fn<void(std::vector<QGraphicsItem*>)> remove; // undoable
+		Fn<std::vector<QGraphicsItem*>(std::vector<QGraphicsItem*>)> duplicate;
 	};
 
 	CanvasTools(not_null<QGraphicsScene*> scene, Hooks hooks);
@@ -82,6 +90,9 @@ public:
 
 	void setColor(QColor color);
 	void reset(); // drops the selection
+	[[nodiscard]] QGraphicsScene *scene() const {
+		return _scene;
+	}
 
 	// Return true when the event was used.
 	bool press(not_null<QGraphicsSceneMouseEvent*> e);
@@ -89,6 +100,11 @@ public:
 	bool release(not_null<QGraphicsSceneMouseEvent*> e);
 
 	void paintForeground(QPainter *p, const QRectF &rect);
+
+	[[nodiscard]] bool hasSelection() const;
+	void removeSelection();
+	void duplicateSelection();
+	bool key(not_null<QKeyEvent*> e);
 
 private:
 	enum class Drag {
@@ -106,6 +122,7 @@ private:
 
 	void fill(QPointF position);
 	void select(QRectF band, bool click);
+	void setTargets(const std::vector<QGraphicsItem*> &items);
 	void apply(const QTransform &group);
 	void commit();
 	void refresh();

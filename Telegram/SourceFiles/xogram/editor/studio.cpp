@@ -1743,13 +1743,30 @@ void Studio::fillCanvas(not_null<Ui::VerticalLayout*> content) {
 		{ u"Select tool"_q,
 			toggle(CanvasTool::Select),
 			tool == CanvasTool::Select },
+		{ u"Duplicate"_q, [=] {
+			const auto tools = ActiveCanvasTools();
+			if (tools && tools->hasSelection()) {
+				tools->duplicateSelection();
+			} else {
+				toast(u"Select something with the select tool first."_q);
+			}
+		} },
+		{ u"Delete"_q, [=] {
+			const auto tools = ActiveCanvasTools();
+			if (tools && tools->hasSelection()) {
+				tools->removeSelection();
+			} else {
+				toast(u"Select something with the select tool first."_q);
+			}
+		} },
 	}), style::margins(0, Px(4), 0, Px(4)));
 	content->add(object_ptr<Label>(
 		content,
 		u"Drag a frame around strokes, text or stickers of the active "
 			"layer, or click one. Drag inside the frame to move, a corner to "
-			"scale, the dot on top to rotate (Shift: steps of 15°). Ctrl+Z "
-			"undoes each change."_q,
+			"scale, the dot on top to rotate (Shift: steps of 15°). Delete "
+			"removes it, Ctrl+D duplicates, Esc drops the frame, Ctrl+Z undoes "
+			"each change."_q,
 		false), style::margins(0, 0, 0, Px(10)));
 
 	content->add(object_ptr<Label>(content, u"Grid and guides"_q, true));

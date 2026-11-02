@@ -106,6 +106,8 @@ public:
 	bool hasState(SaveState state) const override;
 	void save(SaveState state) override;
 	void restore(SaveState state) override;
+
+	void xogramDuplicate() { actionDuplicate(); } // the select tool
 protected:
 	enum HandleType {
 		None,

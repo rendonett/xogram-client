@@ -35,6 +35,10 @@ void ItemLine::paint(
 	p->drawPixmap(0, 0, _pixmap);
 }
 
+QPainter::CompositionMode ItemLine::compositionMode() const {
+	return _composition;
+}
+
 void ItemLine::setCompositionMode(QPainter::CompositionMode mode) {
 	_composition = mode;
 	update();

@@ -6,11 +6,13 @@
 
 #include "editor/scene/scene_item_line.h"
 #include "xogram/editor/layers.h"
+#include "xogram/editor/text_look.h"
 
 #include <QtCore/QDir>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QSaveFile>
+#include <QtGui/QKeyEvent>
 #include <QtGui/QPainter>
 #include <QtWidgets/QGraphicsScene>
 #include <QtWidgets/QGraphicsSceneMouseEvent>
@@ -31,6 +33,11 @@ struct State {
 
 State &S() {
 	static auto result = State();
+	return result;
+}
+
+std::vector<CanvasTools*> &Instances() {
+	static auto result = std::vector<CanvasTools*>();
 	return result;
 }
 
@@ -270,9 +277,20 @@ FillResult FloodFill(
 	return { std::move(result), rect.topLeft() };
 }
 
+CanvasTools *ActiveCanvasTools() {
+	const auto scene = ActiveScene();
+	for (const auto tools : Instances()) {
+		if (tools->scene() == scene) {
+			return tools;
+		}
+	}
+	return nullptr;
+}
+
 CanvasTools::CanvasTools(not_null<QGraphicsScene*> scene, Hooks hooks)
 : _scene(scene)
 , _hooks(std::move(hooks)) {
+	Instances().push_back(this);
 	GridChanges() | rpl::on_next([=] {
 		refresh();
 	}, _lifetime);
@@ -293,7 +311,56 @@ CanvasTools::CanvasTools(not_null<QGraphicsScene*> scene, Hooks hooks)
 	}, _lifetime);
 }
 
-CanvasTools::~CanvasTools() = default;
+CanvasTools::~CanvasTools() {
+	auto &list = Instances();
+	list.erase(ranges::remove(list, this), end(list));
+}
+
+bool CanvasTools::hasSelection() const {
+	return !_targets.empty();
+}
+
+void CanvasTools::removeSelection() {
+	if (_targets.empty() || !_hooks.remove) {
+		return;
+	}
+	auto items = std::vector<QGraphicsItem*>();
+	for (const auto &target : _targets) {
+		items.push_back(target.item);
+	}
+	reset();
+	_hooks.remove(std::move(items));
+}
+
+void CanvasTools::duplicateSelection() {
+	if (_targets.empty() || !_hooks.duplicate) {
+		return;
+	}
+	auto items = std::vector<QGraphicsItem*>();
+	for (const auto &target : _targets) {
+		items.push_back(target.item);
+	}
+	const auto copies = _hooks.duplicate(std::move(items));
+	setTargets(copies);
+	refresh();
+}
+
+bool CanvasTools::key(not_null<QKeyEvent*> e) {
+	if (CurrentCanvasTool() != CanvasTool::Select || _targets.empty()) {
+		return false;
+	}
+	if (e->key() == Qt::Key_Delete || e->key() == Qt::Key_Backspace) {
+		removeSelection();
+		return true;
+	} else if (e->key() == Qt::Key_D && (e->modifiers() & Qt::ControlModifier)) {
+		duplicateSelection();
+		return true;
+	} else if (e->key() == Qt::Key_Escape) {
+		reset();
+		return true;
+	}
+	return false;
+}
 
 void CanvasTools::setColor(QColor color) {
 	_color = color;
@@ -492,6 +559,13 @@ void CanvasTools::select(QRectF band, bool click) {
 		});
 		chosen = { *top };
 	}
+	setTargets(chosen);
+}
+
+void CanvasTools::setTargets(const std::vector<QGraphicsItem*> &chosen) {
+	_targets.clear();
+	_frameRect = QRectF();
+	_frameTransform = QTransform();
 	for (const auto item : chosen) {
 		auto target = Target{ .item = item, .transform = item->transform() };
 		if (item->type() >= Editor::ItemBase::Type) {

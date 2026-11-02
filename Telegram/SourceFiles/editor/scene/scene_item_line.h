@@ -23,6 +23,7 @@ public:
 	void setPixmap(QPixmap pixmap);
 	bool applyEraser(const QPixmap &mask, const QPointF &maskPos);
 	void setCompositionMode(QPainter::CompositionMode mode); // xogram
+	[[nodiscard]] QPainter::CompositionMode compositionMode() const; // xogram
 
 	bool hasState(SaveState state) const override;
 	void save(SaveState state) override;
