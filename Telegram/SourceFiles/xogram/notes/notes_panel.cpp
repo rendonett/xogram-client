@@ -11,6 +11,7 @@
 #include "xogram/notes/notes_drawing.h"
 #include "xogram/notes/notes_graph.h"
 #include "xogram/notes/notes_export.h"
+#include "xogram/notes/notes_crypt.h"
 #include "xogram/notes/notes_history.h"
 #include "xogram/notes/notes_tasks.h"
 #include "xogram/notes/notes_templates.h"
@@ -1554,6 +1555,8 @@ private:
 	auto name = NameOf(rel);
 	if (name.endsWith(kNoteExtension, Qt::CaseInsensitive)) {
 		name.chop(3);
+	} else if (IsEncryptedNote(name)) {
+		name.chop(QLatin1String(kEncryptedExtension).size());
 	}
 	return name;
 }
@@ -2545,13 +2548,19 @@ private:
 				continue;
 			}
 			const auto dir = entry.isDir();
-			if (!dir && !name.endsWith(kNoteExtension, Qt::CaseInsensitive)) {
+			if (!dir
+				&& !name.endsWith(kNoteExtension, Qt::CaseInsensitive)
+				&& !IsEncryptedNote(name)) {
 				continue;
 			}
 			const auto child = Join(rel, name);
 			_rows.push_back({
 				.rel = child,
-				.name = dir ? name : Title(child),
+				.name = dir
+					? name
+					: IsEncryptedNote(child)
+					? (QString::fromUtf8("\xF0\x9F\x94\x92 ") + Title(child))
+					: Title(child),
 				.depth = depth,
 				.dir = dir,
 			});
@@ -2913,6 +2922,12 @@ private:
 	base::flat_map<QString, QString> _resolved;
 	int _cursorBlock = -1;
 	bool _dirty = false;
+	bool _locked = false; // an encrypted note without its password
+	base::flat_map<QString, QString> _passwords; // for this session only
+	void askUnlock(const QString &rel);
+	void encryptCurrent();
+	void decryptCurrent();
+	void lockCurrent();
 	bool _loading = false;
 	base::flat_map<QString, std::pair<int, int>> _positions;
 	base::Timer _saveTimer;
@@ -3175,6 +3190,7 @@ Panel::Panel(
 	OpenRequests() | rpl::on_next([=] {
 		openRequested();
 	}, lifetime());
+
 
 
 	Xogram::Plugins::SetNotesBridge({
@@ -3783,11 +3799,32 @@ void Panel::loadCurrent() {
 	}
 	const auto path = Absolute(_current);
 	auto file = QFile(path);
-	auto text = QString();
+	auto raw = QByteArray();
 	if (file.open(QIODevice::ReadOnly)) {
-		text = QString::fromUtf8(file.readAll());
+		raw = file.readAll();
 		file.close();
 	}
+	auto text = QString();
+	_locked = false;
+	if (IsEncryptedNote(_current)) {
+		const auto i = _passwords.find(_current);
+		const auto decrypted = (i != end(_passwords))
+			? DecryptNote(raw, i->second)
+			: std::nullopt;
+		if (decrypted) {
+			text = *decrypted;
+		} else {
+			_locked = true;
+			const auto rel = _current;
+			crl::on_main(this, [=] { askUnlock(rel); });
+		}
+	} else {
+		text = QString::fromUtf8(raw);
+	}
+	_editor->setReadOnly(_locked);
+	_editor->setPlaceholderText(_locked
+		? u"Locked with a password: open the note again or ⋯ → Unlock."_q
+		: QString());
 	_lastSaved = text;
 	_editor->load(text);
 	_loading = false;
@@ -3814,15 +3851,30 @@ void Panel::rememberCursor() {
 
 void Panel::saveNow() {
 	_saveTimer.cancel();
-	if (!_dirty || _current.isEmpty()) {
+	if (!_dirty || _current.isEmpty() || _locked) {
 		return;
 	}
 	const auto text = _editor->toPlainText();
 	const auto path = Absolute(_current);
+	auto bytes = text.toUtf8();
+	if (IsEncryptedNote(_current)) {
+		const auto i = _passwords.find(_current);
+		if (i == end(_passwords)) {
+			return;
+		}
+		auto old = QFile(path);
+		const auto hint = old.open(QIODevice::ReadOnly)
+			? EncryptedNoteHint(old.readAll())
+			: QString();
+		bytes = EncryptNote(text, i->second, hint);
+		if (bytes.isEmpty()) {
+			return;
+		}
+	}
 	QDir().mkpath(QFileInfo(path).absolutePath());
 	auto file = QSaveFile(path);
 	if (file.open(QIODevice::WriteOnly)) {
-		file.write(text.toUtf8());
+		file.write(bytes);
 		if (file.commit()) {
 			_dirty = false;
 			_lastSaved = text;
@@ -3851,7 +3903,17 @@ void Panel::fileChanged() {
 	if (!file.open(QIODevice::ReadOnly)) {
 		return;
 	}
-	const auto text = QString::fromUtf8(file.readAll());
+	auto text = QString::fromUtf8(file.readAll());
+	if (IsEncryptedNote(_current)) {
+		const auto i = _passwords.find(_current);
+		const auto decrypted = (i != end(_passwords))
+			? DecryptNote(text.toUtf8(), i->second)
+			: std::nullopt;
+		if (!decrypted) {
+			return;
+		}
+		text = *decrypted;
+	}
 	if (text == _lastSaved || _dirty) {
 		return; // Our own write, or local edits win until they are saved.
 	}
@@ -4309,10 +4371,30 @@ void Panel::showMoreMenu() {
 			u"Insert template…"_q,
 			crl::guard(this, [=] { insertTemplate(); }),
 			&st::menuIconAddToFolder);
-		_menu->addAction(
-			u"Version history…"_q,
-			crl::guard(this, [=] { showVersions(); }),
-			&st::menuIconRestore);
+		if (!IsEncryptedNote(_current)) {
+			_menu->addAction(
+				u"Version history…"_q,
+				crl::guard(this, [=] { showVersions(); }),
+				&st::menuIconRestore);
+			_menu->addAction(
+				u"Encrypt with a password…"_q,
+				crl::guard(this, [=] { encryptCurrent(); }),
+				&st::menuIconLock);
+		} else if (_locked) {
+			_menu->addAction(
+				u"Unlock…"_q,
+				crl::guard(this, [=] { askUnlock(_current); }),
+				&st::menuIconLock);
+		} else {
+			_menu->addAction(
+				u"Lock now"_q,
+				crl::guard(this, [=] { lockCurrent(); }),
+				&st::menuIconLock);
+			_menu->addAction(
+				u"Remove the password"_q,
+				crl::guard(this, [=] { decryptCurrent(); }),
+				&st::menuIconUnblock);
+		}
 		for (const auto pdf : { true, false }) {
 			_menu->addAction(
 				pdf ? u"Export as PDF…"_q : u"Export as HTML…"_q,
@@ -4441,6 +4523,112 @@ void Panel::exportNote(bool pdf) {
 				? u"Exported to %1"_q.arg(QFileInfo(path).fileName())
 				: u"Could not export the note."_q);
 		}));
+}
+
+void Panel::askUnlock(const QString &rel) {
+	if (rel != _current || !_locked) {
+		return;
+	}
+	auto file = QFile(Absolute(rel));
+	const auto raw = file.open(QIODevice::ReadOnly)
+		? file.readAll()
+		: QByteArray();
+	_controller->show(Box(
+		UnlockBox,
+		Title(rel),
+		EncryptedNoteHint(raw),
+		crl::guard(this, [=](QString password) {
+			if (!DecryptNote(raw, password)) {
+				return false;
+			}
+			_passwords[rel] = password;
+			if (_current == rel) {
+				loadCurrent();
+			}
+			return true;
+		})));
+}
+
+void Panel::lockCurrent() {
+	if (!IsEncryptedNote(_current)) {
+		return;
+	}
+	saveNow();
+	_passwords.remove(_current);
+	_editor->load(QString()); // drop the text from the undo stack too
+	loadCurrent();
+}
+
+void Panel::encryptCurrent() {
+	if (_current.isEmpty() || IsEncryptedNote(_current)) {
+		return;
+	}
+	const auto rel = _current;
+	_controller->show(Box(
+		SetPasswordBox,
+		u"Encrypt \"%1\""_q.arg(Title(rel)),
+		crl::guard(this, [=](QString password, QString hint) {
+			if (_current != rel) {
+				return;
+			}
+			saveNow();
+			const auto text = _editor->toPlainText();
+			auto to = rel;
+			to.chop(QLatin1String(kNoteExtension).size());
+			to += QString::fromLatin1(kEncryptedExtension);
+			if (QFile::exists(Absolute(to))) {
+				_controller->showToast(u"\"%1\" already exists."_q.arg(
+					NameOf(to)));
+				return;
+			}
+			const auto bytes = EncryptNote(text, password, hint);
+			auto file = QSaveFile(Absolute(to));
+			if (bytes.isEmpty()
+				|| !file.open(QIODevice::WriteOnly)
+				|| file.write(bytes) != bytes.size()
+				|| !file.commit()
+				|| DecryptNote(bytes, password) != text) {
+				_controller->showToast(u"Could not encrypt the note."_q);
+				return;
+			}
+			QFile::remove(Absolute(rel)); // no plain copy in the trash
+			DeleteNoteHistory(rel);
+			_passwords[to] = password;
+			moved(rel, to);
+			_editor->load(QString());
+			loadCurrent();
+			_tree->refresh();
+			_controller->showToast(u"Encrypted. The password is asked "
+				"once per session."_q);
+		})));
+}
+
+void Panel::decryptCurrent() {
+	if (!IsEncryptedNote(_current) || _locked) {
+		return;
+	}
+	saveNow();
+	const auto rel = _current;
+	auto to = rel;
+	to.chop(QLatin1String(kEncryptedExtension).size());
+	to += QString::fromLatin1(kNoteExtension);
+	if (QFile::exists(Absolute(to))) {
+		_controller->showToast(u"\"%1\" already exists."_q.arg(NameOf(to)));
+		return;
+	}
+	auto file = QSaveFile(Absolute(to));
+	if (!file.open(QIODevice::WriteOnly)
+		|| file.write(_editor->toPlainText().toUtf8()) < 0
+		|| !file.commit()) {
+		_controller->showToast(u"Could not save the note."_q);
+		return;
+	}
+	QFile::remove(Absolute(rel));
+	_passwords.remove(rel);
+	moved(rel, to);
+	loadCurrent();
+	_tree->refresh();
+	_controller->showToast(u"The password is removed."_q);
 }
 
 void Panel::showVersions() {
@@ -5474,8 +5662,11 @@ bool Panel::rename(const QString &rel, QString name) {
 		return false;
 	}
 	const auto dir = QFileInfo(Absolute(rel)).isDir();
-	if (!dir && !name.endsWith(kNoteExtension, Qt::CaseInsensitive)) {
-		name += kNoteExtension;
+	const auto extension = IsEncryptedNote(rel)
+		? QString::fromLatin1(kEncryptedExtension)
+		: QString::fromLatin1(kNoteExtension);
+	if (!dir && !name.endsWith(extension, Qt::CaseInsensitive)) {
+		name += extension;
 	}
 	const auto to = Join(ParentOf(rel), name);
 	if (to == rel) {

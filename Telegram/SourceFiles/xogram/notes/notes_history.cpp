@@ -125,8 +125,8 @@ void PreviewBox(
 } // namespace
 
 void SnapshotNote(const QString &rel, const QString &text, bool throttled) {
-	if (rel.isEmpty()) {
-		return;
+	if (rel.isEmpty() || rel.endsWith(u".mdenc"_q, Qt::CaseInsensitive)) {
+		return; // never a plain copy of an encrypted note
 	}
 	const auto versions = NoteVersions(rel);
 	const auto now = QDateTime::currentDateTime();
@@ -163,6 +163,10 @@ void MoveNoteHistory(const QString &from, const QString &to) {
 	const auto target = HistoryDir(to);
 	QDir().mkpath(QFileInfo(target).absolutePath());
 	QDir().rename(source, target);
+}
+
+void DeleteNoteHistory(const QString &rel) {
+	QDir(HistoryDir(rel)).removeRecursively();
 }
 
 std::vector<NoteVersion> NoteVersions(const QString &rel) {

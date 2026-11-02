@@ -15,6 +15,7 @@ namespace Xogram::Notes {
 // if the text changed. The newest 120 stay.
 void SnapshotNote(const QString &rel, const QString &text, bool throttled);
 void MoveNoteHistory(const QString &from, const QString &to);
+void DeleteNoteHistory(const QString &rel);
 
 struct NoteVersion {
 	QString path;
