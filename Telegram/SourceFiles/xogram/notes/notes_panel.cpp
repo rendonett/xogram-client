@@ -7,6 +7,7 @@
 #include "xogram/notes/notes_ai.h"
 #include "xogram/notes/notes_ai_panel.h"
 #include "xogram/notes/notes_drawing.h"
+#include "xogram/notes/notes_links.h"
 #include "xogram/notes/notes_markdown.h"
 #include "xogram/notes/notes_reminders.h"
 #include "xogram/notes/notes_settings.h"
@@ -810,6 +811,9 @@ public:
 	Fn<QString(const QString &target)> resolveImage;
 	Fn<void(const QString &path, QPoint global)> imageClicked;
 	Fn<bool(const QMimeData *data)> insertImages;
+	Fn<void(LinkHit)> linkActivated;
+	Fn<bool(int key)> suggestKey; // true if the link suggestions took it
+	Fn<void()> searchRequested;
 
 	void load(const QString &text) {
 		setPlainText(text);
@@ -988,7 +992,25 @@ protected:
 		}
 	}
 
+	[[nodiscard]] std::optional<LinkHit> linkAt(QPoint point) const {
+		const auto cursor = cursorForPosition(point);
+		const auto block = cursor.block();
+		const auto rect = cursorRect(cursor);
+		if (!block.isValid() || std::abs(rect.center().y() - point.y()) > rect.height()) {
+			return std::nullopt;
+		}
+		return LinkAt(block.text(), cursor.positionInBlock());
+	}
+
 	void mousePressEvent(QMouseEvent *e) override {
+		if (e->button() == Qt::LeftButton
+			&& (e->modifiers() & Qt::ControlModifier)
+			&& linkActivated) {
+			if (const auto hit = linkAt(e->pos())) {
+				linkActivated(*hit);
+				return;
+			}
+		}
 		if (e->button() == Qt::LeftButton && imageClicked) {
 			for (const auto &[rect, path] : _imageRects) {
 				if (rect.contains(e->pos())) {
@@ -1004,13 +1026,29 @@ protected:
 		QTextEdit::mouseMoveEvent(e);
 		const auto over = ranges::any_of(_imageRects, [&](const auto &pair) {
 			return pair.first.contains(e->pos());
-		});
+		}) || ((e->modifiers() & Qt::ControlModifier) && linkAt(e->pos()));
 		viewport()->setCursor(over ? Qt::PointingHandCursor : Qt::IBeamCursor);
 	}
 
 	void keyPressEvent(QKeyEvent *e) override {
 		const auto mods = e->modifiers() & ~Qt::KeypadModifier;
 		const auto key = e->key();
+		if (suggestKey
+			&& (key == Qt::Key_Up
+				|| key == Qt::Key_Down
+				|| key == Qt::Key_Return
+				|| key == Qt::Key_Enter
+				|| key == Qt::Key_Tab
+				|| key == Qt::Key_Escape)
+			&& suggestKey(key)) {
+			return;
+		}
+		if (mods == (Qt::ControlModifier | Qt::ShiftModifier)
+			&& key == Qt::Key_F
+			&& searchRequested) {
+			searchRequested();
+			return;
+		}
 		if (e->matches(QKeySequence::Save)) {
 			if (saveRequested) {
 				saveRequested();
@@ -1669,6 +1707,297 @@ void SettingsBox(not_null<Ui::GenericBox*> box) {
 	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
 }
 
+
+// --- links and search --------------------------------------------------------
+
+class LinkSuggest final : public Ui::RpWidget {
+public:
+	explicit LinkSuggest(QWidget *parent) : RpWidget(parent) {
+		setCursor(style::cur_pointer);
+		setMouseTracking(true);
+		hide();
+	}
+
+	Fn<void(QString title)> chosen;
+
+	void setColors(const Colors &colors) {
+		_colors = colors;
+		update();
+	}
+
+	void setItems(QStringList titles, QStringList subs) {
+		_titles = std::move(titles);
+		_subs = std::move(subs);
+		_selected = 0;
+		resize(st::notesSuggestWidth, std::max(int(_titles.size()), 1) * st::notesSuggestRow + 2 * st::notesSuggestPadding);
+		update();
+	}
+
+	[[nodiscard]] bool empty() const {
+		return _titles.isEmpty();
+	}
+
+	bool key(int key) {
+		if (isHidden() || _titles.isEmpty()) {
+			return false;
+		}
+		if (key == Qt::Key_Up || key == Qt::Key_Down) {
+			const auto count = int(_titles.size());
+			_selected = (_selected + (key == Qt::Key_Up ? count - 1 : 1)) % count;
+			update();
+			return true;
+		} else if (key == Qt::Key_Escape) {
+			hide();
+			return true;
+		}
+		if (chosen) {
+			chosen(_titles[_selected]);
+		}
+		return true;
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(QPen(_colors.line, st::lineWidth));
+		p.setBrush(_colors.sideBg);
+		p.drawRoundedRect(QRectF(rect()).marginsRemoved({ 0.5, 0.5, 0.5, 0.5 }), st::notesRowRadius, st::notesRowRadius);
+		const auto padding = st::notesSuggestPadding;
+		for (auto i = 0; i != int(_titles.size()); ++i) {
+			const auto row = QRect(padding, padding + i * st::notesSuggestRow, width() - 2 * padding, st::notesSuggestRow);
+			if (i == _selected) {
+				p.setPen(Qt::NoPen);
+				p.setBrush(_colors.rowActive);
+				p.drawRoundedRect(row, st::notesRowRadius, st::notesRowRadius);
+			}
+			p.setFont(st::normalFont);
+			p.setPen(_colors.fg);
+			const auto inner = row.marginsRemoved({ st::notesSuggestPadding * 2, 0, st::notesSuggestPadding * 2, 0 });
+			const auto title = st::normalFont->elided(_titles[i], inner.width() * 2 / 3);
+			p.drawText(inner, Qt::AlignLeft | Qt::AlignVCenter, title);
+			p.setPen(_colors.sub);
+			p.drawText(inner, Qt::AlignRight | Qt::AlignVCenter, st::normalFont->elided(_subs.value(i), inner.width() / 3));
+		}
+	}
+
+	void mouseMoveEvent(QMouseEvent *e) override {
+		const auto index = (e->pos().y() - st::notesSuggestPadding) / st::notesSuggestRow;
+		if (index >= 0 && index < _titles.size() && index != _selected) {
+			_selected = index;
+			update();
+		}
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		if (!_titles.isEmpty() && chosen) {
+			chosen(_titles[_selected]);
+		}
+	}
+
+private:
+	Colors _colors;
+	QStringList _titles;
+	QStringList _subs;
+	int _selected = 0;
+
+};
+
+class SearchList final : public Ui::RpWidget {
+public:
+	struct Row {
+		enum class Kind {
+			Section,
+			Note,
+			Hit,
+			Tag,
+			Empty,
+		};
+		Kind kind = Kind::Empty;
+		QString text;
+		QString rel;
+		int line = -1;
+		int count = 0;
+	};
+
+	SearchList(QWidget *parent, Fn<void(const Row&)> clicked)
+	: RpWidget(parent)
+	, _clicked(std::move(clicked)) {
+		setMouseTracking(true);
+	}
+
+	void setColors(const Colors &colors) {
+		_colors = colors;
+		update();
+	}
+
+	void setRows(std::vector<Row> rows, QString query) {
+		_rows = std::move(rows);
+		_query = query.simplified().split(' ', Qt::SkipEmptyParts);
+		_over = -1;
+		resizeToWidth(width());
+		update();
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		auto result = st::notesTreePadding.top();
+		for (const auto &row : _rows) {
+			result += rowHeight(row);
+		}
+		return result + st::notesTreePadding.bottom();
+	}
+
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto clip = e->rect();
+		const auto padding = st::notesTreePadding;
+		auto y = padding.top();
+		for (auto i = 0; i != int(_rows.size()); ++i) {
+			const auto &row = _rows[i];
+			const auto h = rowHeight(row);
+			const auto rect = QRect(padding.left(), y, width() - padding.left() - padding.right(), h);
+			y += h;
+			if (!rect.intersects(clip)) {
+				continue;
+			}
+			const auto clickable = (row.kind != Row::Kind::Section && row.kind != Row::Kind::Empty);
+			if (clickable && i == _over) {
+				p.setPen(Qt::NoPen);
+				p.setBrush(_colors.rowOver);
+				p.drawRoundedRect(rect, st::notesRowRadius, st::notesRowRadius);
+			}
+			const auto inner = rect.marginsRemoved({ st::notesSuggestPadding * 2, 0, st::notesSuggestPadding * 2, 0 });
+			switch (row.kind) {
+			case Row::Kind::Section:
+				p.setFont(st::semiboldFont);
+				p.setPen(_colors.sub);
+				p.drawText(inner, Qt::AlignLeft | Qt::AlignBottom, st::semiboldFont->elided(row.text.toUpper(), inner.width()));
+				break;
+			case Row::Kind::Note:
+				p.setFont(st::semiboldFont);
+				p.setPen(_colors.fg);
+				p.drawText(inner, Qt::AlignLeft | Qt::AlignVCenter, st::semiboldFont->elided(row.text, inner.width()));
+				break;
+			case Row::Kind::Hit:
+				paintHit(p, inner.marginsRemoved({ st::notesSuggestPadding * 2, 0, 0, 0 }), row.text);
+				break;
+			case Row::Kind::Tag: {
+				p.setFont(st::normalFont);
+				p.setPen(_colors.accent);
+				p.drawText(inner, Qt::AlignLeft | Qt::AlignVCenter, st::normalFont->elided(row.text, inner.width() - st::notesSuggestRow));
+				p.setPen(_colors.sub);
+				p.drawText(inner, Qt::AlignRight | Qt::AlignVCenter, QString::number(row.count));
+			} break;
+			case Row::Kind::Empty:
+				p.setFont(st::normalFont);
+				p.setPen(_colors.sub);
+				p.drawText(inner, Qt::AlignLeft | Qt::AlignVCenter, st::normalFont->elided(row.text, inner.width()));
+				break;
+			}
+		}
+	}
+
+	void mouseMoveEvent(QMouseEvent *e) override {
+		const auto index = rowAt(e->pos());
+		if (index != _over) {
+			_over = index;
+			update();
+		}
+		const auto clickable = (index >= 0)
+			&& (_rows[index].kind != Row::Kind::Section)
+			&& (_rows[index].kind != Row::Kind::Empty);
+		setCursor(clickable ? style::cur_pointer : style::cur_default);
+	}
+
+	void leaveEventHook(QEvent *e) override {
+		_over = -1;
+		update();
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		const auto index = rowAt(e->pos());
+		if (index >= 0 && _clicked) {
+			const auto row = _rows[index];
+			_clicked(row);
+		}
+	}
+
+private:
+	[[nodiscard]] int rowHeight(const Row &row) const {
+		return (row.kind == Row::Kind::Section)
+			? st::notesSearchSectionHeight
+			: (row.kind == Row::Kind::Hit)
+			? st::notesSearchHitHeight
+			: st::notesTreeRowHeight;
+	}
+
+	[[nodiscard]] int rowAt(QPoint point) const {
+		auto y = st::notesTreePadding.top();
+		for (auto i = 0; i != int(_rows.size()); ++i) {
+			const auto h = rowHeight(_rows[i]);
+			if (point.y() >= y && point.y() < y + h) {
+				return i;
+			}
+			y += h;
+		}
+		return -1;
+	}
+
+	// The snippet around the first match, the matches highlighted.
+	void paintHit(QPainter &p, QRect rect, const QString &text) {
+		const auto font = st::normalFont;
+		auto from = 0;
+		for (const auto &word : _query) {
+			const auto at = text.indexOf(word, 0, Qt::CaseInsensitive);
+			if (at >= 0) {
+				from = std::max(int(at) - 12, 0);
+				break;
+			}
+		}
+		auto snippet = (from > 0 ? (QString(QChar(0x2026)) + text.mid(from)) : text);
+		snippet = font->elided(snippet, rect.width());
+		auto x = rect.x();
+		const auto baseline = rect.y() + (rect.height() + font->ascent - font->descent) / 2;
+		p.setFont(font);
+		auto i = 0;
+		while (i < snippet.size()) {
+			auto matchAt = -1;
+			auto matchLength = 0;
+			for (const auto &word : _query) {
+				const auto at = snippet.indexOf(word, i, Qt::CaseInsensitive);
+				if (at >= 0 && (matchAt < 0 || at < matchAt)) {
+					matchAt = at;
+					matchLength = int(word.size());
+				}
+			}
+			const auto plainTill = (matchAt < 0) ? int(snippet.size()) : matchAt;
+			const auto plain = snippet.mid(i, plainTill - i);
+			p.setPen(_colors.sub);
+			p.drawText(x, baseline, plain);
+			x += font->width(plain);
+			if (matchAt < 0) {
+				break;
+			}
+			const auto match = snippet.mid(matchAt, matchLength);
+			const auto w = font->width(match);
+			p.fillRect(QRect(x, rect.y() + st::notesSearchMarkSkip, w, rect.height() - 2 * st::notesSearchMarkSkip), _colors.mark);
+			p.setPen(_colors.fg);
+			p.drawText(x, baseline, match);
+			x += w;
+			i = matchAt + matchLength;
+		}
+	}
+
+	Fn<void(const Row&)> _clicked;
+	Colors _colors;
+	std::vector<Row> _rows;
+	QStringList _query;
+	int _over = -1;
+
+};
+
 // --- tree --------------------------------------------------------------------
 
 class Tree final : public Ui::RpWidget {
@@ -2305,6 +2634,7 @@ public:
 	void setCompact(bool compact);
 
 protected:
+	bool eventFilter(QObject *o, QEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
@@ -2407,6 +2737,24 @@ private:
 	ToolButton *_toolsMore = nullptr;
 	ToolButton *_aiTool = nullptr;
 	base::unique_qptr<AiPanel> _ai;
+
+	// Search sidebar, [[link]] suggestions.
+	void setSearchMode(bool enabled, const QString &query = QString());
+	void refreshSearch();
+	[[nodiscard]] QString textOf(const QString &rel);
+	void followLink(const LinkHit &hit);
+	void goToHeading(const QString &heading);
+	void updateSuggest();
+	void insertSuggestion(const QString &title);
+	void updateLinksAfterRename(const QString &oldTitle, const QString &newTitle);
+	object_ptr<ToolButton> _treeSearch = { nullptr };
+	object_ptr<QLineEdit> _searchField = { nullptr };
+	object_ptr<Ui::ScrollArea> _searchScroll = { nullptr };
+	QPointer<SearchList> _searchList;
+	object_ptr<LinkSuggest> _suggest = { nullptr };
+	base::Timer _searchTimer;
+	bool _searchMode = false;
+	base::flat_map<QString, std::pair<qint64, QString>> _textCache;
 	object_ptr<QLineEdit> _title;
 	object_ptr<PillButton> _emptyNote;
 	object_ptr<PillButton> _emptyFolder;
@@ -2475,6 +2823,41 @@ Panel::Panel(
 	_treeNewFolder->setClickedCallback([=] { newFolder(); });
 	_emptyFolder->setClickedCallback([=] { newFolder(); });
 	_treeCollapse->setClickedCallback([=] { _tree->collapseAll(); });
+
+	_treeSearch.create(this, st::notesIconNotesSearch, st::notesToolButtonSize);
+	_treeSearch->setToolTip(u"Search, tags and backlinks (Ctrl+Shift+F)"_q);
+	_treeSearch->setClickedCallback([=] { setSearchMode(!_searchMode); });
+	_searchField.create(this);
+	_searchField->setFrame(false);
+	_searchField->setPlaceholderText(u"Search notes, #tags"_q);
+	_searchField->hide();
+	_searchField->installEventFilter(this);
+	QObject::connect(_searchField.data(), &QLineEdit::textChanged, [=] {
+		_searchTimer.callOnce(150);
+	});
+	QObject::connect(_searchField.data(), &QLineEdit::returnPressed, [=] {
+		refreshSearch();
+	});
+	_searchScroll.create(this, st::defaultSolidScroll);
+	_searchScroll->hide();
+	_searchList = _searchScroll->setOwnedWidget(object_ptr<SearchList>(
+		_searchScroll.data(),
+		[=](const SearchList::Row &row) {
+			using Kind = SearchList::Row::Kind;
+			if (row.kind == Kind::Tag) {
+				_searchField->setText(row.text);
+				refreshSearch();
+			} else if (row.kind == Kind::Note || row.kind == Kind::Hit) {
+				const auto line = row.line;
+				open(row.rel);
+				if (line >= 0) {
+					goToLine(line);
+				}
+			}
+		}));
+	_searchTimer.setCallback([=] { refreshSearch(); });
+	_suggest.create(this);
+	_suggest->chosen = [=](QString title) { insertSuggestion(title); };
 	_settings->setClickedCallback([=] {
 		_controller->show(Box(SettingsBox));
 	});
@@ -2510,6 +2893,14 @@ Panel::Panel(
 	_editor->insertImages = [=](const QMimeData *data) {
 		return insertImages(data);
 	};
+	_editor->linkActivated = [=](LinkHit hit) { followLink(hit); };
+	_editor->suggestKey = [=](int key) {
+		return !_suggest->isHidden() && _suggest->key(key);
+	};
+	_editor->searchRequested = [=] { setSearchMode(true); };
+	QObject::connect(_editor, &QTextEdit::cursorPositionChanged, [=] {
+		updateSuggest();
+	});
 	QObject::connect(
 		_editor->document(),
 		&QTextDocument::contentsChange,
@@ -2746,6 +3137,21 @@ void Panel::applyAppearance() {
 	}
 	_toolsMore->setColors(_colors.sub, _colors.fg, _colors.rowOver);
 	_aiTool->setColors(_colors.sub, _colors.fg, _colors.rowOver);
+	_treeSearch->setColors(_colors.sub, _colors.fg, _colors.rowOver);
+	_treeSearch->setActive(_searchMode);
+	_searchList->setColors(_colors);
+	_suggest->setColors(_colors);
+	{
+		auto palette = _searchField->palette();
+		palette.setColor(QPalette::Base, _colors.bg);
+		palette.setColor(QPalette::Text, _colors.fg);
+		palette.setColor(QPalette::PlaceholderText, _colors.sub);
+		palette.setColor(QPalette::Highlight, _colors.selection);
+		palette.setColor(QPalette::HighlightedText, _colors.fg);
+		_searchField->setPalette(palette);
+		_searchField->setFont(st::normalFont);
+		_searchField->setStyleSheet(u"QLineEdit{border:none;border-radius:6px;padding:0 6px;background:%1;}"_q.arg(_colors.bg.name()));
+	}
 	if (_ai) {
 		_ai->setColors(aiColors());
 	}
@@ -2797,23 +3203,38 @@ void Panel::updateGeometries() {
 			+ (tree ? 0 : _new->width())
 			+ (_current.isEmpty() ? 0 : _send->width()),
 		buttonTop);
-	_treeScroll->setVisible(tree);
+	_treeScroll->setVisible(tree && !_searchMode);
+	_searchScroll->setVisible(tree && _searchMode);
+	_searchField->setVisible(tree && _searchMode);
+	_treeSearch->setVisible(tree);
 	if (tree) {
 		const auto top = header + (treeHeader - st::notesToolButtonSize) / 2;
 		auto right = left + treeW - skip;
+		right -= _treeSearch->width();
+		_treeSearch->moveToLeft(right, top);
 		for (const auto button : {
 				_treeCollapse.data(),
 				_treeNewFolder.data(),
 				_treeNew.data() }) {
 			right -= button->width();
 			button->moveToLeft(right, top);
+			button->setVisible(!_searchMode);
 		}
-		_treeScroll->setGeometry(
+		const auto listRect = QRect(
 			left,
 			header + treeHeader,
 			treeW,
 			height() - header - treeHeader);
+		_treeScroll->setGeometry(listRect);
 		_tree->resizeToWidth(treeW);
+		_searchScroll->setGeometry(listRect);
+		_searchList->resizeToWidth(treeW);
+		const auto fieldLeft = left + st::notesTreePadding.left();
+		_searchField->setGeometry(
+			fieldLeft,
+			header + (treeHeader - st::notesSearchFieldHeight) / 2,
+			_treeSearch->x() - st::notesHeaderSkip - fieldLeft,
+			st::notesSearchFieldHeight);
 	}
 
 	const auto contentX = contentLeft();
@@ -2933,9 +3354,10 @@ void Panel::paintEvent(QPaintEvent *e) {
 			height(),
 			_colors.line);
 		p.setFont(st::notesTitleFont);
-		p.setPen(_colors.sub);
+		p.setPen(_searchMode ? Qt::transparent : _colors.sub);
 		const auto labelLeft = left + st::notesTreePadding.left();
-		const auto labelRight = _treeNew->x() - st::notesHeaderSkip;
+		const auto labelRight = (_searchMode ? _treeSearch->x() : _treeNew->x())
+			- st::notesHeaderSkip;
 		p.drawText(
 			QRect(labelLeft, header, labelRight - labelLeft, st::notesTreeHeaderHeight),
 			st::notesTitleFont->elided(
@@ -3057,6 +3479,9 @@ void Panel::open(const QString &rel) {
 	SaveDelayed();
 	updateTabs();
 	loadCurrent();
+	if (_searchMode && _searchField->text().trimmed().isEmpty()) {
+		_searchTimer.callOnce(0);
+	}
 	_editor->setFocus();
 }
 
@@ -3737,6 +4162,298 @@ void Panel::toggleAi(bool shown) {
 	}
 }
 
+bool Panel::eventFilter(QObject *o, QEvent *e) {
+	if (o == _searchField.data() && e->type() == QEvent::KeyPress) {
+		const auto key = static_cast<QKeyEvent*>(e)->key();
+		if (key == Qt::Key_Escape) {
+			setSearchMode(false);
+			return true;
+		}
+	}
+	return RpWidget::eventFilter(o, e);
+}
+
+QString Panel::textOf(const QString &rel) {
+	if (rel == _current) {
+		return _editor->toPlainText();
+	}
+	const auto path = Absolute(rel);
+	const auto modified = QFileInfo(path).lastModified().toMSecsSinceEpoch();
+	auto &cached = _textCache[rel];
+	if (cached.first != modified) {
+		auto file = QFile(path);
+		cached = {
+			modified,
+			file.open(QIODevice::ReadOnly)
+				? QString::fromUtf8(file.readAll())
+				: QString(),
+		};
+	}
+	return cached.second;
+}
+
+void Panel::setSearchMode(bool enabled, const QString &query) {
+	if (enabled && !treeShown()) {
+		setTreeShown(true);
+	}
+	_searchMode = enabled;
+	_treeSearch->setActive(enabled);
+	if (enabled) {
+		if (!query.isEmpty()) {
+			_searchField->setText(query);
+		}
+		refreshSearch();
+	}
+	updateGeometries();
+	update();
+	if (enabled) {
+		_searchField->setFocus();
+		_searchField->selectAll();
+	} else {
+		_editor->setFocus();
+	}
+}
+
+void Panel::refreshSearch() {
+	if (!_searchMode) {
+		return;
+	}
+	using Row = SearchList::Row;
+	using Kind = Row::Kind;
+	const auto query = _searchField->text().trimmed();
+	const auto text = [=](const QString &rel) { return textOf(rel); };
+	auto rows = std::vector<Row>();
+	const auto addHits = [&](const std::vector<SearchHit> &hits) {
+		auto last = QString();
+		for (const auto &hit : hits) {
+			if (hit.rel != last) {
+				last = hit.rel;
+				rows.push_back({ Kind::Note, Title(hit.rel), hit.rel });
+			}
+			rows.push_back({ Kind::Hit, hit.text, hit.rel, hit.line });
+		}
+	};
+	if (query.isEmpty()) {
+		if (!_current.isEmpty()) {
+			rows.push_back({ Kind::Section, u"Links to %1"_q.arg(Title(_current)) });
+			const auto links = Backlinks(_current, text);
+			if (links.empty()) {
+				rows.push_back({ Kind::Empty, u"No notes link here yet"_q });
+			}
+			addHits(links);
+		}
+		rows.push_back({ Kind::Section, u"Tags"_q });
+		const auto tags = CollectTags(text);
+		if (tags.empty()) {
+			rows.push_back({ Kind::Empty, u"No #tags yet"_q });
+		}
+		for (auto i = 0; i != int(tags.size()) && i != 60; ++i) {
+			rows.push_back({
+				.kind = Kind::Tag,
+				.text = tags[i].first,
+				.count = tags[i].second,
+			});
+		}
+	} else {
+		const auto results = SearchNotes(query, text, 300);
+		rows.push_back({
+			Kind::Section,
+			results.empty()
+				? u"Nothing found"_q
+				: (results.size() == 1)
+				? u"1 note"_q
+				: u"%1 notes"_q.arg(results.size()),
+		});
+		for (const auto &result : results) {
+			rows.push_back({ Kind::Note, Title(result.rel), result.rel });
+			for (const auto &hit : result.hits) {
+				rows.push_back({ Kind::Hit, hit.text, hit.rel, hit.line });
+			}
+		}
+	}
+	_searchList->setRows(std::move(rows), query);
+}
+
+void Panel::goToHeading(const QString &heading) {
+	static const auto regex = QRegularExpression(u"^#{1,6}\\s+(.*?)\\s*$"_q);
+	for (auto block = _editor->document()->begin(); block.isValid(); block = block.next()) {
+		const auto m = regex.match(block.text());
+		if (m.hasMatch() && !m.captured(1).compare(heading, Qt::CaseInsensitive)) {
+			goToLine(block.blockNumber());
+			return;
+		}
+	}
+}
+
+void Panel::followLink(const LinkHit &hit) {
+	using Kind = LinkHit::Kind;
+	switch (hit.kind) {
+	case Kind::Url:
+		QDesktopServices::openUrl(QUrl(hit.target));
+		return;
+	case Kind::Tag:
+		setSearchMode(true, hit.target);
+		return;
+	case Kind::Note:
+		break;
+	}
+	if (hit.target.isEmpty()) {
+		goToHeading(hit.heading); // [[#Heading]] in the same note
+		return;
+	}
+	auto rel = ResolveNote(hit.target);
+	if (rel.isEmpty()) {
+		// Like Obsidian: following a link to a missing note creates it.
+		auto path = QDir::cleanPath(hit.target.trimmed());
+		if (!path.endsWith(kNoteExtension, Qt::CaseInsensitive)) {
+			path += kNoteExtension;
+		}
+		if (!Inside(path)) {
+			return;
+		}
+		const auto absolute = Absolute(path);
+		QDir().mkpath(QFileInfo(absolute).absolutePath());
+		auto file = QFile(absolute);
+		if (!file.open(QIODevice::WriteOnly)) {
+			return;
+		}
+		file.close();
+		_tree->refresh();
+		rel = path;
+		_controller->showToast(u"Created \"%1\"."_q.arg(Title(rel)));
+	}
+	open(rel);
+	if (!hit.heading.isEmpty()) {
+		crl::on_main(this, [=] { goToHeading(hit.heading); });
+	}
+}
+
+void Panel::updateSuggest() {
+	if (_loading || _current.isEmpty() || !_editor->hasFocus()) {
+		_suggest->hide();
+		return;
+	}
+	const auto cursor = _editor->textCursor();
+	if (cursor.hasSelection()) {
+		_suggest->hide();
+		return;
+	}
+	const auto text = cursor.block().text();
+	const auto position = cursor.positionInBlock();
+	const auto open = text.lastIndexOf(u"[["_q, position - 1);
+	if (open < 0
+		|| (open > 0 && text[open - 1] == '!')
+		|| text.mid(open, position - open).contains(u"]]"_q)) {
+		_suggest->hide();
+		return;
+	}
+	const auto query = text.mid(open + 2, position - open - 2);
+	if (query.contains('|') || query.contains('#') || query.size() > 80) {
+		_suggest->hide();
+		return;
+	}
+	auto starts = QStringList();
+	auto contains = QStringList();
+	auto startsSubs = QStringList();
+	auto containsSubs = QStringList();
+	for (const auto &rel : AllNotes()) {
+		if (rel == _current) {
+			continue;
+		}
+		const auto title = Title(rel);
+		const auto folder = ParentOf(rel);
+		if (title.startsWith(query, Qt::CaseInsensitive)) {
+			starts.push_back(title);
+			startsSubs.push_back(folder);
+		} else if (title.contains(query, Qt::CaseInsensitive)) {
+			contains.push_back(title);
+			containsSubs.push_back(folder);
+		}
+	}
+	auto titles = starts + contains;
+	auto subs = startsSubs + containsSubs;
+	if (titles.isEmpty()) {
+		_suggest->hide();
+		return;
+	}
+	titles = titles.mid(0, 8);
+	subs = subs.mid(0, 8);
+	_suggest->setItems(titles, subs);
+	const auto rect = _editor->cursorRect(cursor);
+	auto point = _editor->viewport()->mapTo(this, rect.bottomLeft());
+	point.setX(std::clamp(point.x(), 0, std::max(width() - _suggest->width(), 0)));
+	if (point.y() + _suggest->height() > height()) {
+		point.setY(_editor->viewport()->mapTo(this, rect.topLeft()).y() - _suggest->height());
+	}
+	_suggest->move(point);
+	_suggest->show();
+	_suggest->raise();
+}
+
+void Panel::insertSuggestion(const QString &title) {
+	auto cursor = _editor->textCursor();
+	const auto block = cursor.block();
+	const auto text = block.text();
+	const auto position = cursor.positionInBlock();
+	const auto open = text.lastIndexOf(u"[["_q, position - 1);
+	if (open < 0) {
+		_suggest->hide();
+		return;
+	}
+	const auto closed = (text.mid(position, 2) == u"]]"_q);
+	cursor.beginEditBlock();
+	cursor.setPosition(block.position() + open + 2);
+	cursor.setPosition(block.position() + position, QTextCursor::KeepAnchor);
+	cursor.insertText(title + (closed ? QString() : u"]]"_q));
+	if (closed) {
+		cursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, 2);
+	}
+	cursor.endEditBlock();
+	_editor->setTextCursor(cursor);
+	_suggest->hide();
+}
+
+void Panel::updateLinksAfterRename(
+		const QString &oldTitle,
+		const QString &newTitle) {
+	auto count = 0;
+	for (const auto &rel : AllNotes()) {
+		if (rel == _current) {
+			const auto updated = RenameLinks(
+				_editor->toPlainText(),
+				oldTitle,
+				newTitle);
+			if (updated) {
+				auto cursor = _editor->textCursor();
+				const auto position = cursor.position();
+				cursor.beginEditBlock();
+				cursor.select(QTextCursor::Document);
+				cursor.insertText(*updated);
+				cursor.endEditBlock();
+				cursor.setPosition(std::min(position, int(updated->size())));
+				_editor->setTextCursor(cursor);
+				++count;
+			}
+			continue;
+		}
+		const auto updated = RenameLinks(textOf(rel), oldTitle, newTitle);
+		if (!updated) {
+			continue;
+		}
+		auto file = QSaveFile(Absolute(rel));
+		if (file.open(QIODevice::WriteOnly)
+			&& file.write(updated->toUtf8()) >= 0
+			&& file.commit()) {
+			++count;
+		}
+	}
+	if (count) {
+		_controller->showToast((count == 1)
+			? u"Updated the links in 1 note."_q
+			: u"Updated the links in %1 notes."_q.arg(count));
+	}
+}
+
 void Panel::applyFormat(Format format) {
 	if (format == Format::Reminder) {
 		addReminder();
@@ -4208,6 +4925,9 @@ bool Panel::rename(const QString &rel, QString name) {
 		return false;
 	}
 	moved(rel, to);
+	if (!dir && Title(rel) != Title(to)) {
+		updateLinksAfterRename(Title(rel), Title(to));
+	}
 	return true;
 }
 
