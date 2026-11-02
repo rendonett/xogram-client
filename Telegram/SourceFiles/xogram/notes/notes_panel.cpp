@@ -6,6 +6,7 @@
 
 #include "xogram/notes/notes_ai.h"
 #include "xogram/notes/notes_ai_panel.h"
+#include "xogram/notes/notes_clip.h"
 #include "xogram/notes/notes_drawing.h"
 #include "xogram/notes/notes_graph.h"
 #include "xogram/notes/notes_links.h"
@@ -811,6 +812,7 @@ public:
 	Fn<void(Format)> formatRequested;
 	Fn<QString(const QString &target)> resolveImage;
 	Fn<void(const QString &path, QPoint global)> imageClicked;
+	Fn<void(const QString &path, QPoint global)> fileClicked;
 	Fn<bool(const QMimeData *data)> insertImages;
 	Fn<void(LinkHit)> linkActivated;
 	Fn<bool(int key)> suggestKey; // true if the link suggestions took it
@@ -875,6 +877,20 @@ public:
 						margin = size.height() + 2 * st::notesImageSkip;
 						embeds.push_back({ block.blockNumber(), path, size });
 					}
+				} else if (const auto file = FindFileEmbed(text)) {
+					// Voice, video, documents: a card under the line.
+					const auto path = resolveImage(file->target);
+					const auto size = QSize(
+						std::min(viewport()->width(), st::notesFileCardWidth),
+						st::notesFileCardHeight);
+					margin = size.height() + 2 * st::notesImageSkip;
+					embeds.push_back({
+						.block = block.blockNumber(),
+						.path = path,
+						.size = size,
+						.file = true,
+						.name = file->target.section('/', -1),
+					});
 				}
 			}
 			const auto current = block.blockFormat();
@@ -971,6 +987,15 @@ protected:
 			const auto target = QRect(
 				QPoint(left, rect.y() + rect.height() + skip),
 				size);
+			if (embed.file) {
+				if (target.intersects(clip)) {
+					paintFileCard(p, target, embed);
+				}
+				if (!embed.path.isEmpty()) {
+					_imageRects.emplace_back(target, embed.path);
+				}
+				continue;
+			}
 			if (!target.intersects(clip)) {
 				_imageRects.emplace_back(target, embed.path);
 				continue;
@@ -1016,7 +1041,12 @@ protected:
 		if (e->button() == Qt::LeftButton && imageClicked) {
 			for (const auto &[rect, path] : _imageRects) {
 				if (rect.contains(e->pos())) {
-					imageClicked(path, e->globalPosition().toPoint());
+					const auto global = e->globalPosition().toPoint();
+					if (IsImageName(path) || !fileClicked) {
+						imageClicked(path, global);
+					} else {
+						fileClicked(path, global);
+					}
 					return;
 				}
 			}
@@ -1113,10 +1143,85 @@ protected:
 	}
 
 private:
+	struct Embed;
+	void paintFileCard(QPainter &p, QRect rect, const Embed &embed) {
+		const auto fg = palette().color(QPalette::Text);
+		auto bg = fg;
+		bg.setAlpha(14);
+		const auto radius = st::notesImageRadius;
+		p.setPen(_imageBorder.isValid()
+			? QPen(_imageBorder, st::lineWidth)
+			: Qt::NoPen);
+		p.setBrush(bg);
+		p.drawRoundedRect(rect, radius, radius);
+
+		const auto extension = embed.name.section('.', -1).toLower();
+		const auto audio = QStringList{
+			u"ogg"_q, u"oga"_q, u"opus"_q, u"mp3"_q, u"m4a"_q, u"flac"_q,
+			u"wav"_q, u"aac"_q,
+		}.contains(extension);
+		const auto video = QStringList{
+			u"mp4"_q, u"webm"_q, u"mov"_q, u"mkv"_q, u"avi"_q,
+		}.contains(extension);
+		const auto glyph = audio
+			? QString(QChar(0x266A))
+			: video
+			? QString(QChar(0x25B6))
+			: (extension == u"tgs"_q)
+			? QString(QChar(0x2605))
+			: QString(QChar(0x2261));
+		const auto padding = (rect.height() - st::notesFileCardIcon) / 2;
+		const auto icon = QRect(
+			rect.x() + padding,
+			rect.y() + padding,
+			st::notesFileCardIcon,
+			st::notesFileCardIcon);
+		auto accent = palette().color(QPalette::Highlight);
+		p.setPen(Qt::NoPen);
+		p.setBrush(accent);
+		p.drawEllipse(icon);
+		auto font = st::normalFont->f;
+		font.setPixelSize(st::notesFileCardIcon / 2);
+		p.setFont(font);
+		p.setPen(QColor(255, 255, 255));
+		p.drawText(icon, Qt::AlignCenter, glyph);
+
+		const auto left = icon.right() + padding;
+		const auto width = rect.right() - padding - left;
+		const auto &name = st::semiboldFont;
+		p.setFont(name);
+		p.setPen(fg);
+		const auto top = rect.y() + (rect.height()
+			- name->height
+			- st::normalFont->height) / 2;
+		p.drawText(
+			QRect(left, top, width, name->height),
+			Qt::AlignLeft | Qt::AlignVCenter,
+			name->elided(embed.name, width));
+		auto sub = fg;
+		sub.setAlpha(140);
+		p.setPen(sub);
+		p.setFont(st::normalFont);
+		const auto size = embed.path.isEmpty()
+			? qint64(-1)
+			: QFileInfo(embed.path).size();
+		const auto details = (size <= 0)
+			? u"Downloading…"_q
+			: (size < 1024 * 1024)
+			? u"%1 KB"_q.arg(std::max(qint64(1), size / 1024))
+			: u"%1 MB"_q.arg(size / (1024. * 1024.), 0, 'f', 1);
+		p.drawText(
+			QRect(left, top + name->height, width, st::normalFont->height),
+			Qt::AlignLeft | Qt::AlignVCenter,
+			details + u" · click to open"_q);
+	}
+
 	struct Embed {
 		int block = 0;
 		QString path;
 		QSize size;
+		bool file = false;
+		QString name; // of a file, also while it is not there yet
 	};
 	struct CachedImage {
 		qint64 modified = 0;
@@ -2703,6 +2808,8 @@ private:
 	void newDrawing();
 	void editDrawing(const QString &path);
 	void showImageMenu(const QString &path, QPoint global);
+	void showFileMenu(const QString &path, QPoint global);
+	bool appendClip(const QString &rel, const QString &markdown);
 	void showAlignMenu();
 	void showMoreMenu();
 	void toggleAi(bool shown);
@@ -2907,6 +3014,9 @@ Panel::Panel(
 	_editor->imageClicked = [=](const QString &path, QPoint global) {
 		showImageMenu(path, global);
 	};
+	_editor->fileClicked = [=](const QString &path, QPoint global) {
+		showFileMenu(path, global);
+	};
 	_editor->insertImages = [=](const QMimeData *data) {
 		return insertImages(data);
 	};
@@ -3026,11 +3136,21 @@ Panel::Panel(
 	OpenRequests() | rpl::on_next([=] {
 		openRequested();
 	}, lifetime());
+
+	SetAppendHandler([=](const QString &rel, const QString &markdown) {
+		return appendClip(rel, markdown);
+	});
+	AttachmentReady() | rpl::on_next([=](const QString &path) {
+		_resolved.clear();
+		_editor->dropImageCache(path);
+		_editor->refreshEmbeds(false);
+	}, lifetime());
 	openRequested();
 }
 
 Panel::~Panel() {
 	SetReminderEditHandler(nullptr);
+	SetAppendHandler(nullptr);
 	if (_cursorBlock >= 0) {
 		normalizeReminder(_cursorBlock);
 	}
@@ -3828,23 +3948,7 @@ void Panel::send(
 
 // Obsidian keeps new pictures where .obsidian/app.json says, we follow it.
 QString Panel::attachmentsDir() const {
-	auto setting = u"attachments"_q;
-	auto file = QFile(QDir(Folder()).filePath(u".obsidian/app.json"_q));
-	if (file.open(QIODevice::ReadOnly)) {
-		const auto value = QJsonDocument::fromJson(file.readAll()).object()
-			.value(u"attachmentFolderPath"_q).toString();
-		if (!value.isEmpty()) {
-			setting = value;
-		}
-	}
-	if (setting == u"/"_q) {
-		return QString();
-	} else if (setting == u"./"_q || setting == u"."_q) {
-		return ParentOf(_current);
-	} else if (setting.startsWith(u"./"_q)) {
-		return Join(ParentOf(_current), setting.mid(2));
-	}
-	return setting;
+	return AttachmentsDirFor(_current);
 }
 
 QString Panel::resolveImage(const QString &target) {
@@ -4014,6 +4118,19 @@ void Panel::editDrawing(const QString &path) {
 			_controller->showToast(u"Could not save the picture."_q);
 		}
 	}), project);
+}
+
+void Panel::showFileMenu(const QString &path, QPoint global) {
+	_menu = base::make_unique_q<Ui::PopupMenu>(
+		this,
+		st::popupMenuWithIcons);
+	_menu->addAction(u"Open"_q, [=] {
+		QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+	}, &st::menuIconFile);
+	_menu->addAction(u"Show in folder"_q, [=] {
+		File::ShowInFolder(path);
+	}, &st::menuIconShowInFolder);
+	_menu->popup(global);
 }
 
 void Panel::showImageMenu(const QString &path, QPoint global) {
@@ -4392,7 +4509,9 @@ void Panel::followLink(const LinkHit &hit) {
 	using Kind = LinkHit::Kind;
 	switch (hit.kind) {
 	case Kind::Url:
-		QDesktopServices::openUrl(QUrl(hit.target));
+		if (!OpenTelegramLink(_controller, hit.target)) {
+			QDesktopServices::openUrl(QUrl(hit.target));
+		}
 		return;
 	case Kind::Tag:
 		setSearchMode(true, hit.target);
@@ -4949,6 +5068,26 @@ void Panel::normalizeReminder(int block) {
 	if (const auto fixed = NormalizeReminderLine(target.text())) {
 		ReplaceBlock(target, *fixed);
 	}
+}
+
+bool Panel::appendClip(const QString &rel, const QString &markdown) {
+	if (rel != _current || _loading) {
+		return false;
+	}
+	auto cursor = QTextCursor(_editor->document());
+	cursor.movePosition(QTextCursor::End);
+	const auto text = _editor->toPlainText();
+	const auto prefix = text.isEmpty()
+		? QString()
+		: text.endsWith(u"\n\n"_q)
+		? QString()
+		: text.endsWith('\n')
+		? u"\n"_q
+		: u"\n\n"_q;
+	cursor.insertText(prefix + markdown);
+	_editor->setTextCursor(cursor);
+	saveNow();
+	return true; // the editor owns this note, never write behind it
 }
 
 bool Panel::applyReminderEdit(

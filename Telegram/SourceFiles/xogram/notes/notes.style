@@ -148,6 +148,9 @@ notesImageMaxWidth: 520px;
 notesImageMaxHeight: 420px;
 notesImageSkip: 8px;
 notesImageRadius: 8px;
+notesFileCardWidth: 360px;
+notesFileCardHeight: 56px;
+notesFileCardIcon: 36px;
 
 notesAiDefaultWidth: 380px;
 notesAiPadding: margins(12px, 8px, 12px, 10px);

@@ -20,6 +20,8 @@ struct ImageEmbed {
 };
 [[nodiscard]] bool IsImageName(const QString &name);
 [[nodiscard]] std::optional<ImageEmbed> FindImageEmbed(const QString &line);
+// ![[voice.ogg]], ![[clip.mp4]], ![[paper.pdf]]: shown as a file card.
+[[nodiscard]] std::optional<ImageEmbed> FindFileEmbed(const QString &line);
 [[nodiscard]] QStringList ImageEmbeds(const QString &markdown);
 
 // A line wrapped as <p align="center">...</p> (or right, or <center>),

@@ -119,6 +119,29 @@ bool IsImageName(const QString &name) {
 	return (dot > 0) && extensions.contains(name.mid(dot + 1).toLower());
 }
 
+std::optional<ImageEmbed> FindFileEmbed(const QString &line) {
+	static const auto regex = QRegularExpression(
+		u"!\\[\\[([^\\]|#]+\\.[A-Za-z0-9]{1,10})(?:\\|[^\\]]*)?\\]\\]"_q);
+	if (!line.contains(u"![["_q)) {
+		return std::nullopt;
+	}
+	auto it = regex.globalMatch(line);
+	while (it.hasNext()) {
+		const auto m = it.next();
+		const auto target = m.captured(1).trimmed();
+		if (IsImageName(target)
+			|| target.endsWith(u".md"_q, Qt::CaseInsensitive)) {
+			continue;
+		}
+		return ImageEmbed{
+			.from = int(m.capturedStart()),
+			.length = int(m.capturedLength()),
+			.target = target,
+		};
+	}
+	return std::nullopt;
+}
+
 std::optional<ImageEmbed> FindImageEmbed(const QString &line) {
 	static const auto regex = QRegularExpression(
 		u"!\\[\\[([^\\]|#]+)(?:#[^\\]|]*)?(?:\\|([^\\]]*))?\\]\\]"
