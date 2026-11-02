@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // xogram includes
 #include "xogram/editor/color_panel.h"
 #include "xogram/editor/studio.h"
+#include "xogram/editor/tools.h"
 
 #include "base/basic_types.h"
 #include "lang/lang_keys.h"
@@ -356,6 +357,7 @@ ColorPicker::ColorPicker(
 	}
 	const auto setToolRequest = [=](Brush::Tool tool) {
 		_toolClicks.fire({});
+		Xogram::EditorExt::SetCanvasTool(Xogram::EditorExt::CanvasTool::None);
 		setTool(tool);
 	};
 	if (_toolButtons.size() >= 5) {
@@ -481,6 +483,7 @@ ColorPicker::ColorPicker(
 
 ColorPicker::~ColorPicker() {
 	Xogram::EditorExt::SetStudioOpener(nullptr);
+	Xogram::EditorExt::SetCanvasTool(Xogram::EditorExt::CanvasTool::None);
 }
 
 void ColorPicker::xogramInit() {
@@ -566,6 +569,7 @@ void ColorPicker::xogramInit() {
 			}
 		}, _toolButtons[0]->lifetime());
 	}
+	xogramInitTools();
 	SetStudioOpener([=](bool text) {
 		if (_studio) {
 			_studio->showTab(text);
@@ -573,6 +577,102 @@ void ColorPicker::xogramInit() {
 		}
 	});
 	xogramPlace();
+}
+
+void ColorPicker::xogramInitTools() {
+	using namespace Xogram::EditorExt;
+	const auto size = st::photoEditorToolButtonSize
+		+ 2 * st::photoEditorToolButtonSelectedExtra;
+	const auto make = [&](CanvasTool tool, Fn<void(QPainter&, QRectF)> icon) {
+		auto button = base::make_unique_q<Ui::AbstractButton>(_parent);
+		const auto raw = button.get();
+		raw->resize(size, size);
+		raw->setCursor(style::cur_pointer);
+		raw->paintOn([=](QPainter &p) {
+			auto hq = PainterHighQualityEnabler(p);
+			const auto active = (CurrentCanvasTool() == tool);
+			const auto rect = QRectF(raw->rect()).marginsRemoved(
+				QMarginsF(4., 4., 4., 4.));
+			if (active) {
+				p.setPen(Qt::NoPen);
+				p.setBrush(st::photoEditorToolButtonSelectedFg);
+				p.drawEllipse(rect);
+			}
+			auto pen = QPen(
+				active ? QColor(30, 30, 30) : st::photoEditorToolButtonSelectedFg->c,
+				1.7);
+			pen.setCapStyle(Qt::RoundCap);
+			pen.setJoinStyle(Qt::RoundJoin);
+			p.setPen(pen);
+			p.setBrush(Qt::NoBrush);
+			icon(p, rect.marginsRemoved(QMarginsF(5., 5., 5., 5.)));
+		});
+		raw->setClickedCallback([=] {
+			SetCanvasTool(CurrentCanvasTool() == tool ? CanvasTool::None : tool);
+		});
+		raw->show();
+		return button;
+	};
+	_fillButton = make(CanvasTool::Fill, [](QPainter &p, QRectF r) {
+		// A paint bucket with a drop.
+		const auto w = r.width();
+		auto bucket = QPainterPath();
+		bucket.moveTo(r.left() + w * 0.12, r.top() + w * 0.42);
+		bucket.lineTo(r.left() + w * 0.45, r.top() + w * 0.1);
+		bucket.lineTo(r.left() + w * 0.8, r.top() + w * 0.45);
+		bucket.lineTo(r.left() + w * 0.47, r.top() + w * 0.78);
+		bucket.closeSubpath();
+		p.drawPath(bucket);
+		p.drawLine(
+			QPointF(r.left() + w * 0.12, r.top() + w * 0.42),
+			QPointF(r.left() + w * 0.8, r.top() + w * 0.45));
+		const auto brush = p.pen().color();
+		p.setBrush(brush);
+		auto drop = QPainterPath();
+		const auto c = QPointF(r.left() + w * 0.88, r.top() + w * 0.78);
+		drop.moveTo(c + QPointF(0, -w * 0.2));
+		drop.cubicTo(
+			c + QPointF(w * 0.12, -w * 0.02),
+			c + QPointF(w * 0.1, w * 0.12),
+			c + QPointF(0, w * 0.12));
+		drop.cubicTo(
+			c + QPointF(-w * 0.1, w * 0.12),
+			c + QPointF(-w * 0.12, -w * 0.02),
+			c + QPointF(0, -w * 0.2));
+		p.drawPath(drop);
+	});
+	_selectButton = make(CanvasTool::Select, [](QPainter &p, QRectF r) {
+		// A dashed frame with a move arrow.
+		auto pen = p.pen();
+		pen.setStyle(Qt::DashLine);
+		pen.setDashPattern({ 2., 2. });
+		p.setPen(pen);
+		p.drawRect(r.adjusted(0, 0, -r.width() * 0.25, -r.height() * 0.25));
+		pen.setStyle(Qt::SolidLine);
+		p.setPen(pen);
+		const auto tip = r.bottomRight();
+		const auto from = r.center();
+		p.drawLine(from, tip);
+		p.drawLine(tip, tip + QPointF(-r.width() * 0.28, 0));
+		p.drawLine(tip, tip + QPointF(0, -r.width() * 0.28));
+	});
+	_fillButton->setToolTip(u"Fill"_q);
+	_selectButton->setToolTip(u"Select and transform"_q);
+	CanvasToolValue() | rpl::skip(1) | rpl::on_next([=](CanvasTool tool) {
+		const auto toolsShown = !_toolButtons.empty()
+			&& !_toolButtons.front()->isHidden();
+		_toolSelection->setVisible((tool == CanvasTool::None)
+			&& toolsShown
+			&& !_toolSelectionSuppressed);
+		if (tool == CanvasTool::None && toolsShown) {
+			updateToolSelection(false);
+		}
+		_fillButton->update();
+		_selectButton->update();
+		if (tool != CanvasTool::None && _studio && _studio->isVisible()) {
+			_studio->showCanvas();
+		}
+	}, _fillButton->lifetime());
 }
 
 void ColorPicker::xogramPlace() {
@@ -627,7 +727,7 @@ void ColorPicker::moveLine(const QPoint &position) {
 	const auto colorWidth = _colorButton->width();
 	const auto colorHeight = _colorButton->height();
 	const auto toolSize = st::photoEditorToolButtonSize;
-	const auto tools = int(_toolButtons.size()) + 1; // xogram studio
+	const auto tools = int(_toolButtons.size()) + 3; // xogram studio, tools
 	const auto totalWidth = colorWidth + tools * toolSize + tools * gap;
 	const auto left = position.x() - totalWidth / 2;
 	const auto top = position.y() - colorHeight / 2;
@@ -658,6 +758,14 @@ void ColorPicker::updateToolButtonsGeometry() {
 	if (_studioButton) {
 		_studioButton->resize(hit, hit);
 		_studioButton->move(x - extra, y - extra);
+		x += size + gap;
+	}
+	for (const auto button : { _fillButton.get(), _selectButton.get() }) {
+		if (button) {
+			button->resize(hit, hit);
+			button->move(x - extra, y - extra);
+			x += size + gap;
+		}
 	}
 }
 
@@ -806,12 +914,19 @@ void ColorPicker::setVisible(bool visible) {
 	const auto showTools = visible
 		&& !_paletteVisible
 		&& !_toolSelectionSuppressed;
-	_toolSelection->setVisible(showTools);
+	_toolSelection->setVisible(showTools
+		&& (Xogram::EditorExt::CurrentCanvasTool()
+			== Xogram::EditorExt::CanvasTool::None));
 	for (const auto &button : _toolButtons) {
 		button->setVisible(visible && !_paletteVisible);
 	}
 	if (_studioButton) {
 		_studioButton->setVisible(visible && !_paletteVisible);
+	}
+	for (const auto button : { _fillButton.get(), _selectButton.get() }) {
+		if (button) {
+			button->setVisible(visible && !_paletteVisible);
+		}
 	}
 	if (!visible) {
 		if (_studio) {

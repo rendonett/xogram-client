@@ -120,6 +120,8 @@ set(xogram_files
         xogram/editor/layers.h
         xogram/editor/studio.cpp
         xogram/editor/studio.h
+        xogram/editor/tools.cpp
+        xogram/editor/tools.h
         xogram/editor/text_look.cpp
         xogram/editor/text_look.h
         xogram/notes/notes_ai.cpp

@@ -21,6 +21,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // xogram includes
 #include "xogram/editor/erase_effect.h"
 #include "xogram/editor/layers.h"
+#include "xogram/editor/tools.h"
 
 #include <QGraphicsSceneMouseEvent>
 #include <QtMath>
@@ -163,6 +164,45 @@ public:
 	}
 
 private:
+	std::vector<Target> _targets;
+};
+
+// xogram: the select tool moves, scales and rotates items.
+class ItemTransform final : public ItemAction {
+public:
+	struct Target {
+		std::shared_ptr<NumberedItem> item;
+		Xogram::EditorExt::TransformChange change;
+	};
+
+	explicit ItemTransform(std::vector<Target> targets)
+	: _targets(std::move(targets)) {
+	}
+
+	void apply() override {
+		for (const auto &target : _targets) {
+			set(target, false);
+		}
+	}
+
+	void revert() override {
+		for (const auto &target : _targets) {
+			set(target, true);
+		}
+	}
+
+private:
+	static void set(const Target &target, bool before) {
+		const auto &change = target.change;
+		if (change.placementBefore && change.placementAfter) {
+			static_cast<ItemBase*>(target.item.get())->applyPlacement(before
+				? *change.placementBefore
+				: *change.placementAfter);
+		} else {
+			target.item->setTransform(before ? change.before : change.after);
+		}
+	}
+
 	std::vector<Target> _targets;
 };
 
@@ -331,6 +371,7 @@ Scene::Scene(const QRectF &rect)
 		addItem(item);
 		_canvas->setZValue(++_lastLineZ);
 	}, _lifetime);
+	xogramInitTools();
 
 	QObject::connect(
 		this,
@@ -363,6 +404,125 @@ Scene::Scene(const QRectF &rect)
 				}
 			}
 		});
+}
+
+void Scene::xogramInitTools() {
+	using namespace Xogram::EditorExt;
+	_xogramTools = std::make_unique<CanvasTools>(this, CanvasTools::Hooks{
+		.composite = [=](bool activeLayerOnly) {
+			return xogramComposite(activeLayerOnly);
+		},
+		.addFill = [=](QImage image, QPoint offset) {
+			const auto item = std::make_shared<ItemLine>(
+				QPixmap::fromImage(std::move(image)));
+			item->setPos(offset);
+			addItem(item);
+			// Under the lines of its layer, so outlines stay crisp.
+			auto lowest = item->zValue();
+			if (const auto parent = item->parentItem()) {
+				for (const auto sibling : parent->childItems()) {
+					if (sibling != item.get()) {
+						lowest = std::min(lowest, sibling->zValue());
+					}
+				}
+			}
+			item->setZValue(lowest - 1.);
+			_canvas->setZValue(++_lastLineZ);
+		},
+		.candidates = [=] {
+			auto result = std::vector<QGraphicsItem*>();
+			for (const auto &item : _items) {
+				const auto raw = item.get();
+				if (!item->isNormalStatus()
+					|| !raw->isVisible()
+					|| static_cast<QGraphicsItem*>(raw)
+						== static_cast<QGraphicsItem*>(_canvas.get())
+					|| !InActiveLayer(raw)) {
+					continue;
+				}
+				if (dynamic_cast<ItemLine*>(raw)
+					|| raw->type() >= ItemBase::Type) {
+					result.push_back(raw);
+				}
+			}
+			return result;
+		},
+		.commit = [=](std::vector<TransformChange> changes) {
+			auto targets = std::vector<ItemTransform::Target>();
+			for (auto &change : changes) {
+				if (auto shared = itemShared(change.item)) {
+					targets.push_back({
+						.item = std::move(shared),
+						.change = std::move(change),
+					});
+				}
+			}
+			if (!targets.empty()) {
+				addItem(std::make_shared<ItemTransform>(std::move(targets)));
+			}
+		},
+	});
+}
+
+QImage Scene::xogramComposite(bool activeLayerOnly) {
+	const auto rect = sceneRect().toAlignedRect();
+	if (rect.isEmpty()) {
+		return QImage();
+	}
+	auto result = (!activeLayerOnly && _blurSource)
+		? _blurSource(rect)
+		: QImage();
+	if (result.isNull()) {
+		result = QImage(rect.size(), QImage::Format_ARGB32_Premultiplied);
+		result.fill(Qt::transparent);
+	} else {
+		if (result.size() != rect.size()) {
+			result = result.scaled(
+				rect.size(),
+				Qt::IgnoreAspectRatio,
+				Qt::SmoothTransformation);
+		}
+		result = result.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+	}
+	result.setDevicePixelRatio(1.);
+
+	const auto canvasVisible = _canvas->isVisible();
+	_canvas->setVisible(false);
+	auto hidden = std::vector<QGraphicsItem*>();
+	if (activeLayerOnly) {
+		const auto active = Xogram::EditorExt::ActiveLayer(this);
+		for (const auto layer : Xogram::EditorExt::Layers(this)) {
+			if (layer.get() != active && layer->isVisible()) {
+				layer->setVisible(false);
+				hidden.push_back(layer.get());
+			}
+		}
+	}
+	const auto selected = selectedItems();
+	clearSelection();
+	{
+		auto p = QPainter(&result);
+		render(
+			&p,
+			QRectF(QPointF(), QSizeF(rect.size())),
+			QRectF(rect),
+			Qt::IgnoreAspectRatio);
+	}
+	for (const auto item : selected) {
+		item->setSelected(true);
+	}
+	for (const auto item : hidden) {
+		item->setVisible(true);
+	}
+	_canvas->setVisible(canvasVisible);
+	return result;
+}
+
+void Scene::drawForeground(QPainter *painter, const QRectF &rect) {
+	QGraphicsScene::drawForeground(painter, rect);
+	if (_xogramTools) {
+		_xogramTools->paintForeground(painter, rect);
+	}
 }
 
 void Scene::cancelDrawing() {
@@ -405,6 +565,17 @@ void Scene::removeItem(const ItemPtr &item) {
 }
 
 void Scene::mousePressEvent(QGraphicsSceneMouseEvent *event) {
+	if (_xogramTools
+		&& !_shapeTool.pending
+		&& (Xogram::EditorExt::CurrentCanvasTool()
+			!= Xogram::EditorExt::CanvasTool::None)) {
+		if (_textEdit->editing()) {
+			_textEdit->finishEditing(true);
+		}
+		if (_xogramTools->press(event)) {
+			return;
+		}
+	}
 	if (_shapeTool.pending) {
 		if (event->button() == Qt::LeftButton) {
 			event->accept();
@@ -437,6 +608,9 @@ void Scene::mousePressEvent(QGraphicsSceneMouseEvent *event) {
 }
 
 void Scene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event) {
+	if (_xogramTools && !_shapeTool.dragging && _xogramTools->release(event)) {
+		return;
+	}
 	if (_shapeTool.dragging && (event->button() == Qt::LeftButton)) {
 		event->accept();
 		finishShapeDrawing(true);
@@ -451,6 +625,9 @@ void Scene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event) {
 }
 
 void Scene::mouseMoveEvent(QGraphicsSceneMouseEvent *event) {
+	if (_xogramTools && !_shapeTool.dragging && _xogramTools->move(event)) {
+		return;
+	}
 	if (_shapeTool.dragging) {
 		event->accept();
 		updateShapeDrawing(event->scenePos(), event->modifiers());
@@ -628,6 +805,9 @@ void Scene::finishShapeDrawing(bool apply) {
 }
 
 void Scene::applyBrush(const QColor &color, float64 size, Brush::Tool tool) {
+	if (_xogramTools) {
+		_xogramTools->setColor(color);
+	}
 	_canvas->applyBrush(color, size, tool);
 }
 
@@ -779,6 +959,9 @@ bool Scene::hasRedo() const {
 }
 
 void Scene::performUndo() {
+	if (_xogramTools) {
+		_xogramTools->reset();
+	}
 	const auto filtered = items(Qt::DescendingOrder);
 
 	const auto it = ranges::find_if(filtered, [](const ItemPtr &item) {
@@ -793,6 +976,9 @@ void Scene::performUndo() {
 }
 
 void Scene::performRedo() {
+	if (_xogramTools) {
+		_xogramTools->reset();
+	}
 	const auto filtered = items(Qt::AscendingOrder);
 
 	const auto it = ranges::find_if(filtered, &NumberedItem::isUndidStatus);
@@ -888,6 +1074,9 @@ void Scene::save(SaveState state) {
 }
 
 void Scene::restore(SaveState state) {
+	if (_xogramTools) {
+		_xogramTools->reset();
+	}
 	removeIf([=](const ItemPtr &item) {
 		return !item->hasState(state);
 	});
@@ -908,6 +1097,7 @@ void Scene::startTextEditing(ItemText *item) {
 }
 
 Scene::~Scene() {
+	_xogramTools = nullptr;
 	Xogram::EditorExt::SetItemRemover(nullptr);
 	disconnect(this, &QGraphicsScene::selectionChanged, nullptr, nullptr);
 	cancelTextEditing();

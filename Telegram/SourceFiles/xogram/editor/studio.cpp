@@ -6,6 +6,7 @@
 
 #include "xogram/editor/color_panel.h"
 #include "xogram/editor/layers.h"
+#include "xogram/editor/tools.h"
 
 #include "xogram/plugins/xogram_plugins.h"
 #include "xogram/plugins/xogram_plugins_internal.h"
@@ -903,6 +904,12 @@ void Studio::showLayers() {
 	raise();
 }
 
+void Studio::showCanvas() {
+	setPage(Page::Canvas);
+	show();
+	raise();
+}
+
 void Studio::toast(const QString &text) {
 	if (_callbacks.show) {
 		_callbacks.show->showToast(text);
@@ -911,7 +918,7 @@ void Studio::toast(const QString &text) {
 
 QRect Studio::tabRect(int index) const {
 	const auto pad = Px(12);
-	const auto w = (width() - 2 * pad - Px(40)) / 3;
+	const auto w = (width() - 2 * pad - Px(40)) / 4;
 	return QRect(pad + index * w, pad, w, Px(32));
 }
 
@@ -937,13 +944,16 @@ void Studio::paintEvent(QPaintEvent *e) {
 		? 1
 		: (_page == Page::Layers)
 		? 2
+		: (_page == Page::Canvas)
+		? 3
 		: 0;
-	const auto names = std::array<QString, 3>{
+	const auto names = std::array<QString, 4>{
 		u"Brushes"_q,
 		u"Text"_q,
 		u"Layers"_q,
+		u"Canvas"_q,
 	};
-	for (auto i = 0; i != 3; ++i) {
+	for (auto i = 0; i != 4; ++i) {
 		const auto rect = tabRect(i);
 		const auto active = (i == current);
 		if (active) {
@@ -975,6 +985,8 @@ void Studio::mousePressEvent(QMouseEvent *e) {
 		setPage(Page::Text);
 	} else if (tabRect(2).contains(e->pos())) {
 		setPage(Page::Layers);
+	} else if (tabRect(3).contains(e->pos())) {
+		setPage(Page::Canvas);
 	}
 }
 
@@ -995,6 +1007,7 @@ void Studio::rebuild() {
 	case Page::Fonts: fillFonts(raw); break;
 	case Page::Catalog: fillCatalog(raw); break;
 	case Page::Layers: fillLayers(raw); break;
+	case Page::Canvas: fillCanvas(raw); break;
 	}
 	_scroll->setOwnedWidget(std::move(content));
 	raw->resizeToWidth(_scroll->width() - Px(6));
@@ -1659,6 +1672,124 @@ void Studio::showQuickBrush(QPoint global) {
 		std::clamp(local.y() - _quick->height() - margin, margin, std::max(parent->height() - _quick->height() - margin, margin)));
 	_quick->show();
 	_quick->raise();
+}
+
+void Studio::fillCanvas(not_null<Ui::VerticalLayout*> content) {
+	if (!_canvasLifetime) {
+		CanvasToolValue() | rpl::skip(1) | rpl::on_next([=] {
+			if (_page == Page::Canvas) {
+				crl::on_main(this, [=] { rebuild(); });
+			}
+		}, _canvasLifetime);
+	}
+	const auto tool = CurrentCanvasTool();
+	const auto toggle = [=](CanvasTool which) {
+		return [=] {
+			SetCanvasTool(CurrentCanvasTool() == which
+				? CanvasTool::None
+				: which);
+		};
+	};
+	auto &fill = CurrentFill();
+	auto &grid = CurrentGrid();
+
+	content->add(object_ptr<Label>(content, u"Fill"_q, true));
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"Fill tool"_q, toggle(CanvasTool::Fill), tool == CanvasTool::Fill },
+		{ u"Sample all layers"_q, [=] {
+			CurrentFill().allLayers = true;
+			SaveToolSettings();
+			rebuild();
+		}, fill.allLayers },
+		{ u"Only this layer"_q, [=] {
+			CurrentFill().allLayers = false;
+			SaveToolSettings();
+			rebuild();
+		}, !fill.allLayers },
+	}), style::margins(0, Px(4), 0, Px(4)));
+	content->add(object_ptr<Slider>(content, Slider::Args{
+		.label = u"Tolerance"_q,
+		.value = fill.tolerance / 255.,
+		.min = 0.,
+		.max = 1.,
+		.decimals = 0,
+		.suffix = u"%"_q,
+		.display = 100.,
+		.changed = [=](double value) {
+			CurrentFill().tolerance = int(std::round(value * 255.));
+			SaveToolSettings();
+		},
+	}));
+	content->add(object_ptr<Slider>(content, Slider::Args{
+		.label = u"Grow edges"_q,
+		.value = double(fill.grow),
+		.min = 0.,
+		.max = 6.,
+		.decimals = 0,
+		.suffix = u" px"_q,
+		.changed = [=](double value) {
+			CurrentFill().grow = int(std::round(value));
+			SaveToolSettings();
+		},
+	}));
+	content->add(object_ptr<Label>(
+		content,
+		u"Click an area to pour the current color into it. The fill goes "
+			"under the lines of the active layer, so outlines stay sharp."_q,
+		false), style::margins(0, 0, 0, Px(10)));
+
+	content->add(object_ptr<Label>(content, u"Select and transform"_q, true));
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"Select tool"_q,
+			toggle(CanvasTool::Select),
+			tool == CanvasTool::Select },
+	}), style::margins(0, Px(4), 0, Px(4)));
+	content->add(object_ptr<Label>(
+		content,
+		u"Drag a frame around strokes, text or stickers of the active "
+			"layer, or click one. Drag inside the frame to move, a corner to "
+			"scale, the dot on top to rotate (Shift: steps of 15°). Ctrl+Z "
+			"undoes each change."_q,
+		false), style::margins(0, 0, 0, Px(10)));
+
+	content->add(object_ptr<Label>(content, u"Grid and guides"_q, true));
+	using Style = GridSettings::Style;
+	const auto setStyle = [=](Style style) {
+		return [=] {
+			CurrentGrid().style = style;
+			SaveToolSettings();
+			NotifyGridChanged();
+			rebuild();
+		};
+	};
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"No grid"_q, setStyle(Style::Off), grid.style == Style::Off },
+		{ u"Lines"_q, setStyle(Style::Lines), grid.style == Style::Lines },
+		{ u"Dots"_q, setStyle(Style::Dots), grid.style == Style::Dots },
+		{ u"Thirds & center"_q, [=] {
+			CurrentGrid().thirds = !CurrentGrid().thirds;
+			SaveToolSettings();
+			NotifyGridChanged();
+			rebuild();
+		}, grid.thirds },
+	}), style::margins(0, Px(4), 0, Px(4)));
+	content->add(object_ptr<Slider>(content, Slider::Args{
+		.label = u"Grid size"_q,
+		.value = double(grid.step),
+		.min = 10.,
+		.max = 200.,
+		.decimals = 0,
+		.changed = [=](double value) {
+			CurrentGrid().step = int(std::round(value));
+			SaveToolSettings();
+			NotifyGridChanged();
+		},
+	}));
+	content->add(object_ptr<Label>(
+		content,
+		u"The grid and guides only help you draw: they are not saved "
+			"in the picture."_q,
+		false));
 }
 
 void Studio::fillLayers(not_null<Ui::VerticalLayout*> content) {

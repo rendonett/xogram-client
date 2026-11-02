@@ -1,0 +1,713 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+#include "xogram/editor/tools.h"
+
+#include "editor/scene/scene_item_line.h"
+#include "xogram/editor/layers.h"
+
+#include <QtCore/QDir>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
+#include <QtCore/QSaveFile>
+#include <QtGui/QPainter>
+#include <QtWidgets/QGraphicsScene>
+#include <QtWidgets/QGraphicsSceneMouseEvent>
+#include <QtWidgets/QGraphicsView>
+
+#include <cmath>
+
+namespace Xogram::EditorExt {
+namespace {
+
+struct State {
+	rpl::variable<CanvasTool> tool = CanvasTool::None;
+	FillSettings fill;
+	GridSettings grid;
+	rpl::event_stream<> gridChanges;
+	bool loaded = false;
+};
+
+State &S() {
+	static auto result = State();
+	return result;
+}
+
+[[nodiscard]] double Px(double value) {
+	return value * style::Scale() / 100.;
+}
+
+[[nodiscard]] QString SettingsPath() {
+	return cWorkingDir() + u"xogram/editor_tools.json"_q;
+}
+
+[[nodiscard]] double Length(QPointF point) {
+	return std::hypot(point.x(), point.y());
+}
+
+[[nodiscard]] double Angle(QPointF point) {
+	return std::atan2(point.y(), point.x()) * 180. / M_PI;
+}
+
+[[nodiscard]] QColor Accent() {
+	return QColor(0x4d, 0x9c, 0xff);
+}
+
+} // namespace
+
+CanvasTool CurrentCanvasTool() {
+	return S().tool.current();
+}
+
+void SetCanvasTool(CanvasTool tool) {
+	S().tool = tool;
+}
+
+rpl::producer<CanvasTool> CanvasToolValue() {
+	return S().tool.value();
+}
+
+FillSettings &CurrentFill() {
+	LoadToolSettings();
+	return S().fill;
+}
+
+GridSettings &CurrentGrid() {
+	LoadToolSettings();
+	return S().grid;
+}
+
+void NotifyGridChanged() {
+	S().gridChanges.fire({});
+}
+
+rpl::producer<> GridChanges() {
+	return S().gridChanges.events();
+}
+
+void LoadToolSettings() {
+	auto &s = S();
+	if (s.loaded) {
+		return;
+	}
+	s.loaded = true;
+	auto file = QFile(SettingsPath());
+	if (!file.open(QIODevice::ReadOnly)) {
+		return;
+	}
+	const auto object = QJsonDocument::fromJson(file.readAll()).object();
+	const auto fill = object.value(u"fill"_q).toObject();
+	s.fill.tolerance = std::clamp(
+		fill.value(u"tolerance"_q).toInt(s.fill.tolerance),
+		0,
+		255);
+	s.fill.grow = std::clamp(fill.value(u"grow"_q).toInt(s.fill.grow), 0, 8);
+	s.fill.allLayers = fill.value(u"all_layers"_q).toBool(s.fill.allLayers);
+	const auto grid = object.value(u"grid"_q).toObject();
+	const auto style = grid.value(u"style"_q).toString();
+	s.grid.style = (style == u"lines"_q)
+		? GridSettings::Style::Lines
+		: (style == u"dots"_q)
+		? GridSettings::Style::Dots
+		: GridSettings::Style::Off;
+	s.grid.step = std::clamp(grid.value(u"step"_q).toInt(s.grid.step), 10, 400);
+	s.grid.thirds = grid.value(u"thirds"_q).toBool(s.grid.thirds);
+}
+
+void SaveToolSettings() {
+	const auto &s = S();
+	const auto style = (s.grid.style == GridSettings::Style::Lines)
+		? u"lines"_q
+		: (s.grid.style == GridSettings::Style::Dots)
+		? u"dots"_q
+		: u"off"_q;
+	const auto object = QJsonObject{
+		{ u"fill"_q, QJsonObject{
+			{ u"tolerance"_q, s.fill.tolerance },
+			{ u"grow"_q, s.fill.grow },
+			{ u"all_layers"_q, s.fill.allLayers },
+		} },
+		{ u"grid"_q, QJsonObject{
+			{ u"style"_q, style },
+			{ u"step"_q, s.grid.step },
+			{ u"thirds"_q, s.grid.thirds },
+		} },
+	};
+	QDir().mkpath(cWorkingDir() + u"xogram"_q);
+	auto file = QSaveFile(SettingsPath());
+	if (file.open(QIODevice::WriteOnly)) {
+		file.write(QJsonDocument(object).toJson());
+		file.commit();
+	}
+}
+
+FillResult FloodFill(
+		const QImage &source,
+		QPoint seed,
+		QColor color,
+		int tolerance,
+		int grow) {
+	const auto image = (source.format() == QImage::Format_ARGB32_Premultiplied)
+		? source
+		: source.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+	const auto w = image.width();
+	const auto h = image.height();
+	if (!QRect(0, 0, w, h).contains(seed)) {
+		return {};
+	}
+	const auto pixels = reinterpret_cast<const uint32*>(image.constBits());
+	const auto stride = image.bytesPerLine() / 4;
+	const auto at = [&](int x, int y) { return pixels[y * stride + x]; };
+	const auto target = at(seed.x(), seed.y());
+	const auto similar = [&](uint32 value) {
+		if (value == target) {
+			return true;
+		}
+		for (auto shift = 0; shift != 32; shift += 8) {
+			const auto a = int((value >> shift) & 0xFF);
+			const auto b = int((target >> shift) & 0xFF);
+			if (std::abs(a - b) > tolerance) {
+				return false;
+			}
+		}
+		return true;
+	};
+
+	// Scanline fill into a mask.
+	auto mask = std::vector<uchar>(size_t(w) * h, 0);
+	auto stack = std::vector<QPoint>{ seed };
+	auto left = w, top = h, right = -1, bottom = -1;
+	while (!stack.empty()) {
+		const auto point = stack.back();
+		stack.pop_back();
+		const auto y = point.y();
+		auto x = point.x();
+		if (mask[size_t(y) * w + x] || !similar(at(x, y))) {
+			continue;
+		}
+		while (x > 0
+			&& !mask[size_t(y) * w + x - 1]
+			&& similar(at(x - 1, y))) {
+			--x;
+		}
+		auto aboveOpen = false;
+		auto belowOpen = false;
+		const auto from = x;
+		for (; x < w && !mask[size_t(y) * w + x] && similar(at(x, y)); ++x) {
+			mask[size_t(y) * w + x] = 1;
+			if (y > 0) {
+				const auto open = !mask[size_t(y - 1) * w + x]
+					&& similar(at(x, y - 1));
+				if (open && !aboveOpen) {
+					stack.emplace_back(x, y - 1);
+				}
+				aboveOpen = open;
+			}
+			if (y + 1 < h) {
+				const auto open = !mask[size_t(y + 1) * w + x]
+					&& similar(at(x, y + 1));
+				if (open && !belowOpen) {
+					stack.emplace_back(x, y + 1);
+				}
+				belowOpen = open;
+			}
+		}
+		left = std::min(left, from);
+		right = std::max(right, x - 1);
+		top = std::min(top, y);
+		bottom = std::max(bottom, y);
+	}
+	if (right < left) {
+		return {};
+	}
+
+	// Grow the area a little: lines are anti-aliased, a fill that stops
+	// exactly at the threshold leaves a light halo.
+	if (grow > 0) {
+		left = std::max(left - grow, 0);
+		top = std::max(top - grow, 0);
+		right = std::min(right + grow, w - 1);
+		bottom = std::min(bottom + grow, h - 1);
+		auto temp = std::vector<uchar>(mask.size(), 0);
+		for (auto y = top; y <= bottom; ++y) {
+			auto row = &mask[size_t(y) * w];
+			auto out = &temp[size_t(y) * w];
+			for (auto x = left; x <= right; ++x) {
+				auto value = uchar(0);
+				for (auto d = -grow; d <= grow && !value; ++d) {
+					const auto xx = x + d;
+					value = (xx >= 0 && xx < w) ? row[xx] : 0;
+				}
+				out[x] = value;
+			}
+		}
+		for (auto y = top; y <= bottom; ++y) {
+			for (auto x = left; x <= right; ++x) {
+				auto value = uchar(0);
+				for (auto d = -grow; d <= grow && !value; ++d) {
+					const auto yy = y + d;
+					value = (yy >= 0 && yy < h) ? temp[size_t(yy) * w + x] : 0;
+				}
+				mask[size_t(y) * w + x] = value;
+			}
+		}
+	}
+
+	const auto rect = QRect(left, top, right - left + 1, bottom - top + 1);
+	auto result = QImage(rect.size(), QImage::Format_ARGB32_Premultiplied);
+	result.fill(Qt::transparent);
+	const auto premultiplied = qPremultiply(color.rgba());
+	for (auto y = 0; y != rect.height(); ++y) {
+		auto out = reinterpret_cast<uint32*>(result.scanLine(y));
+		const auto row = &mask[size_t(y + top) * w + left];
+		for (auto x = 0; x != rect.width(); ++x) {
+			if (row[x]) {
+				out[x] = premultiplied;
+			}
+		}
+	}
+	return { std::move(result), rect.topLeft() };
+}
+
+CanvasTools::CanvasTools(not_null<QGraphicsScene*> scene, Hooks hooks)
+: _scene(scene)
+, _hooks(std::move(hooks)) {
+	GridChanges() | rpl::on_next([=] {
+		refresh();
+	}, _lifetime);
+	CanvasToolValue() | rpl::on_next([=](CanvasTool tool) {
+		if (tool != CanvasTool::Select) {
+			reset();
+		}
+		const auto cursor = (tool == CanvasTool::None)
+			? Qt::ArrowCursor
+			: Qt::CrossCursor;
+		for (const auto view : _scene->views()) {
+			if (tool == CanvasTool::None) {
+				view->viewport()->unsetCursor();
+			} else {
+				view->viewport()->setCursor(cursor);
+			}
+		}
+	}, _lifetime);
+}
+
+CanvasTools::~CanvasTools() = default;
+
+void CanvasTools::setColor(QColor color) {
+	_color = color;
+}
+
+void CanvasTools::reset() {
+	_targets.clear();
+	_frameRect = QRectF();
+	_frameTransform = QTransform();
+	_drag = Drag::None;
+	refresh();
+}
+
+void CanvasTools::refresh() {
+	_scene->invalidate(_scene->sceneRect(), QGraphicsScene::ForegroundLayer);
+	_scene->update();
+}
+
+double CanvasTools::viewScale() const {
+	const auto views = _scene->views();
+	if (views.isEmpty()) {
+		return 1.;
+	}
+	const auto t = views.front()->transform();
+	return std::max(std::hypot(t.m11(), t.m12()), 0.01);
+}
+
+bool CanvasTools::press(not_null<QGraphicsSceneMouseEvent*> e) {
+	const auto tool = CurrentCanvasTool();
+	if (tool == CanvasTool::None || e->button() != Qt::LeftButton) {
+		return false;
+	}
+	e->accept();
+	const auto point = e->scenePos();
+	if (tool == CanvasTool::Fill) {
+		fill(point);
+		return true;
+	}
+	_pressPoint = _point = point;
+	_drag = hitTest(point);
+	_pressFrameTransform = _frameTransform;
+	_group = QTransform();
+	if (_drag == Drag::None) {
+		_drag = Drag::Band;
+	}
+	refresh();
+	return true;
+}
+
+bool CanvasTools::move(not_null<QGraphicsSceneMouseEvent*> e) {
+	if (CurrentCanvasTool() == CanvasTool::None) {
+		return false;
+	}
+	e->accept();
+	if (_drag == Drag::None) {
+		return true;
+	}
+	_point = e->scenePos();
+	if (_drag == Drag::Band) {
+		refresh();
+		return true;
+	}
+	const auto center = _pressFrameTransform.map(_frameRect.center());
+	auto group = QTransform();
+	if (_drag == Drag::Move) {
+		const auto delta = _point - _pressPoint;
+		group = QTransform::fromTranslate(delta.x(), delta.y());
+	} else if (_drag == Drag::Scale) {
+		const auto from = Length(_pressPoint - center);
+		const auto scale = (from > 0.5)
+			? std::clamp(Length(_point - center) / from, 0.02, 50.)
+			: 1.;
+		group = QTransform::fromTranslate(-center.x(), -center.y())
+			* QTransform::fromScale(scale, scale)
+			* QTransform::fromTranslate(center.x(), center.y());
+	} else if (_drag == Drag::Rotate) {
+		auto angle = Angle(_point - center) - Angle(_pressPoint - center);
+		if (e->modifiers() & Qt::ShiftModifier) {
+			angle = std::round(angle / 15.) * 15.;
+		}
+		group = QTransform::fromTranslate(-center.x(), -center.y())
+			* QTransform().rotate(angle)
+			* QTransform::fromTranslate(center.x(), center.y());
+	}
+	_group = group;
+	_frameTransform = _pressFrameTransform * group;
+	apply(group);
+	refresh();
+	return true;
+}
+
+bool CanvasTools::release(not_null<QGraphicsSceneMouseEvent*> e) {
+	if (CurrentCanvasTool() == CanvasTool::None) {
+		return false;
+	}
+	e->accept();
+	const auto drag = std::exchange(_drag, Drag::None);
+	if (drag == Drag::Band) {
+		const auto band = QRectF(_pressPoint, e->scenePos()).normalized();
+		const auto click = (Length(e->scenePos() - _pressPoint) * viewScale())
+			< Px(4);
+		select(band, click);
+	} else if (drag != Drag::None) {
+		commit();
+	}
+	refresh();
+	return true;
+}
+
+void CanvasTools::fill(QPointF position) {
+	if (!_hooks.composite || !_hooks.addFill) {
+		return;
+	}
+	const auto &settings = CurrentFill();
+	const auto source = _hooks.composite(!settings.allLayers);
+	if (source.isNull()) {
+		return;
+	}
+	const auto rect = _scene->sceneRect();
+	const auto seed = QPoint(
+		int(std::floor(position.x() - rect.x())),
+		int(std::floor(position.y() - rect.y())));
+	auto result = FloodFill(
+		source,
+		seed,
+		_color,
+		settings.tolerance,
+		settings.grow);
+	if (result.image.isNull()) {
+		return;
+	}
+	_hooks.addFill(
+		std::move(result.image),
+		result.offset + rect.topLeft().toPoint());
+}
+
+bool CanvasTools::hits(QGraphicsItem *item, QRectF area) const {
+	const auto bounds = item->sceneBoundingRect();
+	if (!bounds.intersects(area) && !area.contains(bounds.center())) {
+		return false;
+	}
+	const auto line = dynamic_cast<Editor::ItemLine*>(item);
+	if (!line) {
+		return true;
+	}
+	// Strokes: only if something is painted inside the area.
+	const auto pixmap = line->pixmap();
+	if (pixmap.isNull()) {
+		return false;
+	}
+	const auto ratio = pixmap.devicePixelRatio();
+	const auto local = item->sceneTransform().inverted().mapRect(area)
+		.intersected(item->boundingRect());
+	if (local.isEmpty()) {
+		return false;
+	}
+	const auto pixels = QRectF(
+		local.x() * ratio,
+		local.y() * ratio,
+		local.width() * ratio,
+		local.height() * ratio).toAlignedRect().intersected(pixmap.rect());
+	const auto image = pixmap.copy(pixels).toImage().convertToFormat(
+		QImage::Format_ARGB32_Premultiplied);
+	const auto step = std::max(1, std::min(image.width(), image.height()) / 64);
+	for (auto y = 0; y < image.height(); y += step) {
+		const auto row = reinterpret_cast<const uint32*>(image.constScanLine(y));
+		for (auto x = 0; x < image.width(); x += step) {
+			if (qAlpha(row[x]) > 8) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+void CanvasTools::select(QRectF band, bool click) {
+	_targets.clear();
+	_frameRect = QRectF();
+	_frameTransform = QTransform();
+	if (!_hooks.candidates) {
+		return;
+	}
+	const auto area = click
+		? QRectF(band.center() - QPointF(2., 2.), QSizeF(4., 4.))
+		: band;
+	auto chosen = std::vector<QGraphicsItem*>();
+	for (const auto item : _hooks.candidates()) {
+		if (hits(item, area)) {
+			chosen.push_back(item);
+		}
+	}
+	if (click && chosen.size() > 1) {
+		// A click takes the topmost item only.
+		const auto top = ranges::max_element(chosen, [](auto a, auto b) {
+			return a->zValue() < b->zValue();
+		});
+		chosen = { *top };
+	}
+	for (const auto item : chosen) {
+		auto target = Target{ .item = item, .transform = item->transform() };
+		if (item->type() >= Editor::ItemBase::Type) {
+			target.placement = static_cast<Editor::ItemBase*>(item)->placement();
+		}
+		_targets.push_back(std::move(target));
+		const auto bounds = item->sceneBoundingRect();
+		_frameRect = _frameRect.isNull() ? bounds : _frameRect.united(bounds);
+	}
+}
+
+void CanvasTools::apply(const QTransform &group) {
+	const auto scale = std::hypot(group.m11(), group.m12());
+	const auto angle = std::atan2(group.m12(), group.m11()) * 180. / M_PI;
+	for (const auto &target : _targets) {
+		const auto item = target.item;
+		if (target.placement) {
+			// Text, stickers and shapes keep their own geometry, so their
+			// handles and saving keep working.
+			auto placement = *target.placement;
+			const auto parent = item->parentItem();
+			const auto scenePos = parent
+				? parent->mapToScene(placement.position)
+				: placement.position;
+			const auto moved = group.map(scenePos);
+			placement.position = parent ? parent->mapFromScene(moved) : moved;
+			placement.size *= scale;
+			placement.rotation += angle;
+			static_cast<Editor::ItemBase*>(item)->applyPlacement(placement);
+		} else {
+			// Strokes: the item maps local -> parent with
+			// transform() * translate(pos); the parent (a layer) is the
+			// scene's own coordinate system.
+			const auto pos = item->pos();
+			item->setTransform(target.transform
+				* QTransform::fromTranslate(pos.x(), pos.y())
+				* group
+				* QTransform::fromTranslate(-pos.x(), -pos.y()));
+		}
+	}
+}
+
+void CanvasTools::commit() {
+	if (_targets.empty() || _group.isIdentity()) {
+		return;
+	}
+	auto changes = std::vector<TransformChange>();
+	for (auto &target : _targets) {
+		auto change = TransformChange{
+			.item = target.item,
+			.before = target.transform,
+			.after = target.item->transform(),
+		};
+		if (target.placement) {
+			change.placementBefore = target.placement;
+			change.placementAfter
+				= static_cast<Editor::ItemBase*>(target.item)->placement();
+			target.placement = change.placementAfter;
+		}
+		target.transform = change.after;
+		changes.push_back(std::move(change));
+	}
+	_group = QTransform();
+	if (_hooks.commit) {
+		_hooks.commit(std::move(changes));
+	}
+}
+
+QPolygonF CanvasTools::frame() const {
+	return _frameTransform.map(QPolygonF(_frameRect));
+}
+
+QPointF CanvasTools::rotateKnob(double scale) const {
+	const auto polygon = frame();
+	if (polygon.size() < 4) {
+		return QPointF();
+	}
+	const auto topMid = (polygon[0] + polygon[1]) / 2.;
+	const auto center = (polygon[0] + polygon[2]) / 2.;
+	auto out = topMid - center;
+	const auto length = Length(out);
+	if (length < 0.01) {
+		out = QPointF(0., -1.);
+	} else {
+		out /= length;
+	}
+	return topMid + out * (Px(26) / scale);
+}
+
+CanvasTools::Drag CanvasTools::hitTest(QPointF point) const {
+	if (_targets.empty() || _frameRect.isNull()) {
+		return Drag::None;
+	}
+	const auto scale = viewScale();
+	const auto reach = Px(9) / scale;
+	if (Length(point - rotateKnob(scale)) <= reach) {
+		return Drag::Rotate;
+	}
+	const auto polygon = frame();
+	for (auto i = 0; i != 4; ++i) {
+		if (Length(point - polygon[i]) <= reach) {
+			return Drag::Scale;
+		}
+	}
+	if (polygon.containsPoint(point, Qt::OddEvenFill)) {
+		return Drag::Move;
+	}
+	return Drag::None;
+}
+
+void CanvasTools::paintForeground(QPainter *p, const QRectF &rect) {
+	// Only on screen: QGraphicsScene::render() of the saved picture paints
+	// into an image.
+	if (!dynamic_cast<QWidget*>(p->device())) {
+		return;
+	}
+	const auto scale = std::max(
+		std::hypot(p->worldTransform().m11(), p->worldTransform().m12()),
+		0.01);
+	p->save();
+	p->setRenderHint(QPainter::Antialiasing);
+	paintGrid(p);
+	if (_drag == Drag::Band) {
+		auto pen = QPen(Accent(), Px(1.5));
+		pen.setCosmetic(true);
+		pen.setStyle(Qt::DashLine);
+		p->setPen(pen);
+		auto fill = Accent();
+		fill.setAlpha(28);
+		p->setBrush(fill);
+		p->drawRect(QRectF(_pressPoint, _point).normalized());
+	}
+	paintFrame(p, scale);
+	p->restore();
+}
+
+void CanvasTools::paintGrid(QPainter *p) {
+	const auto &grid = CurrentGrid();
+	const auto rect = _scene->sceneRect();
+	if (rect.isEmpty()) {
+		return;
+	}
+	const auto longer = std::max(rect.width(), rect.height());
+	if (grid.style != GridSettings::Style::Off) {
+		const auto step = std::max(grid.step * longer / 1600., 2.);
+		auto pen = QPen(QColor(128, 128, 128, 90), Px(1));
+		pen.setCosmetic(true);
+		if (grid.style == GridSettings::Style::Lines) {
+			p->setPen(pen);
+			auto lines = QVector<QLineF>();
+			for (auto x = rect.left() + step; x < rect.right(); x += step) {
+				lines.push_back({ x, rect.top(), x, rect.bottom() });
+			}
+			for (auto y = rect.top() + step; y < rect.bottom(); y += step) {
+				lines.push_back({ rect.left(), y, rect.right(), y });
+			}
+			p->drawLines(lines);
+		} else {
+			pen.setColor(QColor(128, 128, 128, 170));
+			pen.setWidthF(Px(2.5));
+			pen.setCapStyle(Qt::RoundCap);
+			p->setPen(pen);
+			auto points = QVector<QPointF>();
+			for (auto x = rect.left() + step; x < rect.right(); x += step) {
+				for (auto y = rect.top() + step; y < rect.bottom(); y += step) {
+					points.push_back({ x, y });
+				}
+			}
+			p->drawPoints(points);
+		}
+	}
+	if (grid.thirds) {
+		auto pen = QPen(QColor(0x4d, 0x9c, 0xff, 150), Px(1));
+		pen.setCosmetic(true);
+		p->setPen(pen);
+		for (auto i = 1; i != 3; ++i) {
+			const auto x = rect.left() + rect.width() * i / 3.;
+			const auto y = rect.top() + rect.height() * i / 3.;
+			p->drawLine(QLineF(x, rect.top(), x, rect.bottom()));
+			p->drawLine(QLineF(rect.left(), y, rect.right(), y));
+		}
+		pen.setStyle(Qt::DashLine);
+		pen.setColor(QColor(0xff, 0x7a, 0x59, 150));
+		p->setPen(pen);
+		const auto c = rect.center();
+		p->drawLine(QLineF(c.x(), rect.top(), c.x(), rect.bottom()));
+		p->drawLine(QLineF(rect.left(), c.y(), rect.right(), c.y()));
+	}
+}
+
+void CanvasTools::paintFrame(QPainter *p, double scale) {
+	if (_targets.empty() || _frameRect.isNull()) {
+		return;
+	}
+	const auto polygon = frame();
+	auto pen = QPen(Accent(), Px(1.5));
+	pen.setCosmetic(true);
+	pen.setStyle(Qt::DashLine);
+	p->setPen(pen);
+	p->setBrush(Qt::NoBrush);
+	p->drawPolygon(polygon);
+
+	const auto knob = rotateKnob(scale);
+	pen.setStyle(Qt::SolidLine);
+	p->setPen(pen);
+	p->drawLine((polygon[0] + polygon[1]) / 2., knob);
+
+	const auto half = Px(5) / scale;
+	p->setBrush(Qt::white);
+	for (auto i = 0; i != 4; ++i) {
+		p->drawRect(QRectF(
+			polygon[i] - QPointF(half, half),
+			QSizeF(half * 2., half * 2.)));
+	}
+	p->setBrush(Accent());
+	p->drawEllipse(knob, half * 1.2, half * 1.2);
+}
+
+} // namespace Xogram::EditorExt

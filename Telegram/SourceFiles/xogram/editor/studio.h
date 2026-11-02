@@ -35,6 +35,7 @@ public:
 
 	void showTab(bool text);
 	void showLayers();
+	void showCanvas();
 	void showQuickBrush(QPoint global); // right click on a brush
 	void place(QRect area); // in parent coordinates
 
@@ -51,6 +52,7 @@ private:
 		Fonts,
 		Catalog,
 		Layers,
+		Canvas,
 	};
 
 	void setPage(Page page);
@@ -61,6 +63,7 @@ private:
 	void fillFonts(not_null<Ui::VerticalLayout*> content);
 	void fillCatalog(not_null<Ui::VerticalLayout*> content);
 	void fillLayers(not_null<Ui::VerticalLayout*> content);
+	void fillCanvas(not_null<Ui::VerticalLayout*> content);
 
 	void selectBrush(const std::optional<BrushPreset> &brush);
 	void editBrush(BrushPreset brush);
@@ -86,6 +89,7 @@ private:
 	bool _catalogRequested = false;
 	rpl::lifetime _catalogLifetime;
 	rpl::lifetime _layersLifetime;
+	rpl::lifetime _canvasLifetime;
 
 };
 

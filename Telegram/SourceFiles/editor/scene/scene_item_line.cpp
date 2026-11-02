@@ -54,16 +54,21 @@ bool ItemLine::applyEraser(const QPixmap &mask, const QPointF &maskPos) {
 		return false;
 	}
 	const auto maskSize = mask.size() / float64(mask.devicePixelRatio());
-	const auto localTopLeft = maskPos - pos();
-	const auto localRect = QRectF(localTopLeft, maskSize);
+	// xogram: strokes may be moved / scaled / rotated by the select tool
+	// and live in layers, so map the mask from the scene.
+	const auto toLocal = sceneTransform().inverted();
+	const auto localRect = toLocal.mapRect(QRectF(maskPos, maskSize));
 	if (!localRect.intersects(_rect)) {
 		return false;
 	}
 	auto image = _pixmap.toImage().convertToFormat(
 		QImage::Format_ARGB32_Premultiplied);
 	auto p = QPainter(&image);
+	p.setRenderHint(QPainter::SmoothPixmapTransform);
 	p.setCompositionMode(QPainter::CompositionMode_DestinationOut);
-	p.drawPixmap(localTopLeft, mask);
+	p.setTransform(QTransform::fromTranslate(maskPos.x(), maskPos.y())
+		* toLocal);
+	p.drawPixmap(QPointF(), mask);
 	p.end();
 	_pixmap = QPixmap::fromImage(std::move(image));
 	update();

@@ -118,6 +118,9 @@ private:
 	void xogramShowColorPanel();
 	void xogramPlace();
 	base::unique_qptr<Ui::AbstractButton> _studioButton;
+	base::unique_qptr<Ui::AbstractButton> _fillButton;
+	base::unique_qptr<Ui::AbstractButton> _selectButton;
+	void xogramInitTools();
 	base::unique_qptr<Xogram::EditorExt::Studio> _studio;
 	base::unique_qptr<Xogram::EditorExt::ColorPanel> _colorPanel;
 

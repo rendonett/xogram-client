@@ -18,6 +18,10 @@ namespace Ui {
 class RpWidget;
 } // namespace Ui
 
+namespace Xogram::EditorExt {
+class CanvasTools;
+} // namespace Xogram::EditorExt
+
 namespace Editor {
 
 class ItemCanvas;
@@ -105,7 +109,13 @@ protected:
 	void mousePressEvent(QGraphicsSceneMouseEvent *event) override;
 	void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override;
 	void mouseMoveEvent(QGraphicsSceneMouseEvent *event) override;
+	void drawForeground(QPainter *painter, const QRectF &rect) override; // xogram
 private:
+	// xogram: fill / select tools, the grid.
+	void xogramInitTools();
+	[[nodiscard]] QImage xogramComposite(bool activeLayerOnly);
+	std::unique_ptr<Xogram::EditorExt::CanvasTools> _xogramTools;
+
 	struct CapturedPlacement {
 		std::shared_ptr<ItemBase> item;
 		ItemBase::Placement placement;

@@ -1,0 +1,138 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+#pragma once
+
+#include "editor/scene/scene_item_base.h"
+
+class QGraphicsScene;
+class QGraphicsSceneMouseEvent;
+
+namespace Xogram::EditorExt {
+
+// Extra tools of the paint mode, on top of the pen / arrow / marker / blur /
+// eraser of the photo editor.
+enum class CanvasTool {
+	None,
+	Fill,
+	Select,
+};
+[[nodiscard]] CanvasTool CurrentCanvasTool();
+void SetCanvasTool(CanvasTool tool);
+[[nodiscard]] rpl::producer<CanvasTool> CanvasToolValue();
+
+struct FillSettings {
+	int tolerance = 32; // 0..255, per channel
+	int grow = 1; // px, covers anti-aliased edges of lines
+	bool allLayers = true; // fill what is seen, or only the active layer
+};
+[[nodiscard]] FillSettings &CurrentFill();
+
+struct GridSettings {
+	enum class Style {
+		Off,
+		Lines,
+		Dots,
+	};
+	Style style = Style::Off;
+	int step = 50; // in 1/1600 of the longer canvas side
+	bool thirds = false;
+};
+[[nodiscard]] GridSettings &CurrentGrid();
+void NotifyGridChanged();
+[[nodiscard]] rpl::producer<> GridChanges();
+
+void SaveToolSettings();
+void LoadToolSettings();
+
+struct FillResult {
+	QImage image;
+	QPoint offset;
+};
+[[nodiscard]] FillResult FloodFill(
+	const QImage &source,
+	QPoint seed,
+	QColor color,
+	int tolerance,
+	int grow);
+
+// A change of one item by the select tool, for undo.
+struct TransformChange {
+	QGraphicsItem *item = nullptr;
+	QTransform before;
+	QTransform after;
+	std::optional<Editor::ItemBase::Placement> placementBefore;
+	std::optional<Editor::ItemBase::Placement> placementAfter;
+};
+
+// Lives in the scene: the fill and select tools, the grid and the
+// selection frame (both drawn over the canvas, never saved).
+class CanvasTools final {
+public:
+	struct Hooks {
+		Fn<QImage(bool activeLayerOnly)> composite; // the scene rect
+		Fn<void(QImage image, QPoint offset)> addFill;
+		Fn<std::vector<QGraphicsItem*>()> candidates; // active layer items
+		Fn<void(std::vector<TransformChange>)> commit;
+	};
+
+	CanvasTools(not_null<QGraphicsScene*> scene, Hooks hooks);
+	~CanvasTools();
+
+	void setColor(QColor color);
+	void reset(); // drops the selection
+
+	// Return true when the event was used.
+	bool press(not_null<QGraphicsSceneMouseEvent*> e);
+	bool move(not_null<QGraphicsSceneMouseEvent*> e);
+	bool release(not_null<QGraphicsSceneMouseEvent*> e);
+
+	void paintForeground(QPainter *p, const QRectF &rect);
+
+private:
+	enum class Drag {
+		None,
+		Band,
+		Move,
+		Scale,
+		Rotate,
+	};
+	struct Target {
+		QGraphicsItem *item = nullptr;
+		QTransform transform;
+		std::optional<Editor::ItemBase::Placement> placement;
+	};
+
+	void fill(QPointF position);
+	void select(QRectF band, bool click);
+	void apply(const QTransform &group);
+	void commit();
+	void refresh();
+	void paintGrid(QPainter *p);
+	void paintFrame(QPainter *p, double scale);
+
+	[[nodiscard]] double viewScale() const;
+	[[nodiscard]] QPolygonF frame() const;
+	[[nodiscard]] QPointF rotateKnob(double scale) const;
+	[[nodiscard]] Drag hitTest(QPointF point) const;
+	[[nodiscard]] bool hits(QGraphicsItem *item, QRectF area) const;
+
+	const not_null<QGraphicsScene*> _scene;
+	const Hooks _hooks;
+	QColor _color = Qt::black;
+
+	std::vector<Target> _targets;
+	QRectF _frameRect; // at the selection, in scene coordinates
+	QTransform _frameTransform; // what the frame went through since
+	QTransform _pressFrameTransform;
+	QTransform _group; // the current drag
+
+	Drag _drag = Drag::None;
+	QPointF _pressPoint;
+	QPointF _point;
+	rpl::lifetime _lifetime;
+
+};
+
+} // namespace Xogram::EditorExt
