@@ -510,25 +510,37 @@ void Document::pushPixels(
 		int layerId,
 		QRect rect,
 		QImage before,
-		const QString &what) {
+		const QString &what,
+		std::optional<QPainterPath> selection) {
 	const auto index = indexOf(layerId);
 	rect = rect.intersected(this->rect());
 	if (index < 0 || rect.isEmpty()) {
 		return;
 	}
 	const auto after = _layers[index].image.copy(rect);
-	const auto apply = [=](const QImage &pixels) {
+	const auto selectionBefore = _selection;
+	const auto apply = [=](const QImage &pixels, const QPainterPath &path) {
 		const auto i = indexOf(layerId);
 		if (i >= 0) {
 			Blit(_layers[i].image, rect.topLeft(), pixels);
-			_repaints.fire_copy(rect);
+			if (selection) {
+				_selection = path;
+				_repaints.fire(QRect());
+			} else {
+				_repaints.fire_copy(rect);
+			}
 			_layersChanged.fire({});
 		}
 	};
+	if (selection) {
+		_selection = *selection;
+		_repaints.fire(QRect());
+	}
+	const auto selectionAfter = selection.value_or(QPainterPath());
 	push({
 		.name = what,
-		.undo = [=] { apply(before); },
-		.redo = [=] { apply(after); },
+		.undo = [=] { apply(before, selectionBefore); },
+		.redo = [=] { apply(after, selectionAfter); },
 		.bytes = before.sizeInBytes() + after.sizeInBytes(),
 	});
 }
@@ -592,7 +604,14 @@ void Document::composite(
 			if (overlay->floating) {
 				q.setOpacity(1.);
 				q.setCompositionMode(QPainter::CompositionMode_SourceOver);
-				q.drawImage(overlay->floatingAt, *overlay->floating);
+				if (overlay->floatingTransform) {
+					q.setRenderHint(QPainter::SmoothPixmapTransform);
+					q.setRenderHint(QPainter::Antialiasing);
+					q.setTransform(*overlay->floatingTransform, true);
+					q.drawImage(0, 0, *overlay->floating);
+				} else {
+					q.drawImage(overlay->floatingAt, *overlay->floating);
+				}
 			}
 		}
 		p.setOpacity(layer.opacity);
@@ -627,6 +646,7 @@ bool Document::canRedo() const {
 
 void Document::undo() {
 	if (canUndo()) {
+		_historyMoves.fire({});
 		_steps[--_position].undo();
 		_layersChanged.fire({});
 	}
@@ -634,6 +654,7 @@ void Document::undo() {
 
 void Document::redo() {
 	if (canRedo()) {
+		_historyMoves.fire({});
 		_steps[_position++].redo();
 		_layersChanged.fire({});
 	}
@@ -675,6 +696,10 @@ rpl::producer<QRect> Document::repaints() const {
 
 rpl::producer<> Document::layersChanged() const {
 	return _layersChanged.events();
+}
+
+rpl::producer<> Document::historyMoves() const {
+	return _historyMoves.events();
 }
 
 void Document::repaint(QRect rect) {

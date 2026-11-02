@@ -30,6 +30,10 @@ struct ToolSettings {
 	int fillGrow = 1;
 	bool fillAllLayers = true;
 
+	int wandTolerance = 32;
+	bool wandContiguous = true;
+	bool wandAllLayers = true;
+
 	bool gradientRadial = false;
 	bool gradientToTransparent = true;
 
@@ -47,6 +51,16 @@ struct ToolSettings {
 	double textSize = 48.;
 	bool textBold = false;
 	bool textItalic = false;
+};
+
+enum class TransformAction {
+	Apply,
+	Cancel,
+	FlipHorizontal,
+	FlipVertical,
+	RotateLeft,
+	RotateRight,
+	Reset,
 };
 
 class Canvas final : public Ui::RpWidget {
@@ -80,6 +94,10 @@ public:
 	void cancelGesture();
 	// The adjusted active layer shown instead of it, until applied.
 	void setPreview(std::optional<QImage> image);
+	void transformAction(TransformAction action);
+	[[nodiscard]] bool transforming() const {
+		return _transform.on;
+	}
 
 	[[nodiscard]] rpl::producer<> viewChanges() const;
 	[[nodiscard]] rpl::producer<QPoint> cursorMoves() const; // document px
@@ -115,6 +133,23 @@ private:
 		SelectLasso,
 		Move,
 		Pick,
+		Transform,
+	};
+	enum TransformHandle {
+		kMoveHandle = 8,
+		kRotateHandle = 9,
+	};
+	struct Transforming {
+		bool on = false;
+		int layerId = 0;
+		QImage floating;
+		QImage cutout;
+		QRect source;
+		bool whole = false;
+		std::array<QPointF, 4> quad;
+		std::array<QPointF, 4> pressQuad;
+		QTransform pressMatrix;
+		int handle = -1;
 	};
 
 	[[nodiscard]] QTransform view() const;
@@ -138,6 +173,19 @@ private:
 	void commitSelection(QPainterPath path);
 	void beginMove();
 	void commitMove();
+	void wand(QPointF doc);
+	void beginTransform();
+	void commitTransform();
+	void cancelTransform();
+	void dragTransform(QPointF doc, Qt::KeyboardModifiers mods);
+	void setQuad(std::array<QPointF, 4> quad);
+	[[nodiscard]] std::optional<QTransform> quadMatrix(
+		const std::array<QPointF, 4> &quad,
+		QSize size) const;
+	[[nodiscard]] QRect quadBounds() const;
+	[[nodiscard]] int transformHandleAt(QPointF widget) const;
+	void updateTransformCursor(QPointF widget);
+	void paintTransform(QPainter &p);
 	[[nodiscard]] QPainterPath shapePath(
 		QPointF from,
 		QPointF to,
@@ -194,6 +242,8 @@ private:
 	QPoint _floatingFrom;
 	QPoint _floatingAt;
 	bool _floatingWhole = false;
+
+	Transforming _transform;
 
 	Overlay _overlay;
 	bool _overlayOn = false;

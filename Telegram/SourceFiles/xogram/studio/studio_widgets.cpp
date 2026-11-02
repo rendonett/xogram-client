@@ -89,6 +89,8 @@ QString ToolName(Tool tool) {
 	case Tool::SelectRect: return u"Rectangle selection (M)"_q;
 	case Tool::SelectEllipse: return u"Ellipse selection (Shift+M)"_q;
 	case Tool::SelectLasso: return u"Lasso selection (L)"_q;
+	case Tool::Wand: return u"Magic wand (W)"_q;
+	case Tool::Transform: return u"Free transform (Ctrl+T)"_q;
 	case Tool::Line: return u"Line (U)"_q;
 	case Tool::Rectangle: return u"Rectangle (Shift+U)"_q;
 	case Tool::Ellipse: return u"Ellipse (Ctrl+U)"_q;
@@ -193,6 +195,27 @@ void PaintToolIcon(QPainter &p, QRectF r, Tool tool, QColor color) {
 			auto tail = QPainterPath(at(9, 14));
 			tail.cubicTo(at(7, 18), at(10, 20), at(8, 22));
 			p.drawPath(tail);
+		}
+	} break;
+	case Tool::Wand:
+		p.drawLine(at(4, 20), at(14, 10));
+		p.drawLine(at(17, 3), at(17, 7));
+		p.drawLine(at(15, 5), at(19, 5));
+		p.drawLine(at(20, 9), at(20, 12));
+		p.drawLine(at(18.5, 10.5), at(21.5, 10.5));
+		p.drawLine(at(11, 4), at(11, 6));
+		p.drawLine(at(10, 5), at(12, 5));
+		break;
+	case Tool::Transform: {
+		pen.setStyle(Qt::DashLine);
+		pen.setDashPattern({ 2., 2. });
+		p.setPen(pen);
+		p.drawPolygon(QPolygonF{ at(6, 5), at(19, 7), at(18, 19), at(4, 17) });
+		pen.setStyle(Qt::SolidLine);
+		p.setPen(pen);
+		p.setBrush(color);
+		for (const auto &point : { at(6, 5), at(19, 7), at(18, 19), at(4, 17) }) {
+			p.drawRect(QRectF(point - QPointF(1.5 * s, 1.5 * s), QSizeF(3 * s, 3 * s)));
 		}
 	} break;
 	case Tool::Line:

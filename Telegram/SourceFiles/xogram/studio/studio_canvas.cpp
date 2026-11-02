@@ -5,6 +5,7 @@
 #include "xogram/studio/studio_canvas.h"
 
 #include "ui/painter.h"
+#include "xogram/studio/studio_select.h"
 
 #include <QtGui/QNativeGestureEvent>
 #include <QtGui/QPointingDevice>
@@ -72,6 +73,7 @@ void Canvas::setDocument(Document *document) {
 	_document = document;
 	_overlayOn = false;
 	_gesture = Gesture::None;
+	_transform = Transforming();
 	if (!document) {
 		update();
 		return;
@@ -86,10 +88,22 @@ void Canvas::setDocument(Document *document) {
 		} else {
 			markDirty(rect);
 		}
-		if (_document->selection().isEmpty()) {
-			_antsTimer.cancel();
+		const auto &selection = _document->selection();
+		if (selection.isEmpty() || selection.elementCount() > 40000) {
+			_antsTimer.cancel(); // a noisy wand outline: still, not crawling
 		} else if (!_antsTimer.isActive()) {
 			_antsTimer.callEach(120);
+		}
+	}, _documentLifetime);
+	document->historyMoves() | rpl::on_next([=] {
+		if (_transform.on) {
+			cancelTransform();
+		}
+	}, _documentLifetime);
+	document->layersChanged() | rpl::on_next([=] {
+		const auto layer = _document->active();
+		if (_transform.on && (!layer || layer->id != _transform.layerId)) {
+			commitTransform();
 		}
 	}, _documentLifetime);
 	update();
@@ -183,6 +197,13 @@ void Canvas::setRotateHeld(bool held) {
 }
 
 void Canvas::toolChanged() {
+	if (_settings->tool == Tool::Transform) {
+		if (!_transform.on) {
+			beginTransform();
+		}
+	} else if (_transform.on) {
+		commitTransform();
+	}
 	updateCursor();
 	update();
 }
@@ -210,6 +231,10 @@ void Canvas::setPreview(std::optional<QImage> image) {
 }
 
 void Canvas::cancelGesture() {
+	if (_transform.on) {
+		cancelTransform();
+		return;
+	}
 	if (_gesture == Gesture::Paint) {
 		_renderer.end();
 		_strokePainter.reset();
@@ -250,6 +275,11 @@ void Canvas::updateCursor() {
 			: Qt::OpenHandCursor);
 		break;
 	case Tool::Move: setCursor(Qt::SizeAllCursor); break;
+	case Tool::Transform:
+		if (!_transform.on) {
+			setCursor(Qt::ArrowCursor);
+		}
+		break;
 	case Tool::Zoom: setCursor(Qt::SizeHorCursor); break;
 	case Tool::Text: setCursor(Qt::IBeamCursor); break;
 	default: setCursor(Qt::CrossCursor); break;
@@ -412,7 +442,9 @@ void Canvas::paintOverlays(QPainter &p) {
 		p.setPen(black);
 		p.drawPath(mapped);
 	};
-	if (!selection.isEmpty() && _gesture != Gesture::Move) {
+	if (!selection.isEmpty()
+		&& _gesture != Gesture::Move
+		&& !_transform.on) {
 		ants(selection);
 	}
 	const auto tool = currentTool();
@@ -455,6 +487,10 @@ void Canvas::paintOverlays(QPainter &p) {
 		p.setBrush(QColor(255, 255, 255));
 		p.drawEllipse(a, 4., 4.);
 		p.drawEllipse(b, 4., 4.);
+	}
+
+	if (_transform.on) {
+		paintTransform(p);
 	}
 
 	// The brush outline under the pointer.
@@ -555,6 +591,23 @@ void Canvas::press(
 		_gesture = Gesture::SelectLasso;
 		_lasso = QPainterPath(_pressDoc);
 		break;
+	case Tool::Wand:
+		wand(_pressDoc);
+		break;
+	case Tool::Transform:
+		if (!_transform.on) {
+			beginTransform();
+		}
+		if (_transform.on) {
+			_gesture = Gesture::Transform;
+			_transform.handle = transformHandleAt(point);
+			_transform.pressQuad = _transform.quad;
+			_transform.pressMatrix = quadMatrix(
+				_transform.quad,
+				_transform.floating.size()
+			).value_or(QTransform());
+		}
+		break;
 	case Tool::Move:
 		if (editable) {
 			_gesture = Gesture::Move;
@@ -590,7 +643,9 @@ void Canvas::move(
 	case Gesture::None: {
 		// Only the brush outline moves.
 		const auto tool = currentTool();
-		if (tool == Tool::Brush || tool == Tool::Eraser) {
+		if (tool == Tool::Transform && _transform.on) {
+			updateTransformCursor(point);
+		} else if (tool == Tool::Brush || tool == Tool::Eraser) {
 			const auto size = ((tool == Tool::Eraser)
 				? _settings->eraserSize
 				: _settings->brushSize) * _zoom / 2. + 4.;
@@ -630,6 +685,9 @@ void Canvas::move(
 			_lasso.lineTo(doc);
 		}
 		update();
+		return;
+	case Gesture::Transform:
+		dragTransform(doc, modifiers);
 		return;
 	case Gesture::Move: {
 		const auto offset = (doc - _pressDoc).toPoint();
@@ -1030,8 +1088,46 @@ void Canvas::commitSelection(QPainterPath path) {
 		return;
 	}
 	_document->setSelection(
-		result.simplified(),
+		(result == path) ? result : result.simplified(),
 		path.isEmpty() ? u"Deselect"_q : u"Select"_q);
+}
+
+void Canvas::wand(QPointF doc) {
+	const auto point = doc.toPoint();
+	if (!_document->rect().contains(point)) {
+		return;
+	}
+	const auto layer = _document->active();
+	const auto source = (_settings->wandAllLayers || !layer)
+		? _document->flatten()
+		: layer->image;
+	auto mask = WandMask(
+		source,
+		point,
+		_settings->wandTolerance,
+		_settings->wandContiguous);
+	auto mode = _settings->selectMode;
+	if (_modifiers & Qt::ShiftModifier) {
+		mode = ToolSettings::SelectMode::Add;
+	} else if (_modifiers & Qt::AltModifier) {
+		mode = ToolSettings::SelectMode::Subtract;
+	}
+	const auto &current = _document->selection();
+	if (mode != ToolSettings::SelectMode::Replace && !current.isEmpty()) {
+		// Pixels, not paths: thousands of corners unite slowly.
+		const auto old = PathMask(current, _document->size());
+		const auto add = (mode == ToolSettings::SelectMode::Add);
+		for (auto y = 0; y != mask.height(); ++y) {
+			auto line = mask.scanLine(y);
+			const auto was = old.constScanLine(y);
+			for (auto x = 0; x != mask.width(); ++x) {
+				const auto now = line[x] >= 128;
+				const auto before = was[x] >= 128;
+				line[x] = (add ? (now || before) : (before && !now)) ? 255 : 0;
+			}
+		}
+	}
+	_document->setSelection(MaskToPath(mask), u"Magic wand"_q);
 }
 
 void Canvas::beginMove() {
@@ -1097,16 +1193,406 @@ void Canvas::commitMove() {
 		}
 		p.drawImage(_floatingAt, _floating);
 	}
-	_document->pushPixels(layer->id, area, before, u"Move"_q);
-	if (!_document->selection().isEmpty()) {
-		_document->setSelection(
-			_document->selection().translated(offset),
-			u"Move selection"_q);
-	}
+	const auto &selection = _document->selection();
+	_document->pushPixels(
+		layer->id,
+		area,
+		before,
+		u"Move"_q,
+		(selection.isEmpty()
+			? std::nullopt
+			: std::make_optional(selection.translated(offset))));
 	_floating = QImage();
 	_cutout = QImage();
 	_dirty = docRect;
 	update();
+}
+
+std::optional<QTransform> Canvas::quadMatrix(
+		const std::array<QPointF, 4> &quad,
+		QSize size) const {
+	const auto w = double(size.width());
+	const auto h = double(size.height());
+	auto result = QTransform();
+	const auto from = QPolygonF{
+		QPointF(0., 0.),
+		QPointF(w, 0.),
+		QPointF(w, h),
+		QPointF(0., h),
+	};
+	const auto to = QPolygonF{ quad[0], quad[1], quad[2], quad[3] };
+	if (!QTransform::quadToQuad(from, to, result) || !result.isInvertible()) {
+		return std::nullopt;
+	}
+	return result;
+}
+
+QRect Canvas::quadBounds() const {
+	const auto &q = _transform.quad;
+	return QPolygonF{ q[0], q[1], q[2], q[3] }
+		.boundingRect()
+		.toAlignedRect()
+		.adjusted(-2, -2, 2, 2);
+}
+
+void Canvas::beginTransform() {
+	const auto layer = _document ? _document->active() : nullptr;
+	if (!layer || layer->locked || !layer->visible) {
+		return;
+	}
+	const auto &selection = _document->selection();
+	auto t = Transforming();
+	t.layerId = layer->id;
+	t.whole = selection.isEmpty();
+	if (t.whole) {
+		t.source = OpaqueBounds(layer->image);
+		if (t.source.isEmpty()) {
+			return;
+		}
+		t.floating = layer->image.copy(t.source);
+	} else {
+		t.source = selection.boundingRect().toAlignedRect()
+			.intersected(_document->rect());
+		if (t.source.isEmpty()) {
+			return;
+		}
+		t.cutout = SelectionMask(selection, _document->size());
+		t.floating = layer->image.copy(t.source);
+		auto p = QPainter(&t.floating);
+		p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+		p.drawImage(-t.source.topLeft(), t.cutout);
+	}
+	const auto r = QRectF(t.source);
+	t.quad = { r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft() };
+	_transform = std::move(t);
+	_transform.on = true;
+	_overlay = Overlay{
+		.floating = &_transform.floating,
+		.hideActive = _transform.whole,
+		.cutout = _transform.whole ? nullptr : &_transform.cutout,
+		.floatingTransform = quadMatrix(
+			_transform.quad,
+			_transform.floating.size()),
+	};
+	_overlayOn = true;
+	_dirty = _document->rect();
+	update();
+}
+
+void Canvas::setQuad(std::array<QPointF, 4> quad) {
+	const auto matrix = quadMatrix(quad, _transform.floating.size());
+	if (!matrix) {
+		return;
+	}
+	const auto old = quadBounds();
+	_transform.quad = quad;
+	_overlay.floatingTransform = matrix;
+	markDirty(old);
+	markDirty(quadBounds());
+	update();
+}
+
+void Canvas::dragTransform(QPointF doc, Qt::KeyboardModifiers mods) {
+	auto &t = _transform;
+	const auto handle = t.handle;
+	const auto delta = doc - _pressDoc;
+	auto quad = t.pressQuad;
+	if (handle == kMoveHandle) {
+		for (auto &point : quad) {
+			point += delta;
+		}
+	} else if (handle == kRotateHandle) {
+		const auto c = (quad[0] + quad[1] + quad[2] + quad[3]) / 4.;
+		auto angle = AngleOf(doc - c) - AngleOf(_pressDoc - c);
+		if (mods & Qt::ShiftModifier) {
+			angle = std::round(angle / 15.) * 15.;
+		}
+		auto rotation = QTransform();
+		rotation.translate(c.x(), c.y());
+		rotation.rotate(angle);
+		rotation.translate(-c.x(), -c.y());
+		for (auto &point : quad) {
+			point = rotation.map(point);
+		}
+	} else if (handle >= 0 && handle < 4 && (mods & Qt::ControlModifier)) {
+		// Ctrl: the corner goes alone, for perspective.
+		quad[handle] += delta;
+	} else if (handle >= 0 && handle < 8) {
+		const auto w = double(t.floating.width());
+		const auto h = double(t.floating.height());
+		const auto local = t.pressMatrix.inverted().map(doc);
+		auto x0 = 0., y0 = 0., x1 = w, y1 = h;
+		const auto left = (handle == 0 || handle == 3 || handle == 7);
+		const auto right = (handle == 1 || handle == 2 || handle == 5);
+		const auto top = (handle == 0 || handle == 1 || handle == 4);
+		const auto bottom = (handle == 2 || handle == 3 || handle == 6);
+		if (left) {
+			x0 = local.x();
+		} else if (right) {
+			x1 = local.x();
+		}
+		if (top) {
+			y0 = local.y();
+		} else if (bottom) {
+			y1 = local.y();
+		}
+		if ((mods & Qt::ShiftModifier) && handle < 4) {
+			// Shift: the proportions stay.
+			const auto sx = (x1 - x0) / w;
+			const auto sy = (y1 - y0) / h;
+			const auto m = std::max(std::abs(sx), std::abs(sy));
+			const auto nx = (sx < 0 ? -m : m) * w;
+			const auto ny = (sy < 0 ? -m : m) * h;
+			if (left) {
+				x0 = x1 - nx;
+			} else {
+				x1 = x0 + nx;
+			}
+			if (top) {
+				y0 = y1 - ny;
+			} else {
+				y1 = y0 + ny;
+			}
+		}
+		if (mods & Qt::AltModifier) {
+			// Alt: around the center.
+			if (left) {
+				x1 = w - x0;
+			} else if (right) {
+				x0 = w - x1;
+			}
+			if (top) {
+				y1 = h - y0;
+			} else if (bottom) {
+				y0 = h - y1;
+			}
+		}
+		if (std::abs(x1 - x0) < 1. || std::abs(y1 - y0) < 1.) {
+			return;
+		}
+		const auto &m = t.pressMatrix;
+		quad = {
+			m.map(QPointF(x0, y0)),
+			m.map(QPointF(x1, y0)),
+			m.map(QPointF(x1, y1)),
+			m.map(QPointF(x0, y1)),
+		};
+	} else {
+		return;
+	}
+	setQuad(quad);
+}
+
+void Canvas::commitTransform() {
+	if (!_transform.on) {
+		return;
+	}
+	auto t = std::exchange(_transform, Transforming());
+	_overlayOn = false;
+	_overlay = Overlay();
+	const auto index = _document->indexOf(t.layerId);
+	const auto matrix = quadMatrix(t.quad, t.floating.size());
+	const auto r = QRectF(t.source);
+	const auto unchanged = (t.quad == std::array<QPointF, 4>{
+		r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft() });
+	if (index < 0 || !matrix || unchanged) {
+		_dirty = _document->rect();
+		update();
+		return;
+	}
+	auto &layer = _document->layers()[index];
+	const auto docRect = _document->rect();
+	const auto target = QPolygonF{ t.quad[0], t.quad[1], t.quad[2], t.quad[3] }
+		.boundingRect()
+		.toAlignedRect()
+		.adjusted(-1, -1, 1, 1);
+	const auto area = t.whole
+		? docRect
+		: t.source.united(target).intersected(docRect);
+	const auto before = layer.image.copy(area);
+	{
+		auto p = QPainter(&layer.image);
+		if (t.whole) {
+			p.setCompositionMode(QPainter::CompositionMode_Source);
+			p.fillRect(docRect, Qt::transparent);
+			p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+		} else {
+			p.setCompositionMode(QPainter::CompositionMode_DestinationOut);
+			p.drawImage(0, 0, t.cutout);
+			p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+		}
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setTransform(*matrix);
+		p.drawImage(0, 0, t.floating);
+	}
+	const auto &selection = _document->selection();
+	_document->pushPixels(
+		layer.id,
+		area,
+		before,
+		u"Transform"_q,
+		(selection.isEmpty()
+			? std::nullopt
+			: std::make_optional(matrix->map(
+				selection.translated(-QPointF(t.source.topLeft()))))));
+	_dirty = docRect;
+	update();
+}
+
+void Canvas::cancelTransform() {
+	_transform = Transforming();
+	if (_gesture == Gesture::Transform) {
+		_gesture = Gesture::None;
+	}
+	_overlayOn = false;
+	_overlay = Overlay();
+	if (_document) {
+		_dirty = _document->rect();
+	}
+	update();
+}
+
+void Canvas::transformAction(TransformAction action) {
+	if (action == TransformAction::Apply) {
+		commitTransform();
+		if (_settings->tool == Tool::Transform) {
+			beginTransform();
+		}
+		return;
+	} else if (action == TransformAction::Cancel) {
+		cancelTransform();
+		if (_settings->tool == Tool::Transform) {
+			beginTransform();
+		}
+		return;
+	}
+	if (!_transform.on) {
+		beginTransform();
+		if (!_transform.on) {
+			return;
+		}
+	}
+	const auto q = _transform.quad;
+	switch (action) {
+	case TransformAction::FlipHorizontal:
+		setQuad({ q[1], q[0], q[3], q[2] });
+		break;
+	case TransformAction::FlipVertical:
+		setQuad({ q[3], q[2], q[1], q[0] });
+		break;
+	case TransformAction::RotateLeft:
+		setQuad({ q[1], q[2], q[3], q[0] });
+		break;
+	case TransformAction::RotateRight:
+		setQuad({ q[3], q[0], q[1], q[2] });
+		break;
+	case TransformAction::Reset: {
+		const auto r = QRectF(_transform.source);
+		setQuad({ r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft() });
+	} break;
+	default: break;
+	}
+}
+
+int Canvas::transformHandleAt(QPointF widget) const {
+	if (!_transform.on) {
+		return -1;
+	}
+	const auto transform = view();
+	const auto &q = _transform.quad;
+	auto points = std::array<QPointF, 8>();
+	for (auto i = 0; i != 4; ++i) {
+		points[i] = transform.map(q[i]);
+		points[4 + i] = transform.map((q[i] + q[(i + 1) % 4]) / 2.);
+	}
+	const auto radius = Px(9);
+	for (auto i = 0; i != 8; ++i) {
+		if (Length(points[i] - widget) <= radius) {
+			return i;
+		}
+	}
+	const auto polygon = QPolygonF{
+		points[0],
+		points[1],
+		points[2],
+		points[3],
+	};
+	return polygon.containsPoint(widget, Qt::OddEvenFill)
+		? kMoveHandle
+		: kRotateHandle;
+}
+
+void Canvas::updateTransformCursor(QPointF widget) {
+	const auto handle = transformHandleAt(widget);
+	if (handle == kMoveHandle) {
+		setCursor(Qt::SizeAllCursor);
+	} else if (handle == kRotateHandle) {
+		static const auto rotate = [] {
+			const auto size = 24;
+			auto image = QImage(size, size, QImage::Format_ARGB32_Premultiplied);
+			image.fill(Qt::transparent);
+			auto p = QPainter(&image);
+			p.setRenderHint(QPainter::Antialiasing);
+			for (const auto &[color, width] : {
+					std::pair{ QColor(255, 255, 255), 4. },
+					std::pair{ QColor(0, 0, 0), 1.6 } }) {
+				p.setPen(QPen(color, width, Qt::SolidLine, Qt::RoundCap));
+				p.drawArc(QRectF(5, 5, 14, 14), 30 * 16, 240 * 16);
+				p.drawLine(QPointF(18, 4.5), QPointF(18.5, 9.5));
+				p.drawLine(QPointF(18.5, 9.5), QPointF(13.5, 9));
+			}
+			p.end();
+			return QCursor(QPixmap::fromImage(image), size / 2, size / 2);
+		}();
+		setCursor(rotate);
+	} else if (handle >= 0) {
+		// Along the side the handle moves.
+		const auto transform = view();
+		const auto &q = _transform.quad;
+		const auto c = transform.map((q[0] + q[1] + q[2] + q[3]) / 4.);
+		const auto at = (handle < 4)
+			? transform.map(q[handle])
+			: transform.map((q[handle - 4] + q[(handle - 3) % 4]) / 2.);
+		auto angle = std::fmod(AngleOf(at - c) + 360., 180.);
+		if (angle < 22.5 || angle >= 157.5) {
+			setCursor(Qt::SizeHorCursor);
+		} else if (angle < 67.5) {
+			setCursor(Qt::SizeFDiagCursor);
+		} else if (angle < 112.5) {
+			setCursor(Qt::SizeVerCursor);
+		} else {
+			setCursor(Qt::SizeBDiagCursor);
+		}
+	}
+}
+
+void Canvas::paintTransform(QPainter &p) {
+	const auto transform = view();
+	const auto &theme = CurrentTheme();
+	const auto &q = _transform.quad;
+	auto points = std::array<QPointF, 4>();
+	for (auto i = 0; i != 4; ++i) {
+		points[i] = transform.map(q[i]);
+	}
+	const auto polygon = QPolygonF{ points[0], points[1], points[2], points[3] };
+	p.setBrush(Qt::NoBrush);
+	p.setPen(QPen(QColor(0, 0, 0, 90), 3.));
+	p.drawPolygon(polygon);
+	p.setPen(QPen(theme.accent, 1.5));
+	p.drawPolygon(polygon);
+	const auto half = Px(4.5);
+	p.setPen(QPen(theme.accent, 1.5));
+	p.setBrush(QColor(255, 255, 255));
+	for (auto i = 0; i != 4; ++i) {
+		p.drawRect(QRectF(points[i] - QPointF(half, half), QSizeF(half * 2, half * 2)));
+		const auto middle = (points[i] + points[(i + 1) % 4]) / 2.;
+		p.drawEllipse(middle, half * 0.85, half * 0.85);
+	}
+	const auto c = (points[0] + points[1] + points[2] + points[3]) / 4.;
+	p.setPen(QPen(theme.accent, 1.2));
+	p.drawLine(c - QPointF(half, 0), c + QPointF(half, 0));
+	p.drawLine(c - QPointF(0, half), c + QPointF(0, half));
 }
 
 void Canvas::mousePressEvent(QMouseEvent *e) {

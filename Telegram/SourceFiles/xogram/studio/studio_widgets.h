@@ -37,6 +37,8 @@ enum class Tool {
 	SelectRect,
 	SelectEllipse,
 	SelectLasso,
+	Wand,
+	Transform,
 	Line,
 	Rectangle,
 	Ellipse,

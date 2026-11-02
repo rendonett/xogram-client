@@ -50,6 +50,7 @@ struct Overlay {
 	bool hideActive = false; // the floating copy is the whole layer
 	const QImage *cutout = nullptr; // where the floating pixels came from
 	const QImage *replacement = nullptr; // the active layer, adjusted
+	std::optional<QTransform> floatingTransform; // instead of floatingAt
 };
 
 class Document final {
@@ -107,7 +108,8 @@ public:
 		int layerId,
 		QRect rect,
 		QImage before,
-		const QString &what);
+		const QString &what,
+		std::optional<QPainterPath> selection = std::nullopt);
 
 	// Paints `rect` of the picture into `target` (document sized, cleared).
 	void composite(QImage &target, QRect rect, const Overlay *overlay) const;
@@ -128,6 +130,7 @@ public:
 	// Repaint `rect` (empty: everything) / the layers list changed.
 	[[nodiscard]] rpl::producer<QRect> repaints() const;
 	[[nodiscard]] rpl::producer<> layersChanged() const;
+	[[nodiscard]] rpl::producer<> historyMoves() const; // undo, redo
 	void repaint(QRect rect = QRect());
 
 	// OpenRaster: layers, blend modes, opacity; Krita and GIMP open it.
@@ -158,6 +161,7 @@ private:
 
 	rpl::event_stream<QRect> _repaints;
 	rpl::event_stream<> _layersChanged;
+	rpl::event_stream<> _historyMoves;
 
 };
 

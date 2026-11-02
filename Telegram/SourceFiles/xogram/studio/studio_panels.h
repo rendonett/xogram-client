@@ -135,6 +135,9 @@ public:
 
 	void rebuild();
 	void syncSize();
+	void setTransformCallback(Fn<void(TransformAction)> callback) {
+		_transformAction = std::move(callback);
+	}
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -148,6 +151,7 @@ private:
 	const Fn<void()> _changed;
 	std::vector<base::unique_qptr<Ui::RpWidget>> _controls;
 	ValueSlider *_size = nullptr;
+	Fn<void(TransformAction)> _transformAction;
 
 };
 

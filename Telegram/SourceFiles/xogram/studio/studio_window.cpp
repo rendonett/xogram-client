@@ -363,6 +363,9 @@ Window::Window(OpenArgs args)
 			_toolbox->refresh();
 		});
 	_canvas = Ui::CreateChild<Canvas>(this, &_settings);
+	_options->setTransformCallback([=](TransformAction action) {
+		_canvas->transformAction(action);
+	});
 	_color = Ui::CreateChild<ColorDock>(this, [=](QColor color) {
 		_settings.primary = color;
 		_toolbox->refresh();
@@ -684,6 +687,14 @@ void Window::showMenu(int index, QPoint at) {
 		add(u"Paste as a layer"_q, u"Ctrl+V"_q, [=] { paste(); });
 		add(u"Clear"_q, u"Delete"_q, [=] { _document->clearLayer(); });
 		add(u"Fill with the color"_q, u"Shift+Backspace"_q, [=] { fillSelection(); });
+		_menu->addSeparator();
+		add(u"Free transform"_q, u"Ctrl+T"_q, [=] { selectTool(Tool::Transform); });
+		add(u"Flip horizontally"_q, QString(), [=] {
+			_canvas->transformAction(TransformAction::FlipHorizontal);
+		});
+		add(u"Flip vertically"_q, QString(), [=] {
+			_canvas->transformAction(TransformAction::FlipVertical);
+		});
 		break;
 	case 2:
 		add(u"Everything"_q, u"Ctrl+A"_q, [=] { selectAll(); });
@@ -693,6 +704,8 @@ void Window::showMenu(int index, QPoint at) {
 			}
 		});
 		add(u"Invert"_q, u"Ctrl+Shift+I"_q, [=] { invertSelection(); });
+		_menu->addSeparator();
+		add(u"Magic wand"_q, u"W"_q, [=] { selectTool(Tool::Wand); });
 		break;
 	case 3:
 		add(u"New layer"_q, u"Ctrl+Shift+N"_q, [=] { _document->addLayer(QString()); });
@@ -1088,6 +1101,14 @@ bool Window::handleKey(QKeyEvent *e, bool press) {
 		case Qt::Key_V: return tool(Tool::Move);
 		case Qt::Key_M: return tool(Tool::SelectRect);
 		case Qt::Key_L: return tool(Tool::SelectLasso);
+		case Qt::Key_W: return tool(Tool::Wand);
+		case Qt::Key_Return:
+		case Qt::Key_Enter:
+			if (_canvas->transforming()) {
+				_canvas->transformAction(TransformAction::Apply);
+				return true;
+			}
+			return false;
 		case Qt::Key_T: return tool(Tool::Text);
 		case Qt::Key_H: return tool(Tool::Hand);
 		case Qt::Key_Z: return tool(Tool::Zoom);
@@ -1158,6 +1179,7 @@ bool Window::handleKey(QKeyEvent *e, bool press) {
 		case Qt::Key_X: copySelection(true); return true;
 		case Qt::Key_V: paste(); return true;
 		case Qt::Key_J: _document->duplicateLayer(); return true;
+		case Qt::Key_T: return tool(Tool::Transform);
 		case Qt::Key_E: _document->mergeDown(); return true;
 		case Qt::Key_S: saveProject(); return true;
 		case Qt::Key_O: openFile(); return true;

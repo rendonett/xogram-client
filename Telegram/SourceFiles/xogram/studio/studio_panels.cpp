@@ -1142,6 +1142,50 @@ void OptionsBar::rebuild() {
 		});
 		hint(u"Shift adds, Alt subtracts, a click deselects"_q);
 	} break;
+	case Tool::Wand: {
+		slider({
+			.label = u"Tolerance"_q,
+			.value = double(s.wandTolerance),
+			.min = 0.,
+			.max = 255.,
+			.suffix = u"%"_q,
+			.display = 100. / 255.,
+			.changed = [=](double v) { _settings->wandTolerance = int(v); },
+		});
+		button(u"Contiguous"_q, s.wandContiguous, [=] {
+			_settings->wandContiguous = !_settings->wandContiguous;
+		});
+		button(u"All layers"_q, s.wandAllLayers, [=] {
+			_settings->wandAllLayers = !_settings->wandAllLayers;
+		});
+		using Mode = ToolSettings::SelectMode;
+		button(u"New"_q, s.selectMode == Mode::Replace, [=] {
+			_settings->selectMode = Mode::Replace;
+		});
+		button(u"Add"_q, s.selectMode == Mode::Add, [=] {
+			_settings->selectMode = Mode::Add;
+		});
+		button(u"Subtract"_q, s.selectMode == Mode::Subtract, [=] {
+			_settings->selectMode = Mode::Subtract;
+		});
+	} break;
+	case Tool::Transform: {
+		const auto action = [=](TransformAction what) {
+			return [=] {
+				if (_transformAction) {
+					_transformAction(what);
+				}
+			};
+		};
+		button(u"Apply"_q, false, action(TransformAction::Apply));
+		button(u"Cancel"_q, false, action(TransformAction::Cancel));
+		button(u"Reset"_q, false, action(TransformAction::Reset));
+		button(u"⇆ Flip"_q, false, action(TransformAction::FlipHorizontal));
+		button(u"⇅ Flip"_q, false, action(TransformAction::FlipVertical));
+		button(u"⟲ 90°"_q, false, action(TransformAction::RotateLeft));
+		button(u"⟳ 90°"_q, false, action(TransformAction::RotateRight));
+		hint(u"Shift: proportions · Alt: from the center · Ctrl+corner: perspective"_q);
+	} break;
 	case Tool::Move:
 		hint(u"Drag the layer, or what is selected"_q);
 		break;
@@ -1219,7 +1263,8 @@ Toolbox::Toolbox(
 , _swap(std::move(swap)) {
 	for (const auto tool : {
 			Tool::Brush, Tool::Eraser, Tool::Fill, Tool::Gradient, Tool::Picker,
-			Tool::Move, Tool::SelectRect, Tool::SelectEllipse, Tool::SelectLasso,
+			Tool::Move, Tool::Transform, Tool::SelectRect, Tool::SelectEllipse,
+			Tool::SelectLasso, Tool::Wand,
 			Tool::Line, Tool::Rectangle, Tool::Ellipse, Tool::Text,
 			Tool::Hand, Tool::Zoom }) {
 		const auto button = Ui::CreateChild<IconButton>(
