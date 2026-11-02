@@ -12,6 +12,7 @@
 #include "xogram/notes/notes_graph.h"
 #include "xogram/notes/notes_export.h"
 #include "xogram/notes/notes_backup.h"
+#include "xogram/notes/notes_canvas.h"
 #include "xogram/notes/notes_crypt.h"
 #include "xogram/notes/notes_history.h"
 #include "xogram/notes/notes_tasks.h"
@@ -1558,6 +1559,8 @@ private:
 		name.chop(3);
 	} else if (IsEncryptedNote(name)) {
 		name.chop(QLatin1String(kEncryptedExtension).size());
+	} else if (IsCanvasFile(name)) {
+		name.chop(QLatin1String(kCanvasExtension).size());
 	}
 	return name;
 }
@@ -2551,7 +2554,8 @@ private:
 			const auto dir = entry.isDir();
 			if (!dir
 				&& !name.endsWith(kNoteExtension, Qt::CaseInsensitive)
-				&& !IsEncryptedNote(name)) {
+				&& !IsEncryptedNote(name)
+				&& !IsCanvasFile(name)) {
 				continue;
 			}
 			const auto child = Join(rel, name);
@@ -2561,6 +2565,8 @@ private:
 					? name
 					: IsEncryptedNote(child)
 					? (QString::fromUtf8("\xF0\x9F\x94\x92 ") + Title(child))
+					: IsCanvasFile(child)
+					? (QString::fromUtf8("\xF0\x9F\x97\x82 ") + Title(child))
 					: Title(child),
 				.depth = depth,
 				.dir = dir,
@@ -2887,6 +2893,9 @@ private:
 	object_ptr<ToolButton> _graphButton = { nullptr };
 	base::unique_qptr<GraphView> _graph;
 	base::unique_qptr<TasksView> _tasks;
+	base::unique_qptr<CanvasView> _canvasView;
+	void showCanvas(bool shown);
+	void newCanvas();
 	void toggleTasks(bool shown);
 	void showVersions();
 	void exportNote(bool pdf);
@@ -3195,6 +3204,7 @@ Panel::Panel(
 
 
 
+
 	Xogram::Plugins::SetNotesBridge({
 		.state = crl::guard(this, [=] {
 			if (_current.isEmpty()) {
@@ -3396,6 +3406,9 @@ void Panel::applyAppearance() {
 	if (_tasks) {
 		_tasks->setColors(graphColors());
 	}
+	if (_canvasView) {
+		_canvasView->setColors(graphColors());
+	}
 	_graphButton->setColors(_colors.sub, _colors.fg, _colors.rowOver);
 	_treeToggle->setActive(treeShown());
 	_emptyNote->setColors(
@@ -3586,6 +3599,14 @@ void Panel::updateGeometries() {
 		std::max(height() - top - padding.bottom(), 0));
 	_editor->setSideMargin(side);
 	_editor->setVisible(opened);
+	if (_canvasView && !_canvasView->isHidden()) {
+		_canvasView->setGeometry(
+			contentX,
+			_title->isHidden() ? _editor->y() : _title->y(),
+			contentWidth,
+			height() - (_title->isHidden() ? _editor->y() : _title->y()));
+		_canvasView->raise();
+	}
 
 	_emptyNote->setVisible(!opened);
 	_emptyFolder->setVisible(!opened);
@@ -3808,7 +3829,11 @@ void Panel::loadCurrent() {
 	}
 	auto text = QString();
 	_locked = false;
-	if (IsEncryptedNote(_current)) {
+	showCanvas(IsCanvasFile(_current));
+	if (IsCanvasFile(_current)) {
+		raw = QByteArray(); // the board shows it, the editor stays empty
+		_locked = true;
+	} else if (IsEncryptedNote(_current)) {
 		const auto i = _passwords.find(_current);
 		const auto decrypted = (i != end(_passwords))
 			? DecryptNote(raw, i->second)
@@ -3824,7 +3849,7 @@ void Panel::loadCurrent() {
 		text = QString::fromUtf8(raw);
 	}
 	_editor->setReadOnly(_locked);
-	_editor->setPlaceholderText(_locked
+	_editor->setPlaceholderText((_locked && !IsCanvasFile(_current))
 		? u"Locked with a password: open the note again or ⋯ → Unlock."_q
 		: QString());
 	_lastSaved = text;
@@ -4674,6 +4699,107 @@ void Panel::openToday() {
 	_editor->setFocus();
 }
 
+void Panel::showCanvas(bool shown) {
+	if (!shown) {
+		if (_canvasView) {
+			_canvasView->saveNow();
+			_canvasView->hide();
+		}
+		return;
+	}
+	if (!_canvasView) {
+		_canvasView = base::make_unique_q<CanvasView>(this, CanvasView::Callbacks{
+			.textOf = [=](const QString &rel) {
+				return (Inside(rel) && QFile::exists(Absolute(rel)))
+					? textOf(rel)
+					: QString();
+			},
+			.resolve = [=](const QString &target) {
+				return resolveImage(target);
+			},
+			.openNote = crl::guard(this, [=](QString rel) {
+				if (Inside(rel) && QFile::exists(Absolute(rel))) {
+					open(rel);
+				} else {
+					followLink({ .kind = LinkHit::Kind::Note, .target = rel });
+				}
+			}),
+			.editText = crl::guard(this, [=](
+					QString text,
+					Fn<void(QString)> done) {
+				_controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+					box->setTitle(rpl::single(u"Card"_q));
+					box->setWidth(st::boxWideWidth);
+					const auto field = box->addRow(object_ptr<Ui::InputField>(
+						box,
+						st::defaultInputField,
+						Ui::InputField::Mode::MultiLine,
+						rpl::single(u"Text, Markdown works"_q),
+						text));
+					field->setMaxHeight(st::defaultInputField.heightMax * 4);
+					const auto save = [=] {
+						done(field->getLastText());
+						box->closeBox();
+					};
+					field->submits() | rpl::on_next(save, field->lifetime());
+					box->setFocusCallback([=] { field->setFocusFast(); });
+					box->addButton(rpl::single(u"Save"_q), save);
+					box->addButton(rpl::single(u"Cancel"_q), [=] {
+						box->closeBox();
+					});
+				}));
+			}),
+			.chooseNote = crl::guard(this, [=](Fn<void(QString)> chosen) {
+				_menu = base::make_unique_q<Ui::PopupMenu>(
+					this,
+					st::popupMenuWithIcons);
+				auto notes = Current().tabs;
+				for (const auto &rel : AllNotes()) {
+					if (!notes.contains(rel)) {
+						notes.push_back(rel);
+					}
+				}
+				auto count = 0;
+				for (const auto &rel : notes) {
+					if (!rel.endsWith(kNoteExtension, Qt::CaseInsensitive)
+						|| ++count > 25) {
+						continue;
+					}
+					_menu->addAction(Title(rel), [=] { chosen(rel); });
+				}
+				_menu->popup(QCursor::pos());
+			}),
+			.toast = crl::guard(this, [=](QString text) {
+				_controller->showToast(text);
+			}),
+		});
+		_canvasView->setColors(graphColors());
+	}
+	_canvasView->load(Absolute(_current));
+	_canvasView->show();
+	updateGeometries();
+}
+
+void Panel::newCanvas() {
+	const auto dir = targetDir();
+	const auto rel = Join(
+		dir,
+		UniqueName(dir, u"Untitled"_q, QString::fromLatin1(kCanvasExtension)));
+	if (!Inside(rel)) {
+		return;
+	}
+	const auto path = Absolute(rel);
+	QDir().mkpath(QFileInfo(path).absolutePath());
+	auto file = QFile(path);
+	if (!file.open(QIODevice::WriteOnly)) {
+		return;
+	}
+	file.write("{\n\t\"nodes\":[],\n\t\"edges\":[]\n}\n");
+	file.close();
+	_tree->refresh();
+	open(rel);
+}
+
 void Panel::showNewMenu(QPoint global) {
 	_menu = base::make_unique_q<Ui::PopupMenu>(
 		this,
@@ -4687,6 +4813,9 @@ void Panel::showNewMenu(QPoint global) {
 	_menu->addAction(u"New from template…"_q, crl::guard(this, [=] {
 		newFromTemplate();
 	}), &st::menuIconAddToFolder);
+	_menu->addAction(u"New canvas"_q, crl::guard(this, [=] {
+		newCanvas();
+	}), &st::notesMenuGraph);
 	_menu->popup(global);
 }
 
@@ -5670,6 +5799,8 @@ bool Panel::rename(const QString &rel, QString name) {
 	const auto dir = QFileInfo(Absolute(rel)).isDir();
 	const auto extension = IsEncryptedNote(rel)
 		? QString::fromLatin1(kEncryptedExtension)
+		: IsCanvasFile(rel)
+		? QString::fromLatin1(kCanvasExtension)
 		: QString::fromLatin1(kNoteExtension);
 	if (!dir && !name.endsWith(extension, Qt::CaseInsensitive)) {
 		name += extension;

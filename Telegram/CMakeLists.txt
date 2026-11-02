@@ -136,6 +136,8 @@ set(xogram_files
         xogram/notes/notes_ai_panel.h
         xogram/notes/notes_backup.cpp
         xogram/notes/notes_backup.h
+        xogram/notes/notes_canvas.cpp
+        xogram/notes/notes_canvas.h
         xogram/notes/notes_clip.cpp
         xogram/notes/notes_clip.h
         xogram/notes/notes_crypt.cpp

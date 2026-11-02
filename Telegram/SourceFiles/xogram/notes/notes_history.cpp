@@ -125,7 +125,7 @@ void PreviewBox(
 } // namespace
 
 void SnapshotNote(const QString &rel, const QString &text, bool throttled) {
-	if (rel.isEmpty() || rel.endsWith(u".mdenc"_q, Qt::CaseInsensitive)) {
+	if (rel.isEmpty() || !rel.endsWith(u".md"_q, Qt::CaseInsensitive)) {
 		return; // never a plain copy of an encrypted note
 	}
 	const auto versions = NoteVersions(rel);
