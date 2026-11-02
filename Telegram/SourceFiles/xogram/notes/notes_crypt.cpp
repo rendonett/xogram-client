@@ -127,8 +127,10 @@ constexpr auto kIterations = 210000;
 	return result.left(total);
 }
 
+} // namespace
+
 // PasswordInput is a QLineEdit, not an RpWidget: rows need a wrap.
-[[nodiscard]] not_null<Ui::PasswordInput*> AddPassword(
+not_null<Ui::PasswordInput*> AddPasswordField(
 		not_null<Ui::GenericBox*> box,
 		const QString &placeholder) {
 	const auto wrap = box->addRow(object_ptr<Ui::RpWidget>(box));
@@ -143,6 +145,8 @@ constexpr auto kIterations = 210000;
 	}, wrap->lifetime());
 	return field;
 }
+
+namespace {
 
 [[nodiscard]] QJsonObject Parse(const QByteArray &file) {
 	return QJsonDocument::fromJson(file).object();
@@ -202,6 +206,30 @@ std::optional<QString> DecryptNote(
 	return QString::fromUtf8(*opened);
 }
 
+QByteArray EncryptBytes(const QByteArray &data, const QString &password) {
+	auto iv = QByteArray(kIvSize, Qt::Uninitialized);
+	auto salt = QByteArray(kSaltSize, Qt::Uninitialized);
+	if (RAND_bytes(reinterpret_cast<unsigned char*>(iv.data()), kIvSize) != 1
+		|| RAND_bytes(
+			reinterpret_cast<unsigned char*>(salt.data()),
+			kSaltSize) != 1) {
+		return QByteArray();
+	}
+	const auto sealed = Seal(data, Key(password, salt), iv);
+	return sealed.isEmpty() ? QByteArray() : (salt + iv + sealed);
+}
+
+std::optional<QByteArray> DecryptBytes(
+		const QByteArray &data,
+		const QString &password) {
+	if (data.size() < kSaltSize + kIvSize + kTagSize) {
+		return std::nullopt;
+	}
+	const auto salt = data.left(kSaltSize);
+	const auto iv = data.mid(kSaltSize, kIvSize);
+	return Open(data.mid(kSaltSize + kIvSize), Key(password, salt), iv);
+}
+
 QString EncryptedNoteHint(const QByteArray &file) {
 	return Parse(file).value(u"hint"_q).toString();
 }
@@ -219,8 +247,8 @@ void SetPasswordBox(
 			"you encrypt: then they are deleted. Obsidian opens it with "
 			"the Meld Encrypt plugin."_q));
 	Ui::AddSkip(box->verticalLayout());
-	const auto password = AddPassword(box, u"Password"_q);
-	const auto repeat = AddPassword(box, u"Repeat the password"_q);
+	const auto password = AddPasswordField(box, u"Password"_q);
+	const auto repeat = AddPasswordField(box, u"Repeat the password"_q);
 	const auto hint = box->addRow(object_ptr<Ui::InputField>(
 		box,
 		st::defaultInputField,
@@ -270,7 +298,7 @@ void UnlockBox(
 			u"Hint: "_q + hint,
 			st::boxLabel));
 	}
-	const auto password = AddPassword(box, u"Password"_q);
+	const auto password = AddPasswordField(box, u"Password"_q);
 	const auto error = box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
 		QString(),

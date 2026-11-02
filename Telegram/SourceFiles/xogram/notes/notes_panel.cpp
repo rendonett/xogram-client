@@ -11,6 +11,7 @@
 #include "xogram/notes/notes_drawing.h"
 #include "xogram/notes/notes_graph.h"
 #include "xogram/notes/notes_export.h"
+#include "xogram/notes/notes_backup.h"
 #include "xogram/notes/notes_crypt.h"
 #include "xogram/notes/notes_history.h"
 #include "xogram/notes/notes_tasks.h"
@@ -3193,6 +3194,7 @@ Panel::Panel(
 
 
 
+
 	Xogram::Plugins::SetNotesBridge({
 		.state = crl::guard(this, [=] {
 			if (_current.isEmpty()) {
@@ -4424,6 +4426,10 @@ void Panel::showMoreMenu() {
 	_menu->addAction(u"AI settings…"_q, crl::guard(this, [=] {
 		_controller->show(Box(AiSettingsBox));
 	}), &st::menuIconSettings);
+	_menu->addAction(u"Back up to Saved Messages…"_q, crl::guard(this, [=] {
+		saveNow();
+		ShowBackupBox(_controller);
+	}), &st::menuIconDownload);
 	auto pluginItems = false;
 	Xogram::Plugins::FillNotesMenu([&](
 			QString text,

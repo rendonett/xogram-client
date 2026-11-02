@@ -6,6 +6,7 @@
 
 namespace Ui {
 class GenericBox;
+class PasswordInput;
 } // namespace Ui
 
 namespace Xogram::Notes {
@@ -25,6 +26,19 @@ inline constexpr auto kEncryptedExtension = ".mdenc";
 	const QByteArray &file,
 	const QString &password);
 [[nodiscard]] QString EncryptedNoteHint(const QByteArray &file);
+
+// Any bytes, same cipher: salt, iv, then the sealed data.
+[[nodiscard]] QByteArray EncryptBytes(
+	const QByteArray &data,
+	const QString &password);
+[[nodiscard]] std::optional<QByteArray> DecryptBytes(
+	const QByteArray &data,
+	const QString &password);
+
+// A password field as a box row.
+[[nodiscard]] not_null<Ui::PasswordInput*> AddPasswordField(
+	not_null<Ui::GenericBox*> box,
+	const QString &placeholder);
 
 // Asks for the password (twice) and a hint.
 void SetPasswordBox(

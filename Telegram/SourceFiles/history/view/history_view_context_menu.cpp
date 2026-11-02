@@ -126,6 +126,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/features/forward/ayu_forward.h"
 #include "ayu/ui/context_menu/context_menu.h"
 #include "xogram/ai/chat_ai.h"
+#include "xogram/notes/notes_backup.h"
 #include "xogram/notes/notes_clip.h"
 #include "xogram/plugins/xogram_plugins.h"
 
@@ -2036,6 +2037,10 @@ base::unique_qptr<Ui::PopupMenu> FillContextMenu(
 	}
 	if (item) {
 		Xogram::Notes::FillMessageMenu(result.get(), item, list->controller());
+		Xogram::Notes::FillBackupMessageMenu(
+			result.get(),
+			item,
+			list->controller());
 		Xogram::ChatAi::FillMessageMenu(result.get(), item, list->controller());
 		Xogram::Plugins::FillMessageMenu(result.get(), item);
 	}
