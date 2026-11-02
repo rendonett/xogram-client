@@ -3173,9 +3173,6 @@ Panel::Panel(
 	OpenRequests() | rpl::on_next([=] {
 		openRequested();
 	}, lifetime());
-
-
-
 	SetAppendHandler([=](const QString &rel, const QString &markdown) {
 		return appendClip(rel, markdown);
 	});
