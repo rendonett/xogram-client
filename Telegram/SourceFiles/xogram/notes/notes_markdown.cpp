@@ -119,6 +119,96 @@ bool IsImageName(const QString &name) {
 	return (dot > 0) && extensions.contains(name.mid(dot + 1).toLower());
 }
 
+bool IsTableRow(const QString &line) {
+	const auto trimmed = line.trimmed();
+	return trimmed.size() >= 2
+		&& trimmed.startsWith('|')
+		&& trimmed.endsWith('|');
+}
+
+bool IsTableSeparator(const QString &line) {
+	static const auto regex = QRegularExpression(
+		u"^\\s*\\|?(\\s*:?-{2,}:?\\s*\\|)+\\s*(:?-{2,}:?\\s*)?\\|?\\s*$"_q);
+	return IsTableRow(line) && regex.match(line).hasMatch();
+}
+
+QStringList TableCells(const QString &row) {
+	auto trimmed = row.trimmed();
+	if (trimmed.startsWith('|')) {
+		trimmed.remove(0, 1);
+	}
+	if (trimmed.endsWith('|') && !trimmed.endsWith(u"\\|"_q)) {
+		trimmed.chop(1);
+	}
+	auto result = QStringList();
+	auto cell = QString();
+	for (auto i = 0; i != trimmed.size(); ++i) {
+		if (trimmed[i] == '\\' && i + 1 < trimmed.size() && trimmed[i + 1] == '|') {
+			cell += u"\\|"_q;
+			++i;
+		} else if (trimmed[i] == '|') {
+			result.push_back(cell.trimmed());
+			cell.clear();
+		} else {
+			cell += trimmed[i];
+		}
+	}
+	result.push_back(cell.trimmed());
+	return result;
+}
+
+QStringList FormatTable(const QStringList &rows) {
+	auto cells = std::vector<QStringList>();
+	auto columns = 0;
+	for (const auto &row : rows) {
+		cells.push_back(TableCells(row));
+		columns = std::max(columns, int(cells.back().size()));
+	}
+	auto widths = std::vector<int>(columns, 3);
+	for (auto r = 0; r != int(rows.size()); ++r) {
+		if (IsTableSeparator(rows[r])) {
+			continue;
+		}
+		for (auto c = 0; c != int(cells[r].size()); ++c) {
+			widths[c] = std::max(widths[c], int(cells[r][c].size()));
+		}
+	}
+	auto result = QStringList();
+	for (auto r = 0; r != int(rows.size()); ++r) {
+		const auto separator = IsTableSeparator(rows[r]);
+		auto parts = QStringList();
+		for (auto c = 0; c != columns; ++c) {
+			const auto cell = (c < cells[r].size()) ? cells[r][c] : QString();
+			if (separator) {
+				const auto left = cell.startsWith(':');
+				const auto right = cell.endsWith(':') && cell.size() > 1;
+				const auto dashes = widths[c] - (left ? 1 : 0) - (right ? 1 : 0);
+				parts.push_back((left ? u":"_q : QString())
+					+ QString(std::max(dashes, 1), '-')
+					+ (right ? u":"_q : QString()));
+			} else {
+				parts.push_back(cell.leftJustified(widths[c], ' '));
+			}
+		}
+		result.push_back(u"| "_q + parts.join(u" | "_q) + u" |"_q);
+	}
+	return result;
+}
+
+QString EmptyTableRow(int columns) {
+	auto parts = QStringList();
+	for (auto c = 0; c != std::max(columns, 1); ++c) {
+		parts.push_back(QString());
+	}
+	return u"| "_q + parts.join(u" | "_q) + u" |"_q;
+}
+
+bool IsRuleLine(const QString &line) {
+	static const auto regex = QRegularExpression(
+		u"^\\s*([-*_])(\\s*\\1){2,}\\s*$"_q);
+	return regex.match(line).hasMatch();
+}
+
 std::optional<ImageEmbed> FindFileEmbed(const QString &line) {
 	static const auto regex = QRegularExpression(
 		u"!\\[\\[([^\\]|#]+\\.[A-Za-z0-9]{1,10})(?:\\|[^\\]]*)?\\]\\]"_q);

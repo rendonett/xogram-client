@@ -19,6 +19,7 @@
 #include "xogram/notes/notes_templates.h"
 #include "xogram/notes/notes_links.h"
 #include "xogram/notes/notes_markdown.h"
+#include "xogram/notes/notes_math.h"
 #include "xogram/notes/notes_reminders.h"
 #include "xogram/notes/notes_settings.h"
 
@@ -331,6 +332,22 @@ public:
 		hiddenFont.setPixelSize(1);
 		_tagHidden.setFont(hiddenFont);
 		_tagHidden.setForeground(Qt::transparent);
+		_table = QTextCharFormat();
+		_table.setFont(mono);
+		_tableHeader = _table;
+		_tableHeader.setFontWeight(QFont::Bold);
+		_tableHeader.setForeground(colors.heading);
+		_tablePipe = _table;
+		_tablePipe.setForeground(colors.sub);
+		_tablePipeHidden = _table;
+		_tablePipeHidden.setForeground(Qt::transparent);
+		_ruleHidden = QTextCharFormat();
+		_ruleHidden.setForeground(Qt::transparent);
+		_mathSource = QTextCharFormat();
+		_mathSource.setForeground(colors.sub);
+		auto mathFont = mono;
+		mathFont.setPixelSize(std::max(int(mono.pixelSize() * 0.85), 9));
+		_mathSource.setFont(mathFont);
 		rehighlight();
 	}
 
@@ -342,7 +359,14 @@ public:
 		const auto was = std::exchange(_activeBlock, block);
 		for (const auto number : { was, block }) {
 			const auto found = document->findBlockByNumber(number);
-			if (found.isValid() && found.text().contains('<')) {
+			if (!found.isValid()) {
+				continue;
+			}
+			const auto text = found.text();
+			if (text.contains('<')
+				|| text.contains('|')
+				|| text.contains('$')
+				|| IsRuleLine(text)) {
 				rehighlightBlock(found);
 			}
 		}
@@ -385,6 +409,17 @@ protected:
 			setCurrentBlockState(1);
 			return;
 		}
+		// $$ ... $$ over several lines: TeX, not Markdown.
+		const auto inMath = (previousBlockState() == 2);
+		if (text.trimmed() == u"$$"_q) {
+			setRange(0, length, _mathSource);
+			setCurrentBlockState(inMath ? 0 : 2);
+			return;
+		} else if (inMath) {
+			setRange(0, length, _mathSource);
+			setCurrentBlockState(2);
+			return;
+		}
 		setCurrentBlockState(0);
 
 		if (const auto m = heading.match(text); m.hasMatch()) {
@@ -393,8 +428,29 @@ protected:
 			setRange(0, level, _headingMarker[level - 1]);
 			return;
 		}
+		const auto active = (currentBlock().blockNumber() == _activeBlock);
 		if (rule.match(text).hasMatch()) {
-			setRange(0, length, _marker);
+			// Drawn as a line by the editor, the marks show when editing.
+			setRange(0, length, (active || !currentBlock().blockNumber())
+				? _marker
+				: _ruleHidden);
+			return;
+		}
+		if (IsTableRow(text)) {
+			if (IsTableSeparator(text)) {
+				setRange(0, length, active ? _tablePipe : _tagHidden);
+				return;
+			}
+			const auto next = currentBlock().next();
+			const auto header = next.isValid() && IsTableSeparator(next.text());
+			setRange(0, length, header ? _tableHeader : _table);
+			for (auto i = 0; i != length; ++i) {
+				if (text[i] == '|' && (i == 0 || text[i - 1] != '\\')) {
+					setRange(i, 1, active ? _tablePipe : _tablePipeHidden);
+				}
+			}
+			_covered.assign(length, false);
+			highlightInline(text);
 			return;
 		}
 		_covered.assign(length, false);
@@ -414,6 +470,11 @@ protected:
 			}
 		}
 		highlightInline(text);
+		if (!active && text.contains('$')) {
+			for (const auto &span : FindMath(text)) {
+				merge(span.from, span.length, _mathSource);
+			}
+		}
 	}
 
 private:
@@ -563,6 +624,12 @@ private:
 	QTextCharFormat _tag;
 	QTextCharFormat _tagHidden;
 	int _activeBlock = -1;
+	QTextCharFormat _table;
+	QTextCharFormat _tableHeader;
+	QTextCharFormat _tablePipe;
+	QTextCharFormat _tablePipeHidden;
+	QTextCharFormat _ruleHidden;
+	QTextCharFormat _mathSource;
 	std::vector<bool> _covered;
 	int _shift = 0;
 
@@ -864,6 +931,7 @@ public:
 		auto cursor = QTextCursor(document());
 		auto started = false;
 		auto inCode = false;
+		auto mathLines = std::optional<QStringList>(); // inside $$ ... $$
 		_updatingFormats = true;
 		for (auto block = document()->begin(); block.isValid(); block = block.next()) {
 			const auto text = block.text();
@@ -888,6 +956,21 @@ public:
 						margin = size.height() + 2 * st::notesImageSkip;
 						embeds.push_back({ block.blockNumber(), path, size });
 					}
+				} else if (const auto math = mathFor(block, text, mathLines)) {
+					const auto logical = math->size()
+						/ math->devicePixelRatio();
+					const auto size = QSize(
+						std::min(logical.width(), viewport()->width()),
+						logical.height() * std::min(
+							1.,
+							viewport()->width() / double(std::max(logical.width(), 1))));
+					margin = size.height() + 2 * st::notesImageSkip;
+					embeds.push_back({
+						.block = block.blockNumber(),
+						.size = size,
+						.math = *math,
+						.display = _mathDisplay,
+					});
 				} else if (const auto file = FindFileEmbed(text)) {
 					// Voice, video, documents: a card under the line.
 					const auto path = resolveImage(file->target);
@@ -963,6 +1046,7 @@ protected:
 	void paintEvent(QPaintEvent *e) override {
 		QTextEdit::paintEvent(e);
 		_imageRects.clear();
+		paintStructure(e->rect());
 		if (_embeds.empty()) {
 			return;
 		}
@@ -998,6 +1082,19 @@ protected:
 			const auto target = QRect(
 				QPoint(left, rect.y() + rect.height() + skip),
 				size);
+			if (!embed.math.isNull()) {
+				if (target.intersects(clip)) {
+					const auto centered = embed.display
+						? QRect(
+							rect.x() + (rect.width() - size.width()) / 2,
+							target.y(),
+							size.width(),
+							size.height())
+						: target;
+					p.drawImage(centered, embed.math);
+				}
+				continue;
+			}
 			if (embed.file) {
 				if (target.intersects(clip)) {
 					paintFileCard(p, target, embed);
@@ -1086,6 +1183,9 @@ protected:
 			&& suggestKey(key)) {
 			return;
 		}
+		if (!isReadOnly() && tableKey(e)) {
+			return;
+		}
 		if (mods == (Qt::ControlModifier | Qt::ShiftModifier)
 			&& key == Qt::Key_F
 			&& searchRequested) {
@@ -1167,6 +1267,275 @@ protected:
 
 private:
 	struct Embed;
+
+	// The formulas of a line (or of a $$ block ending on it), rendered.
+	std::optional<QImage> mathFor(
+			const QTextBlock &block,
+			const QString &text,
+			std::optional<QStringList> &lines) {
+		const auto trimmed = text.trimmed();
+		if (trimmed == u"$$"_q) {
+			if (!lines) {
+				lines = QStringList();
+				return std::nullopt;
+			}
+			const auto tex = lines->join(' ');
+			lines = std::nullopt;
+			if (tex.trimmed().isEmpty()) {
+				return std::nullopt;
+			}
+			_mathDisplay = true;
+			return renderMath(tex, true);
+		} else if (lines) {
+			lines->push_back(text);
+			return std::nullopt;
+		}
+		if (!text.contains('$')) {
+			return std::nullopt;
+		}
+		const auto spans = FindMath(text);
+		if (spans.empty()) {
+			return std::nullopt;
+		}
+		auto images = std::vector<QImage>();
+		auto display = false;
+		for (const auto &span : spans) {
+			images.push_back(renderMath(span.tex, span.display));
+			display = display || span.display;
+		}
+		_mathDisplay = (spans.size() == 1) && display;
+		if (images.size() == 1) {
+			return images.front();
+		}
+		const auto ratio = images.front().devicePixelRatio();
+		const auto gap = int(16 * ratio);
+		auto width = 0;
+		auto height = 0;
+		for (const auto &image : images) {
+			width += image.width() + gap;
+			height = std::max(height, image.height());
+		}
+		auto result = QImage(
+			QSize(width, height),
+			QImage::Format_ARGB32_Premultiplied);
+		result.fill(Qt::transparent);
+		auto p = QPainter(&result);
+		auto x = 0;
+		for (const auto &image : images) {
+			p.drawImage(QPoint(x, (height - image.height()) / 2), image);
+			x += image.width() + gap;
+		}
+		p.end();
+		result.setDevicePixelRatio(ratio);
+		return result;
+	}
+
+	QImage renderMath(const QString &tex, bool display) {
+		const auto color = palette().color(QPalette::Text);
+		const auto key = tex + QChar(display ? '1' : '0')
+			+ color.name() + QString::number(font().pixelSize());
+		if (const auto i = _mathCache.find(key); i != end(_mathCache)) {
+			return i->second;
+		}
+		auto font = this->font();
+		if (font.pixelSize() <= 0) {
+			font.setPixelSize(16);
+		}
+		auto image = RenderMath(
+			tex,
+			font,
+			color,
+			display,
+			devicePixelRatioF());
+		if (_mathCache.size() > 300) {
+			_mathCache.clear();
+		}
+		_mathCache.emplace(key, image);
+		return image;
+	}
+
+	// Lines (***) and the grid of tables, where the cursor isn't.
+	void paintStructure(QRect clip) {
+		auto p = QPainter(viewport());
+		auto hq = PainterHighQualityEnabler(p);
+		const auto layout = document()->documentLayout();
+		const auto shift = QPoint(
+			-horizontalScrollBar()->value(),
+			-verticalScrollBar()->value());
+		const auto active = textCursor().blockNumber();
+		const auto text = palette().color(QPalette::Text);
+		auto line = _imageBorder.isValid() ? _imageBorder : text;
+		if (!_imageBorder.isValid()) {
+			line.setAlpha(70);
+		}
+		auto header = text;
+		header.setAlpha(18);
+		const auto margin = document()->documentMargin();
+		auto inCode = false;
+		for (auto block = document()->begin(); block.isValid(); block = block.next()) {
+			const auto content = block.text();
+			const auto trimmed = content.trimmed();
+			if (trimmed.startsWith(u"```"_q) || trimmed.startsWith(u"~~~"_q)) {
+				inCode = !inCode;
+				continue;
+			}
+			if (inCode) {
+				continue;
+			}
+			const auto rule = IsRuleLine(content) && block.blockNumber() > 0;
+			const auto table = !rule && IsTableRow(content);
+			if (!rule && !table) {
+				continue;
+			}
+			const auto rect = layout->blockBoundingRect(block).translated(shift);
+			if (rect.bottom() < clip.top()) {
+				continue;
+			} else if (rect.top() > clip.bottom()) {
+				break;
+			}
+			const auto bottom = rect.y() + rect.height()
+				- block.blockFormat().bottomMargin();
+			if (rule) {
+				if (block.blockNumber() == active) {
+					continue;
+				}
+				auto pen = QPen(line, st::lineWidth * 2);
+				p.setPen(pen);
+				const auto y = rect.y() + (bottom - rect.y()) / 2.;
+				p.drawLine(
+					QPointF(rect.x() + margin, y),
+					QPointF(rect.x() + rect.width() - margin, y));
+				continue;
+			}
+			if (IsTableSeparator(content) || block.blockNumber() == active) {
+				continue;
+			}
+			// The x of every pipe: the middle of its character.
+			auto xs = std::vector<double>();
+			for (auto i = 0; i != content.size(); ++i) {
+				if (content[i] == '|' && (i == 0 || content[i - 1] != '\\')) {
+					auto cursor = QTextCursor(block);
+					cursor.setPosition(block.position() + i);
+					const auto left = cursorRect(cursor).x();
+					cursor.setPosition(block.position() + i + 1);
+					const auto right = cursorRect(cursor).x();
+					xs.push_back((left + right) / 2.);
+				}
+			}
+			if (xs.size() < 2) {
+				continue;
+			}
+			const auto top = rect.y();
+			const auto next = block.next();
+			const auto isHeader = next.isValid()
+				&& IsTableSeparator(next.text());
+			if (isHeader) {
+				p.fillRect(
+					QRectF(xs.front(), top, xs.back() - xs.front(), bottom - top),
+					header);
+			}
+			p.setPen(QPen(line, st::lineWidth));
+			for (const auto x : xs) {
+				p.drawLine(QPointF(x, top), QPointF(x, bottom));
+			}
+			const auto previous = block.previous();
+			if (!previous.isValid() || !IsTableRow(previous.text())) {
+				p.drawLine(QPointF(xs.front(), top), QPointF(xs.back(), top));
+			}
+			p.drawLine(QPointF(xs.front(), bottom), QPointF(xs.back(), bottom));
+		}
+	}
+
+	// Tab / Shift+Tab between cells, Enter at the end adds a row.
+	bool tableKey(QKeyEvent *e) {
+		const auto mods = e->modifiers() & ~Qt::KeypadModifier;
+		const auto key = e->key();
+		auto cursor = textCursor();
+		auto block = cursor.block();
+		if (!IsTableRow(block.text()) || cursor.hasSelection()) {
+			return false;
+		}
+		const auto pipes = [](const QString &text) {
+			auto result = std::vector<int>();
+			for (auto i = 0; i != text.size(); ++i) {
+				if (text[i] == '|' && (i == 0 || text[i - 1] != '\\')) {
+					result.push_back(i);
+				}
+			}
+			return result;
+		};
+		const auto goTo = [&](QTextBlock target, int pipe) {
+			const auto text = target.text();
+			auto at = pipe + 1;
+			if (at < text.size() && text[at] == ' ') {
+				++at;
+			}
+			auto moved = QTextCursor(target);
+			moved.setPosition(target.position() + std::min(at, int(text.size())));
+			setTextCursor(moved);
+		};
+		const auto addRow = [&](QTextBlock after) {
+			const auto columns = std::max(int(TableCells(after.text()).size()), 1);
+			auto insert = QTextCursor(after);
+			insert.movePosition(QTextCursor::EndOfBlock);
+			insert.insertText(u"\n"_q + EmptyTableRow(columns));
+			const auto added = after.next();
+			goTo(added, pipes(added.text()).front());
+		};
+		if ((key == Qt::Key_Tab && !mods)
+			|| (key == Qt::Key_Backtab)
+			|| (key == Qt::Key_Tab && mods == Qt::ShiftModifier)) {
+			const auto back = (key == Qt::Key_Backtab) || (mods & Qt::ShiftModifier);
+			const auto at = cursor.positionInBlock();
+			const auto list = pipes(block.text());
+			if (!back) {
+				for (auto i = 0; i + 1 < int(list.size()); ++i) {
+					if (list[i] >= at) {
+						goTo(block, list[i]);
+						return true;
+					}
+				}
+				auto next = block.next();
+				if (next.isValid() && IsTableSeparator(next.text())) {
+					next = next.next();
+				}
+				if (next.isValid() && IsTableRow(next.text())) {
+					goTo(next, pipes(next.text()).front());
+				} else {
+					addRow(block);
+				}
+			} else {
+				auto cell = -1;
+				for (auto i = int(list.size()) - 1; i >= 0; --i) {
+					if (list[i] < at - 1) {
+						cell = i;
+						break;
+					}
+				}
+				if (cell > 0) {
+					goTo(block, list[cell - 1]);
+				} else {
+					auto previous = block.previous();
+					if (previous.isValid() && IsTableSeparator(previous.text())) {
+						previous = previous.previous();
+					}
+					if (previous.isValid() && IsTableRow(previous.text())) {
+						const auto all = pipes(previous.text());
+						goTo(previous, all[std::max(int(all.size()) - 2, 0)]);
+					}
+				}
+			}
+			return true;
+		}
+		if ((key == Qt::Key_Return || key == Qt::Key_Enter)
+			&& !mods
+			&& cursor.atBlockEnd()) {
+			addRow(block);
+			return true;
+		}
+		return false;
+	}
+
 	void paintFileCard(QPainter &p, QRect rect, const Embed &embed) {
 		const auto fg = palette().color(QPalette::Text);
 		auto bg = fg;
@@ -1245,6 +1614,8 @@ private:
 		QSize size;
 		bool file = false;
 		QString name; // of a file, also while it is not there yet
+		QImage math; // rendered formulas of the line
+		bool display = false;
 	};
 	struct CachedImage {
 		qint64 modified = 0;
@@ -1297,6 +1668,8 @@ private:
 	base::flat_map<QString, CachedImage> _images;
 	QColor _imageBorder;
 	bool _updatingFormats = false;
+	bool _mathDisplay = false;
+	base::flat_map<QString, QImage> _mathCache;
 	bool _embedsQueued = false;
 
 	// Enter inside a list item starts the next item, on an empty item it
@@ -2897,6 +3270,8 @@ private:
 	void showCanvas(bool shown);
 	void newCanvas();
 	void toggleTasks(bool shown);
+	void formatTableLeft(int left, int now);
+	void insertBlock(const QString &text, int cursorBack);
 	void showVersions();
 	void exportNote(bool pdf);
 	void openToday();
@@ -3096,9 +3471,17 @@ Panel::Panel(
 	QObject::connect(
 		_editor->document(),
 		&QTextDocument::contentsChange,
-		[=](int, int removed, int added) {
+		[=](int position, int removed, int added) {
 			if (!_editor->updatingFormats() && (removed || added)) {
 				_editor->queueEmbeds();
+				// A header row depends on the separator under it.
+				const auto block = _editor->document()->findBlock(position);
+				if (IsTableRow(block.text()) && block.previous().isValid()) {
+					const auto previous = block.previous();
+					crl::on_main(this, [=] {
+						_highlighter->rehighlightBlock(previous);
+					});
+				}
 			}
 		});
 	QObject::connect(_editor, &QTextEdit::cursorPositionChanged, [=] {
@@ -3108,6 +3491,7 @@ Panel::Panel(
 			const auto left = std::exchange(_cursorBlock, block);
 			if (!_loading && left >= 0) {
 				normalizeReminder(left);
+				formatTableLeft(left, block);
 			}
 		}
 	});
@@ -3200,6 +3584,8 @@ Panel::Panel(
 	OpenRequests() | rpl::on_next([=] {
 		openRequested();
 	}, lifetime());
+
+
 
 
 
@@ -4386,6 +4772,25 @@ void Panel::showMoreMenu() {
 	if (hidden) {
 		_menu->addSeparator();
 	}
+	if (!_current.isEmpty() && !_editor->isReadOnly()) {
+		_menu->addAction(u"Insert a table"_q, crl::guard(this, [=] {
+			const auto table = FormatTable({
+				u"| Column 1 | Column 2 | Column 3 |"_q,
+				u"| --- | --- | --- |"_q,
+				EmptyTableRow(3),
+			}).join('\n');
+			// The cursor goes to the first cell of the empty row.
+			const auto lastRow = table.section('\n', -1);
+			insertBlock(table + u"\n"_q, int(lastRow.size()) - 2 + 1);
+		}), &st::notesIconFmtList);
+		_menu->addAction(u"Insert a formula"_q, crl::guard(this, [=] {
+			insertBlock(u"$$\n\n$$\n"_q, 4);
+		}), &st::notesIconFmtCode);
+		_menu->addAction(u"Insert a divider"_q, crl::guard(this, [=] {
+			insertBlock(u"\n---\n\n"_q, 0);
+		}), &st::notesIconFmtMore);
+		_menu->addSeparator();
+	}
 	_menu->addAction(
 		u"Today's note"_q,
 		crl::guard(this, [=] { openToday(); }),
@@ -4686,6 +5091,66 @@ void Panel::showVersions() {
 			saveNow();
 			_controller->showToast(u"Restored. Ctrl+Z brings the text back."_q);
 		})));
+}
+
+// Leaving a table lines its columns up.
+void Panel::formatTableLeft(int left, int now) {
+	const auto document = _editor->document();
+	auto block = document->findBlockByNumber(left);
+	if (!block.isValid() || !IsTableRow(block.text())) {
+		return;
+	}
+	auto first = block;
+	while (first.previous().isValid() && IsTableRow(first.previous().text())) {
+		first = first.previous();
+	}
+	auto last = block;
+	while (last.next().isValid() && IsTableRow(last.next().text())) {
+		last = last.next();
+	}
+	if (now >= first.blockNumber() && now <= last.blockNumber()) {
+		return; // still inside
+	}
+	auto rows = QStringList();
+	for (auto b = first; b.isValid(); b = b.next()) {
+		rows.push_back(b.text());
+		if (b == last) {
+			break;
+		}
+	}
+	const auto formatted = FormatTable(rows);
+	if (formatted == rows) {
+		return;
+	}
+	const auto from = first.position();
+	const auto till = last.position() + last.length() - 1;
+	const auto text = formatted.join('\n');
+	const auto delta = int(text.size()) - (till - from);
+	auto keep = _editor->textCursor();
+	const auto position = keep.position();
+	auto edit = QTextCursor(document);
+	edit.setPosition(from);
+	edit.setPosition(till, QTextCursor::KeepAnchor);
+	edit.insertText(text);
+	keep.setPosition((position >= till) ? (position + delta) : position);
+	_editor->setTextCursor(keep);
+}
+
+void Panel::insertBlock(const QString &text, int cursorBack) {
+	if (_current.isEmpty() || _editor->isReadOnly()) {
+		return;
+	}
+	auto cursor = _editor->textCursor();
+	cursor.beginEditBlock();
+	if (!cursor.block().text().trimmed().isEmpty()) {
+		cursor.movePosition(QTextCursor::EndOfBlock);
+		cursor.insertText(u"\n"_q);
+	}
+	cursor.insertText(text);
+	cursor.endEditBlock();
+	cursor.setPosition(cursor.position() - cursorBack);
+	_editor->setTextCursor(cursor);
+	_editor->setFocus();
 }
 
 void Panel::openToday() {

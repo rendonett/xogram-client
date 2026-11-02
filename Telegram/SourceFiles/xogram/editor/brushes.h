@@ -140,6 +140,10 @@ private:
 // Gaussian-like blur of a premultiplied image, radius in pixels.
 [[nodiscard]] QImage BlurImage(QImage image, int radius);
 
+// The color a preview is drawn with: black on white, so every brush reads
+// the same; brushes that change colors get one their changes show on.
+[[nodiscard]] QColor PreviewColorFor(const BrushPreset &brush);
+
 // Small preview of a brush stroke, for the library.
 [[nodiscard]] QImage BrushPreview(
 	const BrushPreset &brush,

@@ -20,6 +20,16 @@ struct ImageEmbed {
 };
 [[nodiscard]] bool IsImageName(const QString &name);
 [[nodiscard]] std::optional<ImageEmbed> FindImageEmbed(const QString &line);
+
+// Tables: "| a | b |" rows, "| --- | :-: |" under the header.
+[[nodiscard]] bool IsTableRow(const QString &line);
+[[nodiscard]] bool IsTableSeparator(const QString &line);
+[[nodiscard]] QStringList TableCells(const QString &row);
+// Pads the cells so the pipes line up (in a monospace font).
+[[nodiscard]] QStringList FormatTable(const QStringList &rows);
+[[nodiscard]] QString EmptyTableRow(int columns);
+// "***", "---", "___" alone on a line.
+[[nodiscard]] bool IsRuleLine(const QString &line);
 // ![[voice.ogg]], ![[clip.mp4]], ![[paper.pdf]]: shown as a file card.
 [[nodiscard]] std::optional<ImageEmbed> FindFileEmbed(const QString &line);
 [[nodiscard]] QStringList ImageEmbeds(const QString &markdown);

@@ -155,6 +155,8 @@ set(xogram_files
         xogram/notes/notes_links.cpp
         xogram/notes/notes_links.h
         xogram/notes/notes_markdown.cpp
+        xogram/notes/notes_math.cpp
+        xogram/notes/notes_math.h
         xogram/notes/notes_markdown.h
         xogram/notes/notes_notify.cpp
         xogram/notes/notes_notify.h

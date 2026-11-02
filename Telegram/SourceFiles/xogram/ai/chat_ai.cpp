@@ -12,6 +12,7 @@
 #include "data/data_session.h"
 #include "data/data_thread.h"
 #include "history/history.h"
+#include "lang/lang_instance.h"
 #include "history/history_item.h"
 #include "history/view/history_view_element.h"
 #include "main/main_session.h"
@@ -53,8 +54,17 @@ struct Request {
 	Fn<void(QString)> apply;
 };
 
+// The language of Telegram's interface (its base for custom packs).
 [[nodiscard]] QString MyLanguage() {
-	return QLocale::languageToString(QLocale::system().language());
+	auto id = Lang::GetInstance().baseId();
+	if (id.isEmpty()) {
+		id = Lang::GetInstance().id();
+	}
+	id = id.section('-', 0, 0).section('_', 0, 0);
+	const auto language = QLocale(id).language();
+	return (language == QLocale::C || language == QLocale::AnyLanguage)
+		? u"English"_q
+		: QLocale::languageToString(language);
 }
 
 [[nodiscard]] QString MediaLabel(not_null<HistoryItem*> item) {
@@ -466,7 +476,7 @@ void AttachToField(
 		add(u"make it polite"_q, u"Make it polite and friendly."_q);
 		add(u"make it formal"_q, u"Rewrite it in a formal, business tone."_q);
 		add(u"translate to English"_q, u"Translate it into English."_q);
-		if (QLocale::system().language() != QLocale::English) {
+		if (MyLanguage() != u"English"_q) {
 			add(u"translate to "_q + MyLanguage(), u"Translate it into %1."_q
 				.arg(MyLanguage()));
 		}

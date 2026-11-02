@@ -1039,7 +1039,7 @@ void Studio::fillBrushes(not_null<Ui::VerticalLayout*> content) {
 			auto pen = BrushPreset();
 			pen.hardness = 1.;
 			pen.spacing = 0.04;
-			return BrushPreview(pen, size, color, background);
+			return BrushPreview(pen, size, PreviewColorFor(pen), background);
 		},
 		.click = [=] { selectBrush(std::nullopt); },
 		.selected = !active,
@@ -1051,7 +1051,11 @@ void Studio::fillBrushes(not_null<Ui::VerticalLayout*> content) {
 		tiles.push_back({
 			.caption = brush.builtin ? brush.name : (u"★ "_q + brush.name),
 			.image = [=](QSize size) {
-				return BrushPreview(brush, size, color, background);
+				return BrushPreview(
+					brush,
+					size,
+					PreviewColorFor(brush),
+					background);
 			},
 			.click = [=] { selectBrush(brush); },
 			.selected = (brush.id == activeId),
@@ -1096,7 +1100,11 @@ void Studio::fillBrushEditor(not_null<Ui::VerticalLayout*> content) {
 	const auto color = _callbacks.color ? _callbacks.color() : Qt::white;
 	const auto preview = content->add(object_ptr<Preview>(content, [=](QSize size) {
 		return _editing
-			? BrushPreview(*_editing, size, color, QColor(250, 250, 250))
+			? BrushPreview(
+				*_editing,
+				size,
+				PreviewColorFor(*_editing),
+				QColor(250, 250, 250))
 			: QImage();
 	}), style::margins(0, 0, 0, Px(8)));
 	const auto changed = [=] {
@@ -1605,7 +1613,11 @@ void Studio::fillCatalog(not_null<Ui::VerticalLayout*> content) {
 		tiles.push_back({
 			.caption = (added ? u"✓ "_q : QString()) + brush->name + author,
 			.image = [=](QSize size) {
-				return BrushPreview(preset, size, color, QColor(250, 250, 250));
+				return BrushPreview(
+					preset,
+					size,
+					PreviewColorFor(preset),
+					QColor(250, 250, 250));
 			},
 			.click = [=] {
 				auto copy = preset;
@@ -2107,11 +2119,6 @@ void Studio::fillAnimation(
 				ExportSticker(_callbacks.show, false);
 			}
 		}, true },
-		{ u"Send to a chat…"_q, [=] {
-			if (_callbacks.show) {
-				ExportSticker(_callbacks.show, true);
-			}
-		} },
 	}), style::margins(0, Px(2), 0, Px(4)));
 	content->add(object_ptr<Label>(
 		content,

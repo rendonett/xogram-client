@@ -1057,6 +1057,19 @@ QImage BlurImage(QImage image, int radius) {
 	return Blur(std::move(image), radius);
 }
 
+QColor PreviewColorFor(const BrushPreset &brush) {
+	if (brush.rainbow > 0.) {
+		return QColor(235, 64, 80);
+	} else if (brush.hueJitter > 5.
+		|| brush.saturationJitter > 0.1
+		|| brush.valueJitter > 0.2) {
+		return QColor(64, 132, 240);
+	} else if (brush.glow > 0.) {
+		return QColor(30, 190, 255);
+	}
+	return QColor(24, 24, 28);
+}
+
 QImage BrushPreview(
 		const BrushPreset &brush,
 		QSize size,
