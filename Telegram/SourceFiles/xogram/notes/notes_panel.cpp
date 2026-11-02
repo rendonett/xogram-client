@@ -3979,13 +3979,15 @@ void Panel::newDrawing() {
 		return;
 	}
 	OpenDrawing(this, _controller, BlankCanvas(), crl::guard(this, [=](
-			QImage image) {
+			DrawingResult result) {
 		const auto name = saveAttachment(
 			u"Drawing %1.png"_q.arg(
 				QDateTime::currentDateTime().toString(
 					u"yyyy-MM-dd HHmmss"_q)),
-			image);
+			result.picture);
 		if (!name.isEmpty()) {
+			const auto path = Absolute(Join(attachmentsDir(), name));
+			SaveDrawing(DrawingProjectPath(Folder(), path), path, result);
 			insertEmbeds({ name });
 		}
 	}));
@@ -3998,18 +4000,20 @@ void Panel::editDrawing(const QString &path) {
 	if (image.isNull()) {
 		return;
 	}
+	const auto project = DrawingProjectPath(Folder(), path);
 	OpenDrawing(this, _controller, std::move(image), crl::guard(this, [=](
-			QImage result) {
+			DrawingResult result) {
 		auto file = QSaveFile(path);
 		const auto format = QFileInfo(path).suffix().toLower().toUtf8();
 		if (file.open(QIODevice::WriteOnly)
-			&& result.save(&file, format.constData())
+			&& result.picture.save(&file, format.constData())
 			&& file.commit()) {
 			_editor->dropImageCache(path);
+			SaveDrawing(project, path, result);
 		} else {
 			_controller->showToast(u"Could not save the picture."_q);
 		}
-	}));
+	}), project);
 }
 
 void Panel::showImageMenu(const QString &path, QPoint global) {

@@ -20,6 +20,8 @@ public:
 		QPainter *p,
 		const QStyleOptionGraphicsItem *option,
 		QWidget *widget) override;
+	// xogram: for saving the drawing project.
+	[[nodiscard]] const QPixmap &xogramPixmap() const { return _pixmap; }
 protected:
 	void performFlip() override;
 	std::shared_ptr<ItemBase> duplicate(ItemBase::Data data) const override;

@@ -120,6 +120,8 @@ set(xogram_files
         xogram/editor/layers.h
         xogram/editor/studio.cpp
         xogram/editor/studio.h
+        xogram/editor/project.cpp
+        xogram/editor/project.h
         xogram/editor/shortcuts.cpp
         xogram/editor/shortcuts.h
         xogram/editor/tools.cpp

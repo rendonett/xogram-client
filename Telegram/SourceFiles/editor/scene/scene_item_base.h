@@ -108,6 +108,7 @@ public:
 	void restore(SaveState state) override;
 
 	void xogramDuplicate() { actionDuplicate(); } // the select tool
+	[[nodiscard]] QRectF xogramContentRect() const { return contentRect(); }
 protected:
 	enum HandleType {
 		None,

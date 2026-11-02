@@ -29,6 +29,10 @@ public:
 	int type() const override;
 
 	[[nodiscard]] QColor color() const;
+	// xogram: for saving the drawing project.
+	[[nodiscard]] ShapeType xogramShape() const { return _shape; }
+	[[nodiscard]] float64 xogramStrokeWidth() const { return _strokeWidth; }
+	[[nodiscard]] bool xogramFill() const { return _fill; }
 	void setColor(const QColor &color);
 	void setStrokeWidth(float64 width);
 	void setBend(float64 bend);
