@@ -46,7 +46,9 @@ from . import ed25519, native, schema
 
 # Public keys (hex) of the catalog maintainers. Signed files are listed; while this is empty
 # (and sources.json adds none) the catalog trusts chat admins as before.
-TRUSTED_KEYS: list[str] = []
+TRUSTED_KEYS: list[str] = [
+    "5988625dc44be83d8c6e53b75fe02c41e94cdfda8788fe75f4d1a926f689d2fd",  # the maintainer
+]
 SIG_RE = re.compile(r"xosig:([0-9a-f]{64}):([A-Za-z0-9+/=]{80,100})")
 SIG_CONTEXT = b"xogram-catalog-v1:"
 
