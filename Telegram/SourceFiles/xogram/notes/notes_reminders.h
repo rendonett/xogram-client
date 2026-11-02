@@ -70,4 +70,12 @@ using EditHandler = Fn<bool(
 	const QString &after)>;
 void SetReminderEditHandler(EditHandler handler);
 
+// Replaces one line of a note: through the open editor if it shows the
+// note, in the file otherwise (found again by its text if it moved).
+void EditNoteLine(
+	const QString &rel,
+	int line,
+	const QString &before,
+	const QString &after);
+
 } // namespace Xogram::Notes

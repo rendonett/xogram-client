@@ -149,6 +149,10 @@ set(xogram_files
         xogram/notes/notes_reminders.cpp
         xogram/notes/notes_reminders.h
         xogram/notes/notes_settings.cpp
+        xogram/notes/notes_tasks.cpp
+        xogram/notes/notes_tasks.h
+        xogram/notes/notes_templates.cpp
+        xogram/notes/notes_templates.h
         xogram/notes/notes_settings.h
 )
 

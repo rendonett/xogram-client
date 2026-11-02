@@ -9,6 +9,8 @@
 #include "xogram/notes/notes_clip.h"
 #include "xogram/notes/notes_drawing.h"
 #include "xogram/notes/notes_graph.h"
+#include "xogram/notes/notes_tasks.h"
+#include "xogram/notes/notes_templates.h"
 #include "xogram/notes/notes_links.h"
 #include "xogram/notes/notes_markdown.h"
 #include "xogram/notes/notes_reminders.h"
@@ -818,6 +820,8 @@ public:
 	Fn<bool(int key)> suggestKey; // true if the link suggestions took it
 	Fn<void()> searchRequested;
 	Fn<void()> graphRequested;
+	Fn<void()> todayRequested;
+	Fn<void()> tasksRequested;
 
 	void load(const QString &text) {
 		setPlainText(text);
@@ -1085,6 +1089,18 @@ protected:
 			&& key == Qt::Key_G
 			&& graphRequested) {
 			graphRequested();
+			return;
+		}
+		if (mods == (Qt::ControlModifier | Qt::ShiftModifier)
+			&& key == Qt::Key_D
+			&& todayRequested) {
+			todayRequested();
+			return;
+		}
+		if (mods == (Qt::ControlModifier | Qt::ShiftModifier)
+			&& key == Qt::Key_T
+			&& tasksRequested) {
+			tasksRequested();
 			return;
 		}
 		if (e->matches(QKeySequence::Save)) {
@@ -2856,6 +2872,13 @@ private:
 	base::unique_qptr<AiPanel> _ai;
 	object_ptr<ToolButton> _graphButton = { nullptr };
 	base::unique_qptr<GraphView> _graph;
+	base::unique_qptr<TasksView> _tasks;
+	void toggleTasks(bool shown);
+	void openToday();
+	void showNewMenu(QPoint global);
+	void insertTemplate();
+	void newFromTemplate();
+	void chooseTemplate(Fn<void(QString rel)> chosen);
 
 	// Search sidebar, [[link]] suggestions.
 	void setSearchMode(bool enabled, const QString &query = QString());
@@ -2943,6 +2966,14 @@ Panel::Panel(
 	_treeToggle->setClickedCallback([=] { setTreeShown(!treeShown()); });
 	_new->setClickedCallback([=] { newNote(); });
 	_treeNew->setClickedCallback([=] { newNote(); });
+	for (const auto button : { _new.data(), _treeNew.data() }) {
+		button->events() | rpl::filter([](not_null<QEvent*> e) {
+			return (e->type() == QEvent::ContextMenu);
+		}) | rpl::on_next([=](not_null<QEvent*> e) {
+			showNewMenu(static_cast<QContextMenuEvent*>(e.get())->globalPos());
+		}, button->lifetime());
+		button->setToolTip(u"New note (right click: today, from a template)"_q);
+	}
 	_emptyNote->setClickedCallback([=] { newNote(); });
 	_treeNewFolder->setClickedCallback([=] { newFolder(); });
 	_emptyFolder->setClickedCallback([=] { newFolder(); });
@@ -3026,6 +3057,8 @@ Panel::Panel(
 	};
 	_editor->searchRequested = [=] { setSearchMode(true); };
 	_editor->graphRequested = [=] { toggleGraph(true); };
+	_editor->todayRequested = [=] { openToday(); };
+	_editor->tasksRequested = [=] { toggleTasks(true); };
 	QObject::connect(_editor, &QTextEdit::cursorPositionChanged, [=] {
 		updateSuggest();
 	});
@@ -3136,6 +3169,7 @@ Panel::Panel(
 	OpenRequests() | rpl::on_next([=] {
 		openRequested();
 	}, lifetime());
+
 
 	SetAppendHandler([=](const QString &rel, const QString &markdown) {
 		return appendClip(rel, markdown);
@@ -3296,6 +3330,9 @@ void Panel::applyAppearance() {
 	if (_graph) {
 		_graph->setColors(graphColors());
 	}
+	if (_tasks) {
+		_tasks->setColors(graphColors());
+	}
 	_graphButton->setColors(_colors.sub, _colors.fg, _colors.rowOver);
 	_treeToggle->setActive(treeShown());
 	_emptyNote->setColors(
@@ -3400,6 +3437,13 @@ void Panel::updateGeometries() {
 	if (_graph && !_graph->isHidden()) {
 		_graph->setGeometry(contentX, header, contentWidth, height() - header);
 		_graph->raise();
+		if (aiShown) {
+			_ai->raise();
+		}
+	}
+	if (_tasks && !_tasks->isHidden()) {
+		_tasks->setGeometry(contentX, header, contentWidth, height() - header);
+		_tasks->raise();
 		if (aiShown) {
 			_ai->raise();
 		}
@@ -4203,6 +4247,21 @@ void Panel::showMoreMenu() {
 	if (hidden) {
 		_menu->addSeparator();
 	}
+	_menu->addAction(
+		u"Today's note"_q,
+		crl::guard(this, [=] { openToday(); }),
+		&st::menuIconSchedule);
+	const auto tasksOpen = _tasks && !_tasks->isHidden();
+	_menu->addAction(
+		tasksOpen ? u"Close the tasks"_q : u"All tasks"_q,
+		crl::guard(this, [=] { toggleTasks(!tasksOpen); }),
+		&st::notesIconFmtChecklist);
+	if (!_current.isEmpty()) {
+		_menu->addAction(
+			u"Insert template…"_q,
+			crl::guard(this, [=] { insertTemplate(); }),
+			&st::menuIconAddToFolder);
+	}
 	const auto graphOpen = _graph && !_graph->isHidden();
 	_menu->addAction(
 		graphOpen ? u"Close the graph"_q : u"Graph view"_q,
@@ -4240,6 +4299,142 @@ GraphColors Panel::graphColors() const {
 	};
 }
 
+void Panel::toggleTasks(bool shown) {
+	if (!shown) {
+		if (_tasks) {
+			_tasks->hide();
+			if (!_current.isEmpty()) {
+				_editor->setFocus();
+			}
+		}
+		updateGeometries();
+		return;
+	}
+	saveNow();
+	if (_graph && !_graph->isHidden()) {
+		_graph->hide();
+	}
+	if (!_tasks) {
+		_tasks = base::make_unique_q<TasksView>(this, TasksView::Callbacks{
+			.textOf = [=](const QString &rel) { return textOf(rel); },
+			.open = crl::guard(this, [=](QString rel, int line) {
+				toggleTasks(false);
+				if (Inside(rel) && QFile::exists(Absolute(rel))) {
+					open(rel);
+					goToLine(line);
+					crl::on_main(this, [=] { goToLine(line); });
+				}
+			}),
+			.toggle = crl::guard(this, [=](const Task &task, bool done) {
+				EditNoteLine(task.rel, task.line, task.raw, ToggledTask(
+					task.raw,
+					done));
+				_textCache.remove(task.rel);
+			}),
+			.close = crl::guard(this, [=] { toggleTasks(false); }),
+		});
+		_tasks->setColors(graphColors());
+	}
+	_tasks->reload();
+	_tasks->show();
+	updateGeometries();
+	_tasks->setFocus();
+}
+
+void Panel::openToday() {
+	const auto rel = EnsureDailyNote(QDate::currentDate());
+	if (rel.isEmpty()) {
+		_controller->showToast(u"Could not create today's note."_q);
+		return;
+	}
+	toggleTasks(false);
+	toggleGraph(false);
+	_tree->refresh();
+	open(rel);
+	_editor->setFocus();
+}
+
+void Panel::showNewMenu(QPoint global) {
+	_menu = base::make_unique_q<Ui::PopupMenu>(
+		this,
+		st::popupMenuWithIcons);
+	_menu->addAction(u"New note"_q, crl::guard(this, [=] {
+		newNote();
+	}), &st::menuIconEdit);
+	_menu->addAction(u"Today's note"_q, crl::guard(this, [=] {
+		openToday();
+	}), &st::menuIconSchedule);
+	_menu->addAction(u"New from template…"_q, crl::guard(this, [=] {
+		newFromTemplate();
+	}), &st::menuIconAddToFolder);
+	_menu->popup(global);
+}
+
+void Panel::chooseTemplate(Fn<void(QString rel)> chosen) {
+	auto templates = Templates();
+	if (templates.isEmpty()) {
+		templates = CreateExampleTemplates();
+		_tree->refresh();
+		if (templates.isEmpty()) {
+			_controller->showToast(u"Put notes into the \"%1\" folder to use "
+				"them as templates."_q.arg(TemplatesFolder()));
+			return;
+		}
+		_controller->showToast(u"Created example templates in \"%1\": edit "
+			"them or add your own."_q.arg(TemplatesFolder()));
+	}
+	_menu = base::make_unique_q<Ui::PopupMenu>(
+		this,
+		st::popupMenuWithIcons);
+	for (const auto &rel : templates) {
+		_menu->addAction(Title(rel), crl::guard(this, [=] {
+			chosen(rel);
+		}), &st::menuIconEdit);
+	}
+	_menu->popup(QCursor::pos());
+}
+
+void Panel::insertTemplate() {
+	if (_current.isEmpty()) {
+		return;
+	}
+	chooseTemplate([=](QString rel) {
+		const auto text = ApplyTemplate(
+			textOf(rel),
+			Title(_current),
+			QDateTime::currentDateTime());
+		_editor->textCursor().insertText(text);
+		_editor->setFocus();
+	});
+}
+
+void Panel::newFromTemplate() {
+	chooseTemplate([=](QString templ) {
+		const auto dir = targetDir();
+		const auto rel = Join(
+			dir,
+			UniqueName(dir, Title(templ), kNoteExtension));
+		if (!Inside(rel)) {
+			return;
+		}
+		const auto path = Absolute(rel);
+		QDir().mkpath(QFileInfo(path).absolutePath());
+		auto file = QFile(path);
+		if (!file.open(QIODevice::WriteOnly)) {
+			return;
+		}
+		file.write(ApplyTemplate(
+			textOf(templ),
+			Title(rel),
+			QDateTime::currentDateTime()).toUtf8());
+		file.close();
+		_tree->refresh();
+		open(rel);
+		_title->setFocus();
+		_title->selectAll();
+	});
+}
+
 void Panel::toggleGraph(bool shown) {
 	if (!shown) {
 		if (_graph) {
@@ -4250,6 +4445,9 @@ void Panel::toggleGraph(bool shown) {
 		}
 		updateGeometries();
 		return;
+	}
+	if (_tasks && !_tasks->isHidden()) {
+		_tasks->hide();
 	}
 	if (!_graph) {
 		saveNow();

@@ -175,6 +175,13 @@ private:
 	void fire(std::vector<Reminder> due);
 	void notify(const Reminder &reminder, bool missed);
 	void edit(const Reminder &reminder, QString after);
+public:
+	void editLine(
+		const QString &rel,
+		int line,
+		const QString &raw,
+		const QString &after);
+private:
 	void snooze(const Reminder &reminder);
 	void markDone(const Reminder &reminder);
 
@@ -465,6 +472,19 @@ void Scheduler::markDone(const Reminder &reminder) {
 }
 
 void Scheduler::edit(const Reminder &reminder, QString after) {
+	editLine(reminder.rel, reminder.line, reminder.raw, after);
+}
+
+void Scheduler::editLine(
+		const QString &rel,
+		int line,
+		const QString &raw,
+		const QString &after) {
+	struct {
+		QString rel;
+		int line = 0;
+		QString raw;
+	} reminder{ rel, line, raw };
 	if (after == reminder.raw) {
 		return;
 	}
@@ -849,6 +869,14 @@ rpl::producer<> OpenRequests() {
 
 void SetReminderEditHandler(EditHandler handler) {
 	Instance().setEditHandler(std::move(handler));
+}
+
+void EditNoteLine(
+		const QString &rel,
+		int line,
+		const QString &before,
+		const QString &after) {
+	Instance().editLine(rel, line, before, after);
 }
 
 } // namespace Xogram::Notes
