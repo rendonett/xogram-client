@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // xogram includes
 #include "xogram/editor/brushes.h"
+#include "xogram/editor/tools.h"
 
 class QGraphicsSceneMouseEvent;
 
@@ -110,6 +111,13 @@ private:
 	Xogram::EditorExt::StrokeRenderer _custom;
 	std::optional<Xogram::EditorExt::BrushPreset> _customBrush;
 	int _customIndex = 0;
+
+	// xogram: stabilizer and symmetry.
+	[[nodiscard]] QRectF xogramMirrored(QRectF rect) const;
+	void xogramPaintPixmap(QPainter *p);
+	[[nodiscard]] QPixmap xogramMirror(QPixmap piece, QPointF &position) const;
+	Xogram::EditorExt::Stabilizer _stabilizer;
+	std::vector<QTransform> _symmetry;
 
 };
 

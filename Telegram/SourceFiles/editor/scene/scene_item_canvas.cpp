@@ -385,6 +385,10 @@ void ItemCanvas::handleMousePressEvent(
 	_contentRect = QRectF(_lastPoint, _lastPoint) + _brushMargins;
 	_drawing = true;
 	_dragging = false;
+	_stabilizer.begin(_lastPoint, _zoom);
+	_symmetry = scene()
+		? Xogram::EditorExt::SymmetryTransforms(scene()->sceneRect())
+		: std::vector<QTransform>();
 	_customBrush = std::nullopt;
 	if (_brushData.tool == Brush::Tool::Pen) {
 		if (const auto custom = Xogram::EditorExt::ActiveBrush()) {
@@ -414,16 +418,20 @@ void ItemCanvas::handleMouseMoveEvent(
 		}
 		_dragging = true;
 	}
-	const auto scenePos = e->scenePos();
-	if (!IsValidPoint(scenePos)) {
+	if (!IsValidPoint(e->scenePos())) {
 		return;
 	}
+	const auto filtered = _stabilizer.add(e->scenePos());
+	if (!filtered) {
+		return;
+	}
+	const auto scenePos = *filtered;
 	const auto now = crl::now();
 	addStrokePoint(scenePos, now);
 	_lastPoint = scenePos;
 	if (_currentStroke.size() - _lastRenderedIndex >= 3) {
 		drawIncrementalStroke();
-		update(_rectToUpdate);
+		update(xogramMirrored(_rectToUpdate));
 	}
 }
 
@@ -433,13 +441,21 @@ void ItemCanvas::handleMouseReleaseEvent(
 		return;
 	}
 	_drawing = false;
+	if (_dragging) {
+		const auto now = crl::now();
+		for (const auto &point : _stabilizer.finish()) {
+			addStrokePoint(point, now);
+		}
+	} else {
+		(void)_stabilizer.finish();
+	}
 	drawIncrementalStroke();
 	drawArrowHead();
 	const auto custom = customBrushActive();
 	if (custom) {
 		_rectToUpdate |= _custom.finishSingle(); // a click stamps once
 	}
-	update(_rectToUpdate);
+	update(xogramMirrored(_rectToUpdate));
 	if (((_currentStroke.size() >= 2) || custom) && _contentRect.isValid()) {
 		const auto scaledContentRect = QRectF(
 			_contentRect.x() * style::DevicePixelRatio(),
@@ -457,9 +473,13 @@ void ItemCanvas::handleMouseReleaseEvent(
 			composition = Xogram::EditorExt::CompositionFor(
 				_customBrush->blend);
 		}
+		auto position = _contentRect.topLeft();
+		if (!_symmetry.empty()) {
+			pixmap = xogramMirror(std::move(pixmap), position);
+		}
 		_grabContentRequests.fire({
 			.pixmap = std::move(pixmap),
-			.position = _contentRect.topLeft(),
+			.position = position,
 			.clear = (_brushData.tool == Brush::Tool::Eraser),
 			.blur = (_brushData.tool == Brush::Tool::Blur),
 			.composition = composition,
@@ -471,8 +491,45 @@ void ItemCanvas::handleMouseReleaseEvent(
 	_lastRenderedIndex = 0;
 	_lastPointTime = 0;
 	_currentPath = QPainterPath();
+	_symmetry.clear();
 	clearPixmap();
 	update();
+}
+
+QRectF ItemCanvas::xogramMirrored(QRectF rect) const {
+	auto result = rect;
+	for (const auto &transform : _symmetry) {
+		result |= transform.mapRect(rect);
+	}
+	return result;
+}
+
+QPixmap ItemCanvas::xogramMirror(QPixmap piece, QPointF &position) const {
+	const auto ratio = style::DevicePixelRatio();
+	const auto source = QRectF(position, piece.size() / double(ratio));
+	auto area = xogramMirrored(source);
+	if (const auto current = scene()) {
+		area &= current->sceneRect();
+	}
+	area = QRectF(area.toAlignedRect());
+	if (area.isEmpty()) {
+		return piece;
+	}
+	auto result = QPixmap((area.size() * ratio).toSize());
+	result.setDevicePixelRatio(ratio);
+	result.fill(Qt::transparent);
+	auto p = QPainter(&result);
+	p.setRenderHint(QPainter::SmoothPixmapTransform);
+	const auto origin = QTransform::fromTranslate(-area.x(), -area.y());
+	p.setTransform(origin);
+	p.drawPixmap(source.topLeft(), piece);
+	for (const auto &transform : _symmetry) {
+		p.setTransform(transform * origin);
+		p.drawPixmap(source.topLeft(), piece);
+	}
+	p.end();
+	position = area.topLeft();
+	return result;
 }
 
 void ItemCanvas::paint(
@@ -480,6 +537,19 @@ void ItemCanvas::paint(
 		const QStyleOptionGraphicsItem *,
 		QWidget *) {
 	p->fillRect(_rectToUpdate, Qt::transparent);
+	// xogram: the copies of a symmetric stroke.
+	for (const auto &transform : _symmetry) {
+		p->save();
+		p->setTransform(transform, true);
+		p->setRenderHint(QPainter::SmoothPixmapTransform);
+		xogramPaintPixmap(p);
+		p->restore();
+	}
+	xogramPaintPixmap(p);
+	_rectToUpdate = QRectF();
+}
+
+void ItemCanvas::xogramPaintPixmap(QPainter *p) {
 	if (_brushData.tool == Brush::Tool::Eraser) {
 		p->save();
 		p->setOpacity(st::photoEditorEraserPreviewOpacity);
@@ -500,7 +570,6 @@ void ItemCanvas::paint(
 	} else {
 		p->drawPixmap(0, 0, _pixmap);
 	}
-	_rectToUpdate = QRectF();
 }
 
 rpl::producer<ItemCanvas::Content> ItemCanvas::grabContentRequests() const {
@@ -520,6 +589,8 @@ bool ItemCanvas::collidesWithPath(
 }
 
 void ItemCanvas::cancelDrawing() {
+	(void)_stabilizer.finish();
+	_symmetry.clear();
 	_custom.end();
 	_customBrush = std::nullopt;
 	_drawing = false;

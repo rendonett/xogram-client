@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // xogram includes
 #include "xogram/editor/color_panel.h"
+#include "xogram/editor/shortcuts.h"
 #include "xogram/editor/studio.h"
 #include "xogram/editor/tools.h"
 
@@ -483,6 +484,7 @@ ColorPicker::ColorPicker(
 
 ColorPicker::~ColorPicker() {
 	Xogram::EditorExt::SetStudioOpener(nullptr);
+	Xogram::EditorExt::SetPickerCommands({});
 	Xogram::EditorExt::SetCanvasTool(Xogram::EditorExt::CanvasTool::None);
 }
 
@@ -570,6 +572,33 @@ void ColorPicker::xogramInit() {
 		}, _toolButtons[0]->lifetime());
 	}
 	xogramInitTools();
+	SetPickerCommands({
+		.tool = [=](Brush::Tool tool) {
+			_toolClicks.fire({});
+			SetCanvasTool(CanvasTool::None);
+			setTool(tool);
+		},
+		.size = [=](int steps) {
+			_brush.sizeRatio = std::clamp(
+				_brush.sizeRatio + steps * 0.05,
+				0.,
+				1.);
+			storeCurrentBrush();
+			updateSizeControlPositionFromRatio(true);
+			_sizeControl->update();
+			_saveBrushRequests.fire_copy(_brush);
+			ShowEditorHint(u"Size %1%"_q.arg(
+				int(std::round(_brush.sizeRatio * 100.))));
+		},
+		.studio = [=] {
+			if (_studio && _studio->isVisible()) {
+				_studio->hide();
+			} else if (_studio) {
+				_studio->showTab(false);
+				xogramPlace();
+			}
+		},
+	});
 	SetStudioOpener([=](bool text) {
 		if (_studio) {
 			_studio->showTab(text);

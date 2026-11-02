@@ -6,6 +6,7 @@
 
 #include "xogram/editor/color_panel.h"
 #include "xogram/editor/layers.h"
+#include "xogram/editor/shortcuts.h"
 #include "xogram/editor/tools.h"
 
 #include "xogram/plugins/xogram_plugins.h"
@@ -1695,6 +1696,130 @@ void Studio::fillCanvas(not_null<Ui::VerticalLayout*> content) {
 	};
 	auto &fill = CurrentFill();
 	auto &grid = CurrentGrid();
+	const auto &stroke = CurrentStroke();
+
+	using Stabilizer = StrokeSettings::Stabilizer;
+	const auto setStabilizer = [=](Stabilizer value) {
+		return [=] {
+			CurrentStroke().stabilizer = value;
+			SaveToolSettings();
+			NotifyStrokeChanged();
+			rebuild();
+		};
+	};
+	content->add(object_ptr<Label>(content, u"Stabilizer"_q, true));
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"Off"_q,
+			setStabilizer(Stabilizer::Off),
+			stroke.stabilizer == Stabilizer::Off },
+		{ u"Smooth"_q,
+			setStabilizer(Stabilizer::Smooth),
+			stroke.stabilizer == Stabilizer::Smooth },
+		{ u"Rope"_q,
+			setStabilizer(Stabilizer::Rope),
+			stroke.stabilizer == Stabilizer::Rope },
+	}), style::margins(0, Px(4), 0, Px(4)));
+	if (stroke.stabilizer != Stabilizer::Off) {
+		content->add(object_ptr<Slider>(content, Slider::Args{
+			.label = u"Strength"_q,
+			.value = double(stroke.strength),
+			.min = 0.,
+			.max = 100.,
+			.decimals = 0,
+			.changed = [=](double value) {
+				CurrentStroke().strength = int(std::round(value));
+				SaveToolSettings();
+			},
+		}));
+	}
+	content->add(object_ptr<Label>(
+		content,
+		(stroke.stabilizer == Stabilizer::Rope)
+			? u"The brush follows the pen on a string: shaky hands draw "
+				"straight, calm lines. Strength is the string length."_q
+			: u"Smooth averages the last points of the stroke, so lines "
+				"come out even; Rope pulls the brush on a string."_q,
+		false), style::margins(0, 0, 0, Px(10)));
+
+	using Symmetry = StrokeSettings::Symmetry;
+	const auto setSymmetry = [=](Symmetry value) {
+		return [=] {
+			CurrentStroke().symmetry = value;
+			SaveToolSettings();
+			NotifyStrokeChanged();
+			rebuild();
+		};
+	};
+	content->add(object_ptr<Label>(content, u"Symmetry"_q, true));
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"Off"_q,
+			setSymmetry(Symmetry::Off),
+			stroke.symmetry == Symmetry::Off },
+		{ u"Left | right"_q,
+			setSymmetry(Symmetry::Vertical),
+			stroke.symmetry == Symmetry::Vertical },
+		{ u"Top | bottom"_q,
+			setSymmetry(Symmetry::Horizontal),
+			stroke.symmetry == Symmetry::Horizontal },
+		{ u"Four ways"_q,
+			setSymmetry(Symmetry::Quad),
+			stroke.symmetry == Symmetry::Quad },
+		{ u"Radial"_q,
+			setSymmetry(Symmetry::Radial),
+			stroke.symmetry == Symmetry::Radial },
+		{ u"Kaleidoscope"_q,
+			setSymmetry(Symmetry::Kaleido),
+			stroke.symmetry == Symmetry::Kaleido },
+	}), style::margins(0, Px(4), 0, Px(4)));
+	if (stroke.symmetry == Symmetry::Radial
+		|| stroke.symmetry == Symmetry::Kaleido) {
+		content->add(object_ptr<Slider>(content, Slider::Args{
+			.label = u"Copies"_q,
+			.value = double(stroke.rays),
+			.min = 2.,
+			.max = 24.,
+			.decimals = 0,
+			.changed = [=](double value) {
+				CurrentStroke().rays = int(std::round(value));
+				SaveToolSettings();
+				NotifyStrokeChanged();
+			},
+		}));
+	}
+	content->add(object_ptr<Label>(
+		content,
+		u"Every stroke is repeated around the center of the picture. The "
+			"guides show the axes; they are not saved."_q,
+		false), style::margins(0, 0, 0, Px(10)));
+
+	const auto run = [=](EditorAction action) {
+		return [=] { RunEditorAction(action); };
+	};
+	content->add(object_ptr<Label>(content, u"Canvas view"_q, true));
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"⟲ 15°"_q, run(EditorAction::RotateLeft) },
+		{ u"⟳ 15°"_q, run(EditorAction::RotateRight) },
+		{ u"Straighten"_q, run(EditorAction::RotateReset) },
+		{ u"Mirror"_q, run(EditorAction::Mirror) },
+		{ u"Fit"_q, run(EditorAction::ZoomFit) },
+		{ u"100%"_q, run(EditorAction::ZoomActual) },
+	}), style::margins(0, Px(4), 0, Px(4)));
+	content->add(object_ptr<Label>(
+		content,
+		u"Hold %1 and drag to move the canvas, %2 to turn it, %3 to zoom. "
+			"The wheel zooms too, the middle button moves. Only the view "
+			"turns: the picture stays as it is."_q
+			.arg(EditorBindingText(EditorAction::Hand))
+			.arg(EditorBindingText(EditorAction::Rotate))
+			.arg(EditorBindingText(EditorAction::Zoom)),
+		false), style::margins(0, 0, 0, Px(4)));
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"Keyboard shortcuts…"_q, [=] {
+			if (_callbacks.show) {
+				ShowShortcutsBox(_callbacks.show);
+			}
+		}, true },
+	}), style::margins(0, Px(2), 0, Px(10)));
 
 	content->add(object_ptr<Label>(content, u"Fill"_q, true));
 	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{

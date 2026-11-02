@@ -46,6 +46,56 @@ struct GridSettings {
 void NotifyGridChanged();
 [[nodiscard]] rpl::producer<> GridChanges();
 
+// Help for the hand: a stabilizer smooths the stroke, symmetry repeats
+// it mirrored or around the center.
+struct StrokeSettings {
+	enum class Stabilizer {
+		Off,
+		Smooth, // averages the last points: steady, a bit behind
+		Rope, // the brush is pulled on a string: very straight lines
+	};
+	enum class Symmetry {
+		Off,
+		Vertical, // mirrored left and right
+		Horizontal, // mirrored top and bottom
+		Quad, // both
+		Radial, // N copies around the center
+		Kaleido, // N mirrored pairs around the center
+	};
+	Stabilizer stabilizer = Stabilizer::Off;
+	int strength = 40; // 0..100
+	Symmetry symmetry = Symmetry::Off;
+	int rays = 6; // 2..24
+};
+[[nodiscard]] StrokeSettings &CurrentStroke();
+void NotifyStrokeChanged();
+[[nodiscard]] rpl::producer<> StrokeChanges();
+
+// The copies a symmetric stroke gets, in scene coordinates (no identity).
+[[nodiscard]] std::vector<QTransform> SymmetryTransforms(QRectF canvas);
+
+// Filters the points of a stroke.
+class Stabilizer final {
+public:
+	void begin(QPointF point, double zoom);
+	// The point the brush goes to, or nothing while it waits.
+	[[nodiscard]] std::optional<QPointF> add(QPointF point);
+	// Brings the brush to the last point on release.
+	[[nodiscard]] std::vector<QPointF> finish();
+	[[nodiscard]] bool active() const {
+		return _mode != StrokeSettings::Stabilizer::Off;
+	}
+
+private:
+	StrokeSettings::Stabilizer _mode = StrokeSettings::Stabilizer::Off;
+	std::vector<QPointF> _window;
+	QPointF _brush;
+	QPointF _last;
+	int _size = 1;
+	double _radius = 0.;
+
+};
+
 void SaveToolSettings();
 
 // The tools of the scene being edited, for the studio's buttons.
@@ -127,6 +177,7 @@ private:
 	void commit();
 	void refresh();
 	void paintGrid(QPainter *p);
+	void paintSymmetry(QPainter *p);
 	void paintFrame(QPainter *p, double scale);
 
 	[[nodiscard]] double viewScale() const;

@@ -9,7 +9,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // xogram includes
 #include "xogram/editor/brushes.h"
+#include "xogram/editor/layers.h"
+#include "xogram/editor/shortcuts.h"
 #include "xogram/editor/text_look.h"
+#include "xogram/editor/tools.h"
+#include "ui/layers/box_content.h"
+#include "styles/style_basic.h"
 
 #include "base/platform/base_platform_haptic.h"
 #include "core/file_utilities.h"
@@ -32,6 +37,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/ui_utility.h"
 
 #include <QGraphicsView>
+#include <QtWidgets/QApplication>
 #include <QNativeGestureEvent>
 #include <QScrollBar>
 #include <QWheelEvent>
@@ -56,8 +62,9 @@ constexpr auto kMediaSizeRatio = 1. / 2.;
 		1);
 }
 
-constexpr auto kMinCanvasZoom = 1.;
-constexpr auto kMaxCanvasZoom = 8.;
+constexpr auto kMinCanvasZoom = 0.1; // xogram: 1. upstream
+constexpr auto kFitCanvasZoom = 1.;
+constexpr auto kMaxCanvasZoom = 16.; // xogram: 8. upstream
 constexpr auto kCanvasZoomStep = 1.15;
 constexpr auto kZoomEpsilon = 0.0001;
 constexpr auto kMinItemZoom = 0.1;
@@ -228,6 +235,7 @@ Paint::Paint(
 		return zoomAnimationStep(now);
 	});
 
+	xogramInit();
 }
 
 bool Paint::zoomSceneItems(float64 wheelDelta, bool fine) {
@@ -290,7 +298,14 @@ void Paint::zoomCanvas(float64 factor, QPoint viewportPoint, bool animated) {
 		? _zoomTarget
 		: _transform.userZoom;
 	const auto raw = current * factor;
-	const auto newTarget = std::clamp(raw, kMinCanvasZoom, kMaxCanvasZoom);
+	auto newTarget = std::clamp(raw, kMinCanvasZoom, kMaxCanvasZoom);
+	// xogram: the wheel stops once at the fit on its way.
+	if ((current > kFitCanvasZoom + kZoomEpsilon
+			&& newTarget < kFitCanvasZoom)
+		|| (current < kFitCanvasZoom - kZoomEpsilon
+			&& newTarget > kFitCanvasZoom)) {
+		newTarget = kFitCanvasZoom;
+	}
 	const auto pushingPastLimit
 		= (factor > 1. && raw > kMaxCanvasZoom + kZoomEpsilon)
 		|| (factor < 1. && raw < kMinCanvasZoom - kZoomEpsilon);
@@ -322,11 +337,17 @@ void Paint::applyCanvasZoom(float64 zoom, bool subpixel) {
 		return;
 	}
 	_transform.userZoom = zoom;
+	if (!subpixel
+		&& std::abs(zoom - kFitCanvasZoom) < kZoomEpsilon
+		&& !_viewAngle) {
+		_viewMoved = false; // xogram: back at the fit, back in place
+	}
 	updateViewGeometry();
 	applyViewTransform();
 	const auto sceneAtFocus = view->mapToScene(_zoomFocus);
 	const auto center = view->mapToScene(rect::center(_viewport->rect()));
 	view->centerOn(center - (sceneAtFocus - _zoomAnchorScene));
+	xogramViewHint();
 	if (subpixel) {
 		const auto landed = view->viewportTransform().map(_zoomAnchorScene);
 		auto residual = QPointF(_zoomFocus) - landed;
@@ -336,7 +357,7 @@ void Paint::applyCanvasZoom(float64 zoom, bool subpixel) {
 			* QTransform().translate(residual.x(), residual.y()));
 	}
 	if (const auto parent = parentWidget()) {
-		parent->update(geometry());
+		parent->update();
 	}
 }
 
@@ -384,16 +405,23 @@ Paint::~Paint() {
 	if (_viewport) {
 		_viewport->removeEventFilter(this);
 	}
+	qApp->removeEventFilter(this);
+	Xogram::EditorExt::SetEditorHintHandler(nullptr);
+	Xogram::EditorExt::SetEditorActionHandler(nullptr);
 }
 
 void Paint::updateViewGeometry() {
 	if (_imageGeometry.isEmpty()) {
 		return;
 	}
-	const auto target = (_transform.userZoom - kMinCanvasZoom) > kZoomEpsilon
-		? _outerGeometry
-		: _imageGeometry;
+	const auto target = xogramFree() ? _outerGeometry : _imageGeometry;
 	if (geometry() != target) {
+		// xogram: keep the points of the gestures in progress in place.
+		const auto shift = geometry().topLeft() - target.topLeft();
+		_zoomFocus += shift;
+		_pan.point += shift;
+		_holdDrag.last += shift;
+		_holdDrag.press += shift;
 		setGeometry(target);
 	}
 	_view->setGeometry(rect());
@@ -689,11 +717,17 @@ void Paint::paintImage(QPainter &p, const QPixmap &image) const {
 
 void Paint::resetView() {
 	_zoomAnimation.stop();
-	_zoomTarget = kMinCanvasZoom;
-	if (_transform.userZoom == kMinCanvasZoom) {
+	_zoomTarget = kFitCanvasZoom;
+	if (_transform.userZoom == kFitCanvasZoom
+		&& !_viewAngle
+		&& !_viewMirror
+		&& !_viewMoved) {
 		return;
 	}
-	_transform.userZoom = kMinCanvasZoom;
+	_transform.userZoom = kFitCanvasZoom;
+	_viewAngle = 0.;
+	_viewMirror = false;
+	_viewMoved = false;
 	updateViewGeometry();
 	applyViewTransform();
 	_view->centerOn(rect::center(_scene->sceneRect()));
@@ -738,21 +772,35 @@ ItemBase::Data Paint::mediaItemData(QSize mediaSize) const {
 }
 
 void Paint::applyViewTransform() {
-	_view->setTransform(QTransform()
+	auto transform = QTransform()
 		.scale(
 			_transform.ratioW * _transform.userZoom,
 			_transform.ratioH * _transform.userZoom)
-		.rotate(_transform.angle));
+		.rotate(_transform.angle);
+	if (_viewMirror) {
+		transform *= QTransform::fromScale(-1., 1.);
+	}
+	if (_viewAngle) {
+		transform *= QTransform().rotate(_viewAngle);
+	}
+	_view->setTransform(transform);
 	_transform.zoom = _transform.fitZoom * _transform.userZoom;
 	_scene->updateZoom(_transform.zoom);
+	xogramUpdateSceneRect();
 }
 
 bool Paint::eventFilter(QObject *obj, QEvent *e) {
+	if (xogramKey(obj, e)) {
+		return true;
+	}
 	if (obj != _viewport) {
 		return RpWidget::eventFilter(obj, e);
 	}
 	const auto view = _view.get();
 	if (!view || !_viewport) {
+		return true;
+	}
+	if (xogramHoldMouse(e)) {
 		return true;
 	}
 	if (e->type() == QEvent::Wheel) {
@@ -777,6 +825,11 @@ bool Paint::eventFilter(QObject *obj, QEvent *e) {
 		return true;
 	} else if (e->type() == QEvent::NativeGesture) {
 		const auto gesture = static_cast<QNativeGestureEvent*>(e);
+		if (gesture->gestureType() == Qt::RotateNativeGesture
+			&& !_fixedCrop) {
+			xogramSetView(_viewAngle + gesture->value(), _viewMirror);
+			return true;
+		}
 		if (gesture->gestureType() != Qt::ZoomNativeGesture) {
 			return RpWidget::eventFilter(obj, e);
 		}
@@ -791,10 +844,12 @@ bool Paint::eventFilter(QObject *obj, QEvent *e) {
 		const auto mouse = static_cast<QMouseEvent*>(e);
 		if (mouse->button() == Qt::MiddleButton) {
 			_pan = {
-				.active = (_fixedCrop
-					|| _transform.userZoom > kMinCanvasZoom),
+				.active = true, // xogram: the canvas moves at any zoom
 				.point = mouse->pos(),
 			};
+			if (!_fixedCrop) {
+				xogramMoved(); // shifts _pan.point with the geometry
+			}
 			if (_pan.active) {
 				_viewport->setCursor(Qt::ClosedHandCursor);
 			}
@@ -809,7 +864,7 @@ bool Paint::eventFilter(QObject *obj, QEvent *e) {
 
 			if (_fixedCrop) {
 				panSceneItems(mapWidgetDeltaToScene(delta));
-			} else if (_transform.userZoom > kMinCanvasZoom) {
+			} else {
 				view->horizontalScrollBar()->setValue(
 					view->horizontalScrollBar()->value() - delta.x());
 				view->verticalScrollBar()->setValue(
@@ -831,6 +886,588 @@ bool Paint::eventFilter(QObject *obj, QEvent *e) {
 		}
 	}
 	return RpWidget::eventFilter(obj, e);
+}
+
+// xogram: canvas navigation and the editor keys.
+
+namespace {
+
+[[nodiscard]] float64 NormalizeAngle(float64 angle) {
+	angle = std::fmod(angle, 360.);
+	if (angle > 180.) {
+		angle -= 360.;
+	} else if (angle <= -180.) {
+		angle += 360.;
+	}
+	return (std::abs(angle) < 0.01) ? 0. : angle;
+}
+
+[[nodiscard]] float64 PointAngle(QPointF point) {
+	return std::atan2(point.y(), point.x()) * 180. / M_PI;
+}
+
+[[nodiscard]] const QCursor &RotateCursor() {
+	static const auto result = [] {
+		const auto ratio = style::DevicePixelRatio();
+		const auto size = 24;
+		auto image = QImage(
+			QSize(size, size) * ratio,
+			QImage::Format_ARGB32_Premultiplied);
+		image.setDevicePixelRatio(ratio);
+		image.fill(Qt::transparent);
+		auto p = QPainter(&image);
+		p.setRenderHint(QPainter::Antialiasing);
+		const auto draw = [&](QColor color, float64 width) {
+			auto pen = QPen(color, width);
+			pen.setCapStyle(Qt::RoundCap);
+			p.setPen(pen);
+			p.setBrush(Qt::NoBrush);
+			const auto rect = QRectF(5, 5, 14, 14);
+			p.drawArc(rect, 30 * 16, 280 * 16);
+			// The arrow head at the start of the arc.
+			const auto tip = QPointF(18.1, 8.5);
+			p.drawLine(tip, tip + QPointF(-4.5, -0.6));
+			p.drawLine(tip, tip + QPointF(0.4, -4.4));
+		};
+		draw(QColor(255, 255, 255), 4.);
+		draw(QColor(0, 0, 0), 1.8);
+		p.end();
+		return QCursor(QPixmap::fromImage(image), size / 2, size / 2);
+	}();
+	return result;
+}
+
+[[nodiscard]] const QCursor &ZoomCursor() {
+	static const auto result = [] {
+		const auto ratio = style::DevicePixelRatio();
+		const auto size = 24;
+		auto image = QImage(
+			QSize(size, size) * ratio,
+			QImage::Format_ARGB32_Premultiplied);
+		image.setDevicePixelRatio(ratio);
+		image.fill(Qt::transparent);
+		auto p = QPainter(&image);
+		p.setRenderHint(QPainter::Antialiasing);
+		const auto draw = [&](QColor color, float64 width) {
+			auto pen = QPen(color, width);
+			pen.setCapStyle(Qt::RoundCap);
+			p.setPen(pen);
+			p.setBrush(Qt::NoBrush);
+			p.drawEllipse(QRectF(3, 3, 12, 12));
+			p.drawLine(QPointF(13.5, 13.5), QPointF(20, 20));
+			p.drawLine(QPointF(6.5, 9), QPointF(11.5, 9));
+			p.drawLine(QPointF(9, 6.5), QPointF(9, 11.5));
+		};
+		draw(QColor(255, 255, 255), 4.);
+		draw(QColor(0, 0, 0), 1.8);
+		p.end();
+		return QCursor(QPixmap::fromImage(image), 9, 9);
+	}();
+	return result;
+}
+
+} // namespace
+
+void Paint::xogramInit() {
+	if (_fixedCrop) {
+		return; // the avatar / sticker crop: items move, not the canvas
+	}
+	qApp->installEventFilter(this);
+	Xogram::EditorExt::SetEditorHintHandler(crl::guard(this, [=](
+			QString text) {
+		xogramHint(text);
+	}));
+	Xogram::EditorExt::SetEditorActionHandler(crl::guard(this, [=](
+			Xogram::EditorExt::EditorAction action) {
+		xogramAction(action);
+	}));
+	_hintTimer.setCallback([=] {
+		if (_hint) {
+			_hint->hide();
+		}
+	});
+}
+
+bool Paint::xogramFree() const {
+	return std::abs(_transform.userZoom - kFitCanvasZoom) > kZoomEpsilon
+		|| _viewAngle
+		|| _viewMoved;
+}
+
+QPoint Paint::xogramPivot() const {
+	return _imageGeometry.center();
+}
+
+QPointF Paint::xogramSceneAt(QPoint parentPoint) const {
+	return _view->mapToScene(mapFromParent(parentPoint));
+}
+
+void Paint::xogramKeep(QPointF scenePoint, QPoint parentPoint) {
+	const auto now = _view->viewportTransform().map(scenePoint);
+	const auto want = QPointF(mapFromParent(parentPoint));
+	const auto delta = (now - want).toPoint();
+	if (delta.isNull()) {
+		return;
+	}
+	const auto h = _view->horizontalScrollBar();
+	const auto v = _view->verticalScrollBar();
+	h->setValue(h->value() + delta.x());
+	v->setValue(v->value() + delta.y());
+}
+
+void Paint::xogramUpdateSceneRect() {
+	const auto canvas = _scene->sceneRect();
+	auto target = canvas;
+	if (xogramFree() && !_fixedCrop) {
+		// Room around the canvas, so it moves anywhere in the window.
+		const auto scale = std::max(_transform.zoom, 0.01);
+		const auto margin = std::max(
+			_outerGeometry.width(),
+			_outerGeometry.height()) / scale;
+		target = canvas.marginsAdded({ margin, margin, margin, margin });
+	}
+	if (_view->sceneRect() != target) {
+		_view->setSceneRect(target);
+	}
+}
+
+void Paint::xogramMoved() {
+	if (_viewMoved || _fixedCrop) {
+		return;
+	}
+	const auto pivot = xogramPivot();
+	const auto scenePoint = xogramSceneAt(pivot);
+	_viewMoved = true;
+	updateViewGeometry();
+	applyViewTransform();
+	xogramKeep(scenePoint, pivot);
+}
+
+void Paint::xogramSetView(float64 angle, bool mirror) {
+	if (_fixedCrop || _imageGeometry.isEmpty()) {
+		return;
+	}
+	angle = NormalizeAngle(angle);
+	if (angle == _viewAngle && mirror == _viewMirror) {
+		return;
+	}
+	const auto pivot = xogramPivot();
+	const auto scenePoint = xogramSceneAt(pivot);
+	_viewAngle = angle;
+	_viewMirror = mirror;
+	if (!_viewAngle && !_viewMoved
+		&& std::abs(_transform.userZoom - kFitCanvasZoom) < kZoomEpsilon) {
+		// Straight again at the fit: the canvas goes back in place.
+		updateViewGeometry();
+		applyViewTransform();
+		_view->centerOn(rect::center(_scene->sceneRect()));
+	} else {
+		updateViewGeometry();
+		applyViewTransform();
+		xogramKeep(scenePoint, pivot);
+	}
+	if (const auto parent = parentWidget()) {
+		parent->update();
+	}
+	xogramViewHint();
+}
+
+void Paint::xogramFit() {
+	if (_fixedCrop || _imageGeometry.isEmpty()) {
+		return;
+	}
+	_zoomAnimation.stop();
+	auto zoom = kFitCanvasZoom;
+	if (_viewAngle) {
+		// The turned canvas fits in the window.
+		const auto radians = _viewAngle * M_PI / 180.;
+		const auto c = std::abs(std::cos(radians));
+		const auto s = std::abs(std::sin(radians));
+		const auto w = float64(_imageGeometry.width());
+		const auto h = float64(_imageGeometry.height());
+		const auto bw = w * c + h * s;
+		const auto bh = w * s + h * c;
+		zoom = std::min({
+			kFitCanvasZoom,
+			_outerGeometry.width() * 0.96 / std::max(bw, 1.),
+			_outerGeometry.height() * 0.96 / std::max(bh, 1.),
+		});
+	}
+	_zoomTarget = zoom;
+	_transform.userZoom = zoom;
+	_viewMoved = false;
+	updateViewGeometry();
+	applyViewTransform();
+	const auto center = rect::center(_scene->sceneRect());
+	_view->centerOn(center);
+	if (xogramFree()) {
+		xogramKeep(center, xogramPivot());
+	}
+	if (const auto parent = parentWidget()) {
+		parent->update();
+	}
+	xogramViewHint();
+}
+
+bool Paint::xogramKeysAllowed() const {
+	if (!isVisible()
+		|| _fixedCrop
+		|| testAttribute(Qt::WA_TransparentForMouseEvents)
+		|| _textEditing.current()) {
+		return false;
+	}
+	const auto active = window();
+	if (!active || !active->isActiveWindow()) {
+		return false;
+	}
+	if (const auto focus = QApplication::focusWidget()) {
+		if (focus->window() != active
+			|| focus->inherits("QTextEdit")
+			|| focus->inherits("QPlainTextEdit")
+			|| focus->inherits("QLineEdit")
+			|| focus->inherits("QAbstractSpinBox")) {
+			return false;
+		}
+		for (auto w = focus; w; w = w->parentWidget()) {
+			if (dynamic_cast<Ui::BoxContent*>(w)) {
+				return false; // a box over the editor has the keys
+			}
+		}
+	}
+	return true;
+}
+
+bool Paint::xogramKey(QObject *obj, QEvent *e) {
+	using namespace Xogram::EditorExt;
+	const auto type = e->type();
+	if (type == QEvent::WindowDeactivate || type == QEvent::FocusOut) {
+		if (_hold && obj == window()) {
+			xogramSetHold(std::nullopt);
+		}
+		return false;
+	}
+	if (type != QEvent::KeyPress
+		&& type != QEvent::KeyRelease
+		&& type != QEvent::ShortcutOverride) {
+		return false;
+	}
+	const auto key = static_cast<QKeyEvent*>(e);
+	if (type == QEvent::KeyRelease) {
+		if (_hold && !key->isAutoRepeat() && EditorReleases(*_hold, key)) {
+			xogramSetHold(std::nullopt);
+			return true;
+		}
+		return false;
+	}
+	if (!xogramKeysAllowed()) {
+		return false;
+	}
+	const auto action = EditorActionFor(key);
+	if (!action) {
+		return false;
+	}
+	e->accept();
+	if (type == QEvent::ShortcutOverride) {
+		return true;
+	}
+	using A = EditorAction;
+	const auto repeats = (*action == A::BrushSmaller)
+		|| (*action == A::BrushBigger)
+		|| (*action == A::ZoomIn)
+		|| (*action == A::ZoomOut)
+		|| (*action == A::RotateLeft)
+		|| (*action == A::RotateRight);
+	if (key->isAutoRepeat() && !repeats) {
+		return true; // a held key, or a toggle that shouldn't flicker
+	}
+	xogramAction(*action);
+	return true;
+}
+
+void Paint::xogramAction(Xogram::EditorExt::EditorAction action) {
+	using namespace Xogram::EditorExt;
+	using A = EditorAction;
+	const auto &picker = CurrentPickerCommands();
+	const auto tool = [&](Brush::Tool tool, const QString &name) {
+		if (picker.tool) {
+			picker.tool(tool);
+			xogramHint(name);
+		}
+	};
+	const auto canvasTool = [&](CanvasTool tool, const QString &name) {
+		SetCanvasTool(tool);
+		xogramHint(name);
+	};
+	const auto zoomBy = [&](float64 factor) {
+		zoomCanvas(factor, mapFromParent(xogramPivot()), true);
+	};
+	switch (action) {
+	case A::Pen: tool(Brush::Tool::Pen, u"Pen"_q); break;
+	case A::Arrow: tool(Brush::Tool::Arrow, u"Arrow"_q); break;
+	case A::Marker: tool(Brush::Tool::Marker, u"Marker"_q); break;
+	case A::Blur: tool(Brush::Tool::Blur, u"Blur"_q); break;
+	case A::Eraser: tool(Brush::Tool::Eraser, u"Eraser"_q); break;
+	case A::Fill: canvasTool(CanvasTool::Fill, u"Fill"_q); break;
+	case A::Select:
+		canvasTool(CanvasTool::Select, u"Select and transform"_q);
+		break;
+	case A::Text: createTextItem(); break;
+	case A::BrushSmaller:
+	case A::BrushBigger:
+		if (picker.size) {
+			picker.size((action == A::BrushBigger) ? 1 : -1);
+		}
+		break;
+	case A::Hand:
+	case A::Rotate:
+	case A::Zoom: xogramSetHold(action); break;
+	case A::ZoomIn: zoomBy(1.25); break;
+	case A::ZoomOut: zoomBy(0.8); break;
+	case A::ZoomFit: xogramFit(); break;
+	case A::ZoomActual: {
+		const auto current = _zoomAnimation.animating()
+			? _zoomTarget
+			: _transform.userZoom;
+		const auto target = 1. / std::max(_transform.fitZoom, 0.001);
+		zoomBy(target / current);
+	} break;
+	case A::RotateLeft: xogramSetView(_viewAngle - 15., _viewMirror); break;
+	case A::RotateRight: xogramSetView(_viewAngle + 15., _viewMirror); break;
+	case A::RotateReset: xogramSetView(0., _viewMirror); break;
+	case A::Mirror: xogramSetView(_viewAngle, !_viewMirror); break;
+	case A::Stabilizer: {
+		using Mode = StrokeSettings::Stabilizer;
+		static auto last = Mode::Smooth;
+		auto &stroke = CurrentStroke();
+		if (stroke.stabilizer != Mode::Off) {
+			last = stroke.stabilizer;
+			stroke.stabilizer = Mode::Off;
+		} else {
+			stroke.stabilizer = last;
+		}
+		SaveToolSettings();
+		NotifyStrokeChanged();
+		xogramHint((stroke.stabilizer == Mode::Off)
+			? u"Stabilizer off"_q
+			: (stroke.stabilizer == Mode::Rope)
+			? u"Stabilizer: rope"_q
+			: u"Stabilizer: smooth"_q);
+	} break;
+	case A::Symmetry: {
+		using Mode = StrokeSettings::Symmetry;
+		static auto last = Mode::Vertical;
+		auto &stroke = CurrentStroke();
+		if (stroke.symmetry != Mode::Off) {
+			last = stroke.symmetry;
+			stroke.symmetry = Mode::Off;
+		} else {
+			stroke.symmetry = last;
+		}
+		SaveToolSettings();
+		NotifyStrokeChanged();
+		xogramHint((stroke.symmetry == Mode::Off)
+			? u"Symmetry off"_q
+			: u"Symmetry on"_q);
+	} break;
+	case A::Grid: {
+		using Style = GridSettings::Style;
+		static auto last = Style::Lines;
+		auto &grid = CurrentGrid();
+		if (grid.style != Style::Off) {
+			last = grid.style;
+			grid.style = Style::Off;
+		} else {
+			grid.style = last;
+		}
+		SaveToolSettings();
+		NotifyGridChanged();
+		xogramHint((grid.style == Style::Off)
+			? u"Grid off"_q
+			: u"Grid on"_q);
+	} break;
+	case A::Studio:
+		if (picker.studio) {
+			picker.studio();
+		}
+		break;
+	case A::NewLayer:
+		if (AddLayer(_scene.get())) {
+			xogramHint(u"New layer"_q);
+		}
+		break;
+	case A::Count: break;
+	}
+}
+
+void Paint::xogramSetHold(
+		std::optional<Xogram::EditorExt::EditorAction> hold) {
+	using A = Xogram::EditorExt::EditorAction;
+	if (!_viewport || _hold == hold) {
+		return;
+	}
+	if (hold) {
+		if (!_holdCursorSaved) {
+			_holdCursor = _viewport->testAttribute(Qt::WA_SetCursor)
+				? std::make_optional(_viewport->cursor())
+				: std::nullopt;
+			_holdCursorSaved = true;
+		}
+		_hold = hold;
+		if (!_holdDrag.active) {
+			_viewport->setCursor((*hold == A::Rotate)
+				? RotateCursor()
+				: (*hold == A::Zoom)
+				? ZoomCursor()
+				: QCursor(Qt::OpenHandCursor));
+		}
+	} else {
+		_hold = std::nullopt;
+		if (!_holdDrag.active && _holdCursorSaved) {
+			if (_holdCursor) {
+				_viewport->setCursor(*_holdCursor);
+			} else {
+				_viewport->unsetCursor();
+			}
+			_holdCursorSaved = false;
+		}
+	}
+}
+
+bool Paint::xogramHoldMouse(QEvent *e) {
+	using A = Xogram::EditorExt::EditorAction;
+	const auto type = e->type();
+	if (type != QEvent::MouseButtonPress
+		&& type != QEvent::MouseMove
+		&& type != QEvent::MouseButtonRelease
+		&& type != QEvent::MouseButtonDblClick) {
+		return false;
+	}
+	const auto mouse = static_cast<QMouseEvent*>(e);
+	if (!_holdDrag.active) {
+		if (!_hold
+			|| (type != QEvent::MouseButtonPress
+				&& type != QEvent::MouseButtonDblClick)
+			|| mouse->button() != Qt::LeftButton) {
+			return _hold.has_value() && (type != QEvent::MouseMove);
+		}
+		_holdDrag = {
+			.active = true,
+			.last = mouse->pos(),
+			.press = mouse->pos(),
+			.startAngle = _viewAngle,
+		};
+		if (*_hold == A::Hand) {
+			xogramMoved(); // shifts the points with the geometry
+			_viewport->setCursor(Qt::ClosedHandCursor);
+		}
+		_holdDrag.pressAngle = PointAngle(
+			QPointF(_holdDrag.press - mapFromParent(xogramPivot())));
+		_holdDrag.startAngle = _viewAngle;
+		return true;
+	}
+	const auto hold = _hold.value_or(A::Hand);
+	if (type == QEvent::MouseMove) {
+		const auto point = mouse->pos();
+		const auto delta = point - _holdDrag.last;
+		_holdDrag.last = point;
+		if (hold == A::Rotate) {
+			const auto now = PointAngle(
+				QPointF(point - mapFromParent(xogramPivot())));
+			auto angle = _holdDrag.startAngle + (now - _holdDrag.pressAngle);
+			if (mouse->modifiers() & Qt::ShiftModifier) {
+				angle = std::round(angle / 15.) * 15.;
+			} else if (std::abs(NormalizeAngle(angle)) < 3.) {
+				angle = 0.;
+			}
+			xogramSetView(angle, _viewMirror);
+		} else if (hold == A::Zoom) {
+			const auto factor = std::pow(1.01, delta.x() - delta.y());
+			zoomCanvas(factor, _holdDrag.press, false);
+		} else {
+			const auto h = _view->horizontalScrollBar();
+			const auto v = _view->verticalScrollBar();
+			h->setValue(h->value() - delta.x());
+			v->setValue(v->value() - delta.y());
+			if (const auto parent = parentWidget()) {
+				parent->update();
+			}
+		}
+		return true;
+	} else if (type == QEvent::MouseButtonRelease
+		&& mouse->button() == Qt::LeftButton) {
+		_holdDrag.active = false;
+		if (_hold) {
+			const auto still = *_hold;
+			_hold = std::nullopt;
+			xogramSetHold(still); // the open hand again
+		} else if (_holdCursorSaved) {
+			if (_holdCursor) {
+				_viewport->setCursor(*_holdCursor);
+			} else {
+				_viewport->unsetCursor();
+			}
+			_holdCursorSaved = false;
+		}
+		return true;
+	}
+	return true;
+}
+
+void Paint::xogramViewHint() {
+	if (_fixedCrop) {
+		return;
+	}
+	auto parts = QStringList();
+	parts.push_back(QString::number(
+		int(std::round(_transform.zoom * 100.))) + '%');
+	if (_viewAngle) {
+		parts.push_back(QString::number(int(std::round(_viewAngle)))
+			+ QChar(0x00B0));
+	}
+	if (_viewMirror) {
+		parts.push_back(u"mirrored"_q);
+	}
+	xogramHint(parts.join(u"  ·  "_q));
+}
+
+void Paint::xogramHint(const QString &text) {
+	const auto parent = parentWidget();
+	if (!parent) {
+		return;
+	}
+	if (!_hint) {
+		_hint = base::make_unique_q<Ui::RpWidget>(parent);
+		_hint->setAttribute(Qt::WA_TransparentForMouseEvents);
+		_hint->paintRequest() | rpl::on_next([=] {
+			auto p = QPainter(_hint.get());
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(0, 0, 0, 170));
+			const auto r = _hint->rect();
+			p.drawRoundedRect(r, r.height() / 2., r.height() / 2.);
+			p.setPen(QColor(255, 255, 255));
+			p.setFont(st::normalFont);
+			p.drawText(r, Qt::AlignCenter, _hintText);
+		}, _hint->lifetime());
+	}
+	_hintText = text;
+	const auto &font = st::normalFont;
+	const auto padding = font->height;
+	const auto size = QSize(
+		font->width(text) + padding * 2,
+		font->height + padding);
+	const auto area = _outerGeometry.isEmpty()
+		? parent->rect()
+		: _outerGeometry;
+	_hint->setGeometry(QRect(
+		QPoint(
+			area.x() + (area.width() - size.width()) / 2,
+			area.y() + padding),
+		size));
+	_hint->show();
+	_hint->raise();
+	_hint->update();
+	_hintTimer.callOnce(1200);
 }
 
 } // namespace Editor

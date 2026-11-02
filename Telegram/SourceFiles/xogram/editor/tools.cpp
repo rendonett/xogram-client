@@ -27,7 +27,9 @@ struct State {
 	rpl::variable<CanvasTool> tool = CanvasTool::None;
 	FillSettings fill;
 	GridSettings grid;
+	StrokeSettings stroke;
 	rpl::event_stream<> gridChanges;
+	rpl::event_stream<> strokeChanges;
 	bool loaded = false;
 };
 
@@ -59,6 +61,28 @@ std::vector<CanvasTools*> &Instances() {
 
 [[nodiscard]] QColor Accent() {
 	return QColor(0x4d, 0x9c, 0xff);
+}
+
+[[nodiscard]] QString StabilizerId(StrokeSettings::Stabilizer value) {
+	switch (value) {
+	case StrokeSettings::Stabilizer::Smooth: return u"smooth"_q;
+	case StrokeSettings::Stabilizer::Rope: return u"rope"_q;
+	case StrokeSettings::Stabilizer::Off: break;
+	}
+	return u"off"_q;
+}
+
+[[nodiscard]] QString SymmetryId(StrokeSettings::Symmetry value) {
+	using Symmetry = StrokeSettings::Symmetry;
+	switch (value) {
+	case Symmetry::Vertical: return u"vertical"_q;
+	case Symmetry::Horizontal: return u"horizontal"_q;
+	case Symmetry::Quad: return u"quad"_q;
+	case Symmetry::Radial: return u"radial"_q;
+	case Symmetry::Kaleido: return u"kaleido"_q;
+	case Symmetry::Off: break;
+	}
+	return u"off"_q;
 }
 
 } // namespace
@@ -93,6 +117,122 @@ rpl::producer<> GridChanges() {
 	return S().gridChanges.events();
 }
 
+StrokeSettings &CurrentStroke() {
+	LoadToolSettings();
+	return S().stroke;
+}
+
+void NotifyStrokeChanged() {
+	S().strokeChanges.fire({});
+}
+
+rpl::producer<> StrokeChanges() {
+	return S().strokeChanges.events();
+}
+
+std::vector<QTransform> SymmetryTransforms(QRectF canvas) {
+	using Symmetry = StrokeSettings::Symmetry;
+	const auto &stroke = CurrentStroke();
+	const auto c = canvas.center();
+	const auto around = [&](QTransform t) {
+		return QTransform::fromTranslate(-c.x(), -c.y())
+			* t
+			* QTransform::fromTranslate(c.x(), c.y());
+	};
+	auto result = std::vector<QTransform>();
+	switch (stroke.symmetry) {
+	case Symmetry::Off: break;
+	case Symmetry::Vertical:
+		result.push_back(around(QTransform::fromScale(-1, 1)));
+		break;
+	case Symmetry::Horizontal:
+		result.push_back(around(QTransform::fromScale(1, -1)));
+		break;
+	case Symmetry::Quad:
+		result.push_back(around(QTransform::fromScale(-1, 1)));
+		result.push_back(around(QTransform::fromScale(1, -1)));
+		result.push_back(around(QTransform::fromScale(-1, -1)));
+		break;
+	case Symmetry::Radial:
+	case Symmetry::Kaleido: {
+		const auto rays = std::clamp(stroke.rays, 2, 24);
+		const auto mirror = (stroke.symmetry == Symmetry::Kaleido);
+		for (auto i = 0; i != rays; ++i) {
+			const auto rotate = QTransform().rotate(360. * i / rays);
+			if (i) {
+				result.push_back(around(rotate));
+			}
+			if (mirror) {
+				result.push_back(around(QTransform::fromScale(-1, 1) * rotate));
+			}
+		}
+	} break;
+	}
+	return result;
+}
+
+void Stabilizer::begin(QPointF point, double zoom) {
+	const auto &stroke = CurrentStroke();
+	_mode = stroke.stabilizer;
+	_window.assign(1, point);
+	_brush = _last = point;
+	const auto strength = std::clamp(stroke.strength, 0, 100);
+	_size = 1 + strength * 3 / 10; // up to 31 points
+	// The string length is in screen pixels, so it feels the same zoomed.
+	_radius = Px(4. + strength * 0.8) / std::max(zoom, 0.01);
+}
+
+std::optional<QPointF> Stabilizer::add(QPointF point) {
+	_last = point;
+	switch (_mode) {
+	case StrokeSettings::Stabilizer::Off: return point;
+	case StrokeSettings::Stabilizer::Smooth: {
+		_window.push_back(point);
+		if (int(_window.size()) > _size) {
+			_window.erase(_window.begin());
+		}
+		// Newer points weigh more, so the brush doesn't lag too much.
+		auto sum = QPointF();
+		auto weights = 0.;
+		for (auto i = 0; i != int(_window.size()); ++i) {
+			const auto weight = 1. + i;
+			sum += _window[i] * weight;
+			weights += weight;
+		}
+		_brush = sum / weights;
+		return _brush;
+	}
+	case StrokeSettings::Stabilizer::Rope: {
+		const auto delta = point - _brush;
+		const auto distance = Length(delta);
+		if (distance <= _radius) {
+			return std::nullopt;
+		}
+		_brush += delta * (1. - _radius / distance);
+		return _brush;
+	}
+	}
+	return point;
+}
+
+std::vector<QPointF> Stabilizer::finish() {
+	auto result = std::vector<QPointF>();
+	if (_mode == StrokeSettings::Stabilizer::Smooth) {
+		// Let the average catch up with where the pen stopped.
+		for (auto i = 1; i < int(_window.size()); ++i) {
+			if (const auto point = add(_last)) {
+				result.push_back(*point);
+			}
+		}
+		if (Length(_brush - _last) > 0.5) {
+			result.push_back(_last);
+		}
+	}
+	_mode = StrokeSettings::Stabilizer::Off;
+	_window.clear();
+	return result;
+}
+
 void LoadToolSettings() {
 	auto &s = S();
 	if (s.loaded) {
@@ -120,6 +260,35 @@ void LoadToolSettings() {
 		: GridSettings::Style::Off;
 	s.grid.step = std::clamp(grid.value(u"step"_q).toInt(s.grid.step), 10, 400);
 	s.grid.thirds = grid.value(u"thirds"_q).toBool(s.grid.thirds);
+	const auto stroke = object.value(u"stroke"_q).toObject();
+	const auto stabilizer = stroke.value(u"stabilizer"_q).toString();
+	using Stabilizer = StrokeSettings::Stabilizer;
+	s.stroke.stabilizer = (stabilizer == u"smooth"_q)
+		? Stabilizer::Smooth
+		: (stabilizer == u"rope"_q)
+		? Stabilizer::Rope
+		: Stabilizer::Off;
+	s.stroke.strength = std::clamp(
+		stroke.value(u"strength"_q).toInt(s.stroke.strength),
+		0,
+		100);
+	const auto symmetry = stroke.value(u"symmetry"_q).toString();
+	using Symmetry = StrokeSettings::Symmetry;
+	s.stroke.symmetry = (symmetry == u"vertical"_q)
+		? Symmetry::Vertical
+		: (symmetry == u"horizontal"_q)
+		? Symmetry::Horizontal
+		: (symmetry == u"quad"_q)
+		? Symmetry::Quad
+		: (symmetry == u"radial"_q)
+		? Symmetry::Radial
+		: (symmetry == u"kaleido"_q)
+		? Symmetry::Kaleido
+		: Symmetry::Off;
+	s.stroke.rays = std::clamp(
+		stroke.value(u"rays"_q).toInt(s.stroke.rays),
+		2,
+		24);
 }
 
 void SaveToolSettings() {
@@ -139,6 +308,12 @@ void SaveToolSettings() {
 			{ u"style"_q, style },
 			{ u"step"_q, s.grid.step },
 			{ u"thirds"_q, s.grid.thirds },
+		} },
+		{ u"stroke"_q, QJsonObject{
+			{ u"stabilizer"_q, StabilizerId(s.stroke.stabilizer) },
+			{ u"strength"_q, s.stroke.strength },
+			{ u"symmetry"_q, SymmetryId(s.stroke.symmetry) },
+			{ u"rays"_q, s.stroke.rays },
 		} },
 	};
 	QDir().mkpath(cWorkingDir() + u"xogram"_q);
@@ -291,7 +466,7 @@ CanvasTools::CanvasTools(not_null<QGraphicsScene*> scene, Hooks hooks)
 : _scene(scene)
 , _hooks(std::move(hooks)) {
 	Instances().push_back(this);
-	GridChanges() | rpl::on_next([=] {
+	rpl::merge(GridChanges(), StrokeChanges()) | rpl::on_next([=] {
 		refresh();
 	}, _lifetime);
 	CanvasToolValue() | rpl::on_next([=](CanvasTool tool) {
@@ -688,6 +863,7 @@ void CanvasTools::paintForeground(QPainter *p, const QRectF &rect) {
 	p->save();
 	p->setRenderHint(QPainter::Antialiasing);
 	paintGrid(p);
+	paintSymmetry(p);
 	if (_drag == Drag::Band) {
 		auto pen = QPen(Accent(), Px(1.5));
 		pen.setCosmetic(true);
@@ -753,6 +929,48 @@ void CanvasTools::paintGrid(QPainter *p) {
 		const auto c = rect.center();
 		p->drawLine(QLineF(c.x(), rect.top(), c.x(), rect.bottom()));
 		p->drawLine(QLineF(rect.left(), c.y(), rect.right(), c.y()));
+	}
+}
+
+void CanvasTools::paintSymmetry(QPainter *p) {
+	using Symmetry = StrokeSettings::Symmetry;
+	const auto &stroke = CurrentStroke();
+	const auto rect = _scene->sceneRect();
+	if (stroke.symmetry == Symmetry::Off || rect.isEmpty()) {
+		return;
+	}
+	auto pen = QPen(QColor(0xb0, 0x6a, 0xff, 170), Px(1.5));
+	pen.setCosmetic(true);
+	pen.setStyle(Qt::DashDotLine);
+	p->setPen(pen);
+	p->setBrush(Qt::NoBrush);
+	const auto c = rect.center();
+	const auto vertical = QLineF(c.x(), rect.top(), c.x(), rect.bottom());
+	const auto horizontal = QLineF(rect.left(), c.y(), rect.right(), c.y());
+	switch (stroke.symmetry) {
+	case Symmetry::Vertical: p->drawLine(vertical); break;
+	case Symmetry::Horizontal: p->drawLine(horizontal); break;
+	case Symmetry::Quad:
+		p->drawLine(vertical);
+		p->drawLine(horizontal);
+		break;
+	case Symmetry::Radial:
+	case Symmetry::Kaleido: {
+		// Kaleidoscope sectors are halved by the mirror lines.
+		const auto rays = std::clamp(stroke.rays, 2, 24)
+			* ((stroke.symmetry == Symmetry::Kaleido) ? 2 : 1);
+		const auto radius = std::hypot(rect.width(), rect.height()) / 2.;
+		p->save();
+		p->setClipRect(rect);
+		for (auto i = 0; i != rays; ++i) {
+			const auto angle = (-90. + 360. * i / rays) * M_PI / 180.;
+			p->drawLine(QLineF(
+				c,
+				c + QPointF(std::cos(angle), std::sin(angle)) * radius));
+		}
+		p->restore();
+	} break;
+	case Symmetry::Off: break;
 	}
 }
 

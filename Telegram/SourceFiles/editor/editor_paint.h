@@ -23,6 +23,10 @@ namespace Storage {
 struct PhotoEditorMedia;
 } // namespace Storage
 
+namespace Xogram::EditorExt {
+enum class EditorAction;
+} // namespace Xogram::EditorExt
+
 namespace Editor {
 
 struct Controllers;
@@ -136,6 +140,41 @@ private:
 	QPointF _zoomAnchorScene;
 	crl::time _zoomLastFrame = 0;
 	Ui::Animations::Basic _zoomAnimation;
+
+	// xogram: canvas navigation (hand, rotation, mirror, zoom below the
+	// fit) and the editor keys.
+	void xogramInit();
+	bool xogramKey(QObject *obj, QEvent *e);
+	bool xogramHoldMouse(QEvent *e);
+	void xogramAction(Xogram::EditorExt::EditorAction action);
+	void xogramSetHold(std::optional<Xogram::EditorExt::EditorAction> hold);
+	void xogramSetView(float64 angle, bool mirror);
+	void xogramFit();
+	void xogramMoved();
+	void xogramUpdateSceneRect();
+	void xogramKeep(QPointF scenePoint, QPoint parentPoint);
+	void xogramHint(const QString &text);
+	void xogramViewHint();
+	[[nodiscard]] bool xogramFree() const;
+	[[nodiscard]] bool xogramKeysAllowed() const;
+	[[nodiscard]] QPoint xogramPivot() const;
+	[[nodiscard]] QPointF xogramSceneAt(QPoint parentPoint) const;
+	float64 _viewAngle = 0.;
+	bool _viewMirror = false;
+	bool _viewMoved = false;
+	std::optional<Xogram::EditorExt::EditorAction> _hold;
+	struct {
+		bool active = false;
+		QPoint last;
+		QPoint press;
+		float64 startAngle = 0.;
+		float64 pressAngle = 0.;
+	} _holdDrag;
+	bool _holdCursorSaved = false;
+	std::optional<QCursor> _holdCursor;
+	base::unique_qptr<Ui::RpWidget> _hint;
+	QString _hintText;
+	base::Timer _hintTimer;
 
 	rpl::variable<bool> _hasUndo = true;
 	rpl::variable<bool> _hasRedo = true;
