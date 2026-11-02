@@ -408,6 +408,11 @@ void CatalogEntryBox(
 		about.push_back(u"Author: %1"_q.arg(author));
 	}
 	about.push_back(u"From: %1"_q.arg(item[u"source"_q].toString()));
+	if (item.contains(u"signed"_q)) {
+		about.push_back(item[u"signed"_q].toBool()
+			? u"✓ Signed with the catalog key"_q
+			: u"Not signed with the catalog key"_q);
+	}
 	Ui::AddDividerText(content, rpl::single(about.join(u"\n"_q)));
 	Ui::AddSkip(content);
 
@@ -448,6 +453,8 @@ void CatalogEntryBox(
 		? u"rejected"_q
 		: (review == u"approved"_q)
 		? u"approved"_q
+		: (review == u"unsigned"_q)
+		? u"not signed"_q
 		: u"waiting"_q;
 	const auto uploader = item[u"uploader"_q].toString();
 	return (item[u"mine"_q].toBool() || uploader.isEmpty())
@@ -486,6 +493,9 @@ void ReviewBox(
 	about.push_back(QString());
 	about.push_back((review == u"rejected"_q)
 		? u"An admin turned this upload down."_q
+		: (review == u"unsigned"_q)
+		? u"Posted by an admin but not signed with the catalog key, so it is "
+			"not listed. Approve it with the key to sign it."_q
 		: (review == u"approved"_q)
 		? u"Approved: it is in the catalog after the next refresh."_q
 		: admin
@@ -526,20 +536,134 @@ void ReviewBox(
 		});
 	}
 	const auto messageId = item[u"message_id"_q].toLongLong();
-	if (admin && review == u"pending"_q) {
-		box->addButton(rpl::single(u"Approve"_q), [=] {
-			if (CatalogModerate(messageId, true)) {
-				ShowToast(u"Approved"_q);
+	if (admin && (review == u"pending"_q || review == u"unsigned"_q)) {
+		const auto verdict = [=](bool approve) {
+			const auto error = CatalogModerate(messageId, approve);
+			ShowToast(!error.isEmpty()
+				? error
+				: approve
+				? u"Approved"_q
+				: u"Rejected"_q);
+			if (error.isEmpty()) {
+				box->closeBox();
 			}
-			box->closeBox();
+		};
+		box->addButton(rpl::single(u"Approve"_q), [=] { verdict(true); });
+		box->addButton(rpl::single(u"Reject"_q), [=] { verdict(false); });
+	}
+	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
+}
+
+void SigningKeyBox(not_null<Ui::GenericBox*> box) {
+	box->setTitle(rpl::single(u"Catalog signing key"_q));
+	box->setWidth(st::boxWideWidth);
+	const auto content = box->verticalLayout();
+	const auto state = CatalogKey(u"state"_q);
+	const auto reopen = [=] {
+		box->uiShow()->showBox(Box(SigningKeyBox));
+		box->closeBox();
+	};
+	Ui::AddDividerText(
+		content,
+		rpl::single(u"Chat admin rights only say who may post in the plugins "
+			"chat: a stolen admin account could post anything. With a "
+			"signing key, files are listed only if this key signed them. "
+			"Approving an upload or publishing your own signs it.\n\n"
+			"The key stays on this computer. Whoever has the key file can "
+			"sign plugins for every xogram user: keep a backup offline and "
+			"never send it to anyone. The public key is safe to share and to "
+			"publish with the source code."_q));
+	Ui::AddSkip(content);
+	if (!state[u"has_key"_q].toBool()) {
+		Settings::AddButtonWithIcon(
+			content,
+			rpl::single(u"Create a signing key"_q),
+			st::settingsButton,
+			{ &st::menuIconLock }
+		)->addClickHandler([=] {
+			const auto result = CatalogKey(u"create"_q);
+			if (!result[u"ok"_q].toBool()) {
+				ShowToast(result[u"error"_q].toString());
+				return;
+			}
+			ShowToast(u"Key created. Back it up now."_q);
+			reopen();
 		});
-		box->addButton(rpl::single(u"Reject"_q), [=] {
-			if (CatalogModerate(messageId, false)) {
-				ShowToast(u"Rejected"_q);
-			}
-			box->closeBox();
+		Settings::AddButtonWithIcon(
+			content,
+			rpl::single(u"Import a key from a backup…"_q),
+			st::settingsButton,
+			{ &st::menuIconDownload }
+		)->addClickHandler([=] {
+			FileDialog::GetOpenPath(
+				box.get(),
+				u"Signing key backup"_q,
+				u"All files (*)"_q,
+				crl::guard(box, [=](FileDialog::OpenResult &&result) {
+					if (result.paths.isEmpty()) {
+						return;
+					}
+					const auto imported = CatalogKey(
+						u"import"_q,
+						result.paths.front());
+					if (!imported[u"ok"_q].toBool()) {
+						ShowToast(imported[u"error"_q].toString());
+						return;
+					}
+					reopen();
+				}));
+		});
+	} else {
+		const auto publicKey = state[u"public"_q].toString();
+		Ui::AddSubsectionTitle(content, rpl::single(u"Public key"_q));
+		const auto label = content->add(
+			object_ptr<Ui::FlatLabel>(content, st::boxLabel),
+			st::boxRowPadding);
+		label->setMarkedText(Ui::Text::Code(publicKey));
+		label->setSelectable(true);
+		Ui::AddSkip(content);
+		Ui::AddDividerText(
+			content,
+			rpl::single(state[u"built_in"_q].toBool()
+				? u"This key is built into xogram: every client lists only "
+					"files signed with it."_q
+				: u"This key is not built into xogram yet, so other clients "
+					"don't check it: send the public key to the developer "
+					"(it goes into TRUSTED_KEYS in xogram_runtime/catalog.py). "
+					"Until then the catalog trusts chat admins."_q));
+		Ui::AddSkip(content);
+		Settings::AddButtonWithIcon(
+			content,
+			rpl::single(u"Copy the public key"_q),
+			st::settingsButton,
+			{ &st::menuIconCopy }
+		)->addClickHandler([=] {
+			QGuiApplication::clipboard()->setText(publicKey);
+			ShowToast(u"Public key copied"_q);
+		});
+		Settings::AddButtonWithIcon(
+			content,
+			rpl::single(u"Back up the key…"_q),
+			st::settingsButton,
+			{ &st::menuIconDownload }
+		)->addClickHandler([=] {
+			FileDialog::GetWritePath(
+				box.get(),
+				u"Back up the signing key"_q,
+				u"All files (*)"_q,
+				u"xogram-catalog.key"_q,
+				crl::guard(box, [=](QString &&path) {
+					if (path.isEmpty()) {
+						return;
+					}
+					const auto result = CatalogKey(u"export"_q, path);
+					ShowToast(result[u"ok"_q].toBool()
+						? u"Saved. Keep it somewhere safe and offline."_q
+						: result[u"error"_q].toString());
+				}));
 		});
 	}
+	Ui::AddSkip(content);
 	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
 }
 
@@ -689,13 +813,29 @@ void CatalogBox(
 				}
 			}));
 	});
+	const auto keyState = CatalogKey(u"state"_q);
+	if (state[u"admin"_q].toBool()
+		|| keyState[u"has_key"_q].toBool()
+		|| keyState[u"enforced"_q].toBool()) {
+		Settings::AddButtonWithIcon(
+			content,
+			rpl::single(u"Signing key"_q),
+			st::settingsButton,
+			{ &st::menuIconLock }
+		)->addClickHandler([=] {
+			controller->show(Box(SigningKeyBox));
+		});
+	}
 	Ui::AddSkip(content);
 	Ui::AddDividerText(
 		content,
 		rpl::single(u"Plugins come from the xogram plugins chat and other "
 			"catalog sources. They run with full access to your account: "
 			"install only what you trust. Members' uploads are listed after "
-			"an admin reviews them."_q));
+			"an admin reviews them"_q
+			+ (keyState[u"enforced"_q].toBool()
+				? u"; only files signed with the catalog key are listed."_q
+				: u"."_q)));
 	box->addButton(rpl::single(u"Refresh"_q), [] { CatalogRefresh(); });
 	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
 }

@@ -393,10 +393,25 @@ def catalog_submit(path: str) -> dict:
     return catalog.submit(path)
 
 
-@_safe(default=False)
-def catalog_moderate(message_id: int, approve: bool) -> bool:
+@_safe(default={"ok": False, "error": "runtime error"})
+def catalog_moderate(message_id: int, approve: bool) -> dict:
     from .catalog import catalog
     return catalog.moderate(int(message_id), bool(approve))
+
+
+@_safe(default={"ok": False, "error": "runtime error"})
+def catalog_key(action: str, path: str = "") -> dict:
+    """The catalog signing key: state / create / export / import."""
+    from .catalog import catalog
+    if action == "create":
+        return catalog.create_key()
+    if action == "export":
+        return catalog.export_key(path)
+    if action == "import":
+        result = catalog.import_key(path)
+        catalog._changed()
+        return result
+    return {"ok": True, **catalog.key_state()}
 
 
 # --- outgoing messages ---------------------------------------------------------

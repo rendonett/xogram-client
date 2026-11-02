@@ -69,8 +69,10 @@ void CatalogRefresh();
 [[nodiscard]] QString CatalogPath(const QString &id);
 // Uploads a plugin/brush to the catalog chat: {ok, error, admin, name}.
 QVariantMap CatalogSubmit(const QString &path);
-// An admin's verdict on a submission (by its message id).
-bool CatalogModerate(int64 messageId, bool approve);
+// An admin's verdict on a submission (by its message id). Returns an error.
+QString CatalogModerate(int64 messageId, bool approve);
+// The catalog signing key: "state", "create", "export" / "import" (path).
+QVariantMap CatalogKey(const QString &action, const QString &path = QString());
 [[nodiscard]] rpl::producer<> CatalogChanges();
 void NotifyCatalogChanged();
 [[nodiscard]] QVariantMap MessageContext(not_null<HistoryItem*> item);

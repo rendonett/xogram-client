@@ -19,6 +19,15 @@ Sources (``<data>/catalog/sources.json``, defaults below):
 
 Every entry is downloaded into ``<data>/catalog/files`` during refresh, so installing is the
 usual install-from-file flow (with its confirmation box) on a local path.
+
+Signatures. Telegram admin rights only say who may post; a stolen admin account could post
+anything. So the catalog maintainer has an Ed25519 key (kept only on their computer,
+``<data>/catalog/signing.key``) and signs each approved file: ``xosig:<sha256>:<base64>`` in the
+upload's caption or in an approval reply, ``"sig"`` in a git index. The public part of the key
+is built into the client (``TRUSTED_KEYS``) or listed in ``sources.json`` (``trusted_keys``).
+Once there is a trusted key, the catalog lists only files signed by one: posting rights,
+approvals and even a modified client of someone else can't change that, and the public key is
+safe to publish with the source code.
 """
 
 from __future__ import annotations
@@ -33,7 +42,13 @@ import traceback
 import urllib.parse
 import urllib.request
 
-from . import native, schema
+from . import ed25519, native, schema
+
+# Public keys (hex) of the catalog maintainers. Signed files are listed; while this is empty
+# (and sources.json adds none) the catalog trusts chat admins as before.
+TRUSTED_KEYS: list[str] = []
+SIG_RE = re.compile(r"xosig:([0-9a-f]{64}):([A-Za-z0-9+/=]{80,100})")
+SIG_CONTEXT = b"xogram-catalog-v1:"
 
 DEFAULT_SOURCES = [
     {"type": "telegram", "title": "xogram", "channel_id": 4403807312, "topic": 2,
@@ -47,6 +62,16 @@ MAX_MESSAGES = 500
 PAGE = 100
 HTTP_TIMEOUT = 20
 MAX_FILE_SIZE = 2 * 1024 * 1024
+
+
+def signature_message(sha: str) -> bytes:
+    return SIG_CONTEXT + sha.encode()
+
+
+def signature_line(secret: bytes, sha: str) -> str:
+    import base64
+    sig = base64.b64encode(ed25519.sign(secret, signature_message(sha))).decode()
+    return f"xosig:{sha}:{sig}"
 
 
 def _version_key(text: str) -> tuple:
@@ -69,6 +94,7 @@ class Catalog:
         self.targets: list[dict] = []     # where "Submit" uploads files
         self.account = 0
         self._meta_cache: dict | None = None
+        self._trusted_cache: list[bytes] | None = None
 
     # --- storage ---------------------------------------------------------------------
 
@@ -93,6 +119,100 @@ class Catalog:
         except (OSError, ValueError) as e:
             native.log("error", "catalog", f"sources.json: {e}")
         return [dict(s) for s in DEFAULT_SOURCES]
+
+    # --- signing ------------------------------------------------------------------------
+
+    @property
+    def key_path(self) -> str:
+        return os.path.join(self.root, "signing.key")
+
+    def signing_key(self) -> bytes | None:
+        try:
+            with open(self.key_path, encoding="ascii") as f:
+                data = bytes.fromhex(f.read().strip())
+            return data if len(data) == 32 else None
+        except (OSError, ValueError):
+            return None
+
+    def _write_key(self, secret: bytes):
+        os.makedirs(self.root, exist_ok=True)
+        tmp = self.key_path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(secret.hex() + "\n")
+        os.replace(tmp, self.key_path)
+        self._trusted_cache = None
+
+    def create_key(self) -> dict:
+        if self.signing_key():
+            return {"ok": False, "error": "A signing key already exists."}
+        self._write_key(os.urandom(32))
+        return {"ok": True, **self.key_state()}
+
+    def export_key(self, path: str) -> dict:
+        secret = self.signing_key()
+        if not secret:
+            return {"ok": False, "error": "No signing key."}
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(secret.hex() + "\n")
+        return {"ok": True}
+
+    def import_key(self, path: str) -> dict:
+        try:
+            with open(path, encoding="ascii") as f:
+                secret = bytes.fromhex(f.read().strip())
+        except (OSError, ValueError, UnicodeDecodeError):
+            secret = b""
+        if len(secret) != 32:
+            return {"ok": False, "error": "This is not an xogram signing key file."}
+        self._write_key(secret)
+        return {"ok": True, **self.key_state()}
+
+    def key_state(self) -> dict:
+        secret = self.signing_key()
+        public = ed25519.public_key(secret).hex() if secret else ""
+        return {"has_key": bool(secret), "public": public,
+                "built_in": bool(public) and public in TRUSTED_KEYS,
+                "enforced": self.enforced()}
+
+    def configured_keys(self) -> list[str]:
+        keys = list(TRUSTED_KEYS)
+        path = os.path.join(self.root, "sources.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            extra = data.get("trusted_keys") if isinstance(data, dict) else None
+            if isinstance(extra, list):
+                keys += [str(k).lower() for k in extra]
+        except (OSError, ValueError):
+            pass
+        return [k for k in keys if re.fullmatch(r"[0-9a-f]{64}", k)]
+
+    def enforced(self) -> bool:
+        """Only signed files are listed once a trusted key is configured."""
+        return bool(self.configured_keys())
+
+    def trusted_keys(self) -> list[bytes]:
+        if self._trusted_cache is None:
+            keys = self.configured_keys()
+            secret = self.signing_key()
+            if secret:
+                keys.append(ed25519.public_key(secret).hex())   # our own signatures
+            self._trusted_cache = [bytes.fromhex(k) for k in dict.fromkeys(keys)]
+        return self._trusted_cache
+
+    def check_signatures(self, sha: str, signatures: list[str]) -> bool:
+        import base64
+        message = signature_message(sha)
+        for text in signatures:
+            try:
+                sig = base64.b64decode(text, validate=True)
+            except ValueError:
+                continue
+            if any(ed25519.verify(key, message, sig) for key in self.trusted_keys()):
+                return True
+        return False
 
     def _meta(self) -> dict:
         if self._meta_cache is None:
@@ -128,11 +248,17 @@ class Catalog:
         return {"status": self.status, "errors": list(self.errors), "updated": self.updated,
                 "items": items, "review": review,
                 "targets": [{k: t[k] for k in ("title", "admin")} for t in self.targets],
-                "admin": any(t["admin"] for t in self.targets)}
+                "admin": any(t["admin"] for t in self.targets),
+                "enforced": self.enforced(), "has_key": bool(self.signing_key())}
 
     def path_of(self, plugin_id: str) -> str:
         e = self.entries.get(plugin_id)
-        return e["path"] if e and e.get("path") and os.path.isfile(e["path"]) else ""
+        if not e or not e.get("path") or not os.path.isfile(e["path"]):
+            return ""
+        if e.get("sha256") and _sha256(e["path"]) != e["sha256"]:
+            native.log("warning", "catalog", f"{plugin_id}: the file changed since it was checked")
+            return ""
+        return e["path"]
 
     def review_entry(self, message_id: int) -> dict | None:
         return next((e for e in self.review if e.get("message_id") == message_id), None)
@@ -162,7 +288,10 @@ class Catalog:
         caption = f"{icon} {info['name']} {info['version']}"
         if info.get("description") and info["kind"] != "brush":
             caption += f"\n{info['description'][:300]}"
-        if not target["admin"]:
+        secret = self.signing_key()
+        if secret:
+            caption += "\n" + signature_line(secret, _sha256(out))
+        elif not target["admin"] or self.enforced():
             caption += "\n\n#review"
         ok = native.impl.send_file(self.account, target["dialog_id"], out, caption, b"",
                                    False, target["topic"], False, False)
@@ -170,20 +299,29 @@ class Catalog:
             return {"ok": False, "error": "Can't send the file to the catalog chat."}
         # The upload takes a moment; list it when it is there.
         native.call_on_main(lambda: self.refresh(self.account), 8000)
-        return {"ok": True, "admin": target["admin"], "name": info["name"]}
+        return {"ok": True, "admin": target["admin"], "signed": bool(secret),
+                "name": info["name"]}
 
-    def moderate(self, message_id: int, approve: bool) -> bool:
-        """An admin's verdict: a reply to the uploaded file."""
+    def moderate(self, message_id: int, approve: bool) -> dict:
+        """An admin's verdict: a reply to the uploaded file, signed when approving."""
         import random
         entry = self.review_entry(message_id)
         target = next((t for t in self.targets
                        if entry and t["dialog_id"] == entry.get("dialog_id")), None)
-        if entry is None or target is None or not target["admin"]:
-            return False
+        if entry is None or target is None:
+            return {"ok": False, "error": "This upload is no longer in the queue."}
+        secret = self.signing_key()
+        if not target["admin"] and not secret:
+            return {"ok": False, "error": "Only chat admins can review uploads."}
+        if approve and self.enforced() and not secret:
+            return {"ok": False, "error": "Approving needs the catalog signing key "
+                                          "(Plugin catalog → Signing key)."}
         TL = schema().by_name
         peer = schema().parse(native.impl.input_peer(self.account, target["dialog_id"]) or b"")
         text = (f"✅ Approved: {entry['name']} {entry['version']}" if approve
                 else f"❌ Rejected: {entry['name']} {entry['version']}")
+        if approve and secret and entry.get("path") and os.path.isfile(entry["path"]):
+            text += "\n" + signature_line(secret, _sha256(entry["path"]))
         req = TL["TL_messages_sendMessage"](
             peer=peer, message=text, random_id=random.getrandbits(62),
             reply_to=TL["TL_inputReplyToMessage"](reply_to_msg_id=message_id,
@@ -198,7 +336,7 @@ class Catalog:
             self.refresh(self.account)
         from client_utils import send_request
         send_request(req, done, account=self.account)
-        return True
+        return {"ok": True}
 
     def refresh(self, account: int):
         if self.status == "loading":
@@ -209,6 +347,7 @@ class Catalog:
         self._found = {}
         self._review_found = []
         self._targets_found = []
+        self._trusted_cache = None
         self.account = account
         self._pending = 0
         gen = self._generation
@@ -349,6 +488,7 @@ class TelegramSource:
         self.self_id = 0
         self.users: dict[int, str] = {}
         self.admins: set[int] = set()
+        self.sigs: dict[str, list[str]] = {}
         self.messages: list = []
         self.waiting = 0
 
@@ -453,7 +593,20 @@ class TelegramSource:
                 result[target] = "rejected"
         return result
 
+    def signatures(self) -> dict[str, list[str]]:
+        """sha256 -> signatures found anywhere in the topic. Who posted them doesn't matter:
+        only the key holder can make a valid one."""
+        result: dict[str, list[str]] = {}
+        for m in self.messages:
+            text = getattr(m, "message", "") or ""
+            if "xosig:" not in text:
+                continue
+            for sha, sig in SIG_RE.findall(text):
+                result.setdefault(sha, []).append(sig)
+        return result
+
     def collect(self):
+        self.sigs = self.signatures()
         me = native.impl.self_user(self.account) or {}
         self.self_id = int(me.get("id") or 0)
         admin = (not self.admins_only) or self.self_id in self.admins
@@ -477,6 +630,9 @@ class TelegramSource:
                 continue
             else:
                 review = decisions.get(int(m.id), "pending")
+            if self.catalog.enforced() and review != "trusted":
+                # Only a signature lists it, checked once the file is here.
+                review = "pending" if review != "rejected" else review
             public = review in ("trusted", "approved")
             if public:
                 if name.lower() in seen:
@@ -484,7 +640,9 @@ class TelegramSource:
                 seen.add(name.lower())   # only the newest listed upload of each file name
             else:
                 # The queue: admins review everything, members follow their own uploads.
-                if not admin and sender != self.self_id:
+                # With signatures on, anyone's upload is listed once it is signed, so
+                # everything is checked after download.
+                if not admin and sender != self.self_id and not self.catalog.enforced():
                     continue
                 if review == "rejected" and sender != self.self_id:
                     continue
@@ -510,10 +668,23 @@ class TelegramSource:
             self.catalog.source_done(self.gen)
 
     def publish(self, entry: dict):
+        sha = entry.get("sha256") or _sha256(entry["path"])
+        entry["sha256"] = sha
+        entry["signed"] = self.catalog.check_signatures(sha, self.sigs.get(sha, []))
+        if self.catalog.enforced():
+            if entry["signed"]:
+                entry["review"] = "approved" if entry["review"] != "trusted" else "trusted"
+            elif entry["review"] in ("trusted", "approved"):
+                entry["review"] = "unsigned"
+            if entry["review"] == "unsigned" and not (self.is_admin() or entry["mine"]):
+                return
         if entry["review"] in ("trusted", "approved"):
             self.catalog.add(self.gen, entry)
         else:
             self.catalog.add_review(self.gen, entry)
+
+    def is_admin(self) -> bool:
+        return (not self.admins_only) or self.self_id in self.admins
 
     def loaded(self, key: str, downloaded: str, path: str, base: dict):
         import shutil
@@ -523,6 +694,7 @@ class TelegramSource:
                 shutil.copyfile(downloaded, path)
                 info = self.catalog.describe_file(path)
                 if info:
+                    info = {**info, "sha256": _sha256(path)}
                     self.catalog._meta()[key] = info
                     self.catalog._save_meta()
                     self.publish({**info, **base, "path": path})
@@ -591,6 +763,12 @@ class GitSource:
             raise ValueError("not a valid plugin or brush")
         if item.get("id") and info.get("kind") == "plugin" and item["id"] != info["id"]:
             raise ValueError(f"index says id {item['id']!r}, file says {info['id']!r}")
+        file_sha = _sha256(path)
+        signed = self.catalog.check_signatures(
+            file_sha, [item["sig"]] if isinstance(item.get("sig"), str) else [])
+        if self.catalog.enforced() and not signed:
+            raise ValueError("not signed by a trusted key")
+        info = {**info, "sha256": file_sha, "signed": signed}
         return {**info, "source": self.title, "date": int(item.get("date") or 0),
                 "link": item.get("homepage") or "", "file_name": name, "path": path}
 

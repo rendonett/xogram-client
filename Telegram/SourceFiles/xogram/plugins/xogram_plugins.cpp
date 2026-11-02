@@ -1473,17 +1473,37 @@ QVariantMap CatalogSubmit(const QString &path) {
 	}
 }
 
-bool CatalogModerate(int64 messageId, bool approve) {
+QString CatalogModerate(int64 messageId, bool approve) {
 	if (!S().running) {
-		return false;
+		return u"The plugin runtime is not running."_q;
 	}
 	py::gil_scoped_acquire gil;
 	try {
-		return CallHost("catalog_moderate", messageId, approve).cast<bool>();
+		const auto result = ToVariant(
+			CallHost("catalog_moderate", messageId, approve)).toMap();
+		return result[u"ok"_q].toBool()
+			? QString()
+			: result[u"error"_q].toString();
 	} catch (const std::exception &e) {
 		LogError("catalog_moderate", e);
+		return QString::fromUtf8(e.what());
 	}
-	return false;
+}
+
+QVariantMap CatalogKey(const QString &action, const QString &path) {
+	if (!S().running) {
+		return { { u"ok"_q, false }, { u"error"_q, u"The plugin runtime is not running."_q } };
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		return ToVariant(CallHost(
+			"catalog_key",
+			action.toStdString(),
+			path.toStdString())).toMap();
+	} catch (const std::exception &e) {
+		LogError("catalog_key", e);
+		return { { u"ok"_q, false }, { u"error"_q, QString::fromUtf8(e.what()) } };
+	}
 }
 
 rpl::producer<> CatalogChanges() {
