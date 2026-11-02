@@ -259,6 +259,8 @@ const std::vector<EditorActionInfo> &EditorActions() {
 			{ Action::Eraser, u"eraser"_q, tools, u"Eraser"_q, Keys("E") },
 			{ Action::Fill, u"fill"_q, tools, u"Fill"_q, Keys("G") },
 			{ Action::Select, u"select"_q, tools, u"Select and transform"_q, Keys("V") },
+			{ Action::Lasso, u"lasso"_q, tools, u"Lasso selection"_q, Keys("L") },
+			{ Action::Gradient, u"gradient"_q, tools, u"Gradient"_q, Keys("Shift+G") },
 			{ Action::Text, u"text"_q, tools, u"New text"_q, Keys("T") },
 			{ Action::BrushSmaller, u"brush_smaller"_q, brush, u"Smaller brush"_q, Keys("[") },
 			{ Action::BrushBigger, u"brush_bigger"_q, brush, u"Bigger brush"_q, Keys("]") },

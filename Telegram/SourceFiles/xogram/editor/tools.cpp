@@ -27,6 +27,7 @@ struct State {
 	rpl::variable<CanvasTool> tool = CanvasTool::None;
 	FillSettings fill;
 	GridSettings grid;
+	GradientSettings gradient;
 	StrokeSettings stroke;
 	rpl::event_stream<> gridChanges;
 	rpl::event_stream<> strokeChanges;
@@ -115,6 +116,11 @@ void NotifyGridChanged() {
 
 rpl::producer<> GridChanges() {
 	return S().gridChanges.events();
+}
+
+GradientSettings &CurrentGradient() {
+	LoadToolSettings();
+	return S().gradient;
 }
 
 StrokeSettings &CurrentStroke() {
@@ -289,6 +295,10 @@ void LoadToolSettings() {
 		stroke.value(u"rays"_q).toInt(s.stroke.rays),
 		2,
 		24);
+	const auto gradient = object.value(u"gradient"_q).toObject();
+	s.gradient.radial = gradient.value(u"radial"_q).toBool(s.gradient.radial);
+	s.gradient.toTransparent = gradient.value(u"to_transparent"_q).toBool(
+		s.gradient.toTransparent);
 }
 
 void SaveToolSettings() {
@@ -308,6 +318,10 @@ void SaveToolSettings() {
 			{ u"style"_q, style },
 			{ u"step"_q, s.grid.step },
 			{ u"thirds"_q, s.grid.thirds },
+		} },
+		{ u"gradient"_q, QJsonObject{
+			{ u"radial"_q, s.gradient.radial },
+			{ u"to_transparent"_q, s.gradient.toTransparent },
 		} },
 		{ u"stroke"_q, QJsonObject{
 			{ u"stabilizer"_q, StabilizerId(s.stroke.stabilizer) },
@@ -470,7 +484,7 @@ CanvasTools::CanvasTools(not_null<QGraphicsScene*> scene, Hooks hooks)
 		refresh();
 	}, _lifetime);
 	CanvasToolValue() | rpl::on_next([=](CanvasTool tool) {
-		if (tool != CanvasTool::Select) {
+		if (!SelectsItems(tool)) {
 			reset();
 		}
 		const auto cursor = (tool == CanvasTool::None)
@@ -521,7 +535,7 @@ void CanvasTools::duplicateSelection() {
 }
 
 bool CanvasTools::key(not_null<QKeyEvent*> e) {
-	if (CurrentCanvasTool() != CanvasTool::Select || _targets.empty()) {
+	if (!SelectsItems(CurrentCanvasTool()) || _targets.empty()) {
 		return false;
 	}
 	if (e->key() == Qt::Key_Delete || e->key() == Qt::Key_Backspace) {
@@ -575,11 +589,17 @@ bool CanvasTools::press(not_null<QGraphicsSceneMouseEvent*> e) {
 		return true;
 	}
 	_pressPoint = _point = point;
+	if (tool == CanvasTool::Gradient) {
+		_drag = Drag::Gradient;
+		refresh();
+		return true;
+	}
 	_drag = hitTest(point);
 	_pressFrameTransform = _frameTransform;
 	_group = QTransform();
 	if (_drag == Drag::None) {
-		_drag = Drag::Band;
+		_drag = (tool == CanvasTool::Lasso) ? Drag::Lasso : Drag::Band;
+		_outline = QPolygonF{ point };
 	}
 	refresh();
 	return true;
@@ -594,7 +614,13 @@ bool CanvasTools::move(not_null<QGraphicsSceneMouseEvent*> e) {
 		return true;
 	}
 	_point = e->scenePos();
-	if (_drag == Drag::Band) {
+	if (_drag == Drag::Band || _drag == Drag::Gradient) {
+		refresh();
+		return true;
+	} else if (_drag == Drag::Lasso) {
+		if (Length(_point - _outline.back()) * viewScale() >= Px(3)) {
+			_outline.push_back(_point);
+		}
 		refresh();
 		return true;
 	}
@@ -633,7 +659,19 @@ bool CanvasTools::release(not_null<QGraphicsSceneMouseEvent*> e) {
 	}
 	e->accept();
 	const auto drag = std::exchange(_drag, Drag::None);
-	if (drag == Drag::Band) {
+	if (drag == Drag::Gradient) {
+		gradient(_pressPoint, e->scenePos());
+	} else if (drag == Drag::Lasso) {
+		auto outline = std::exchange(_outline, QPolygonF());
+		outline.push_back(e->scenePos());
+		const auto click = (Length(e->scenePos() - _pressPoint) * viewScale())
+			< Px(4);
+		if (click || outline.size() < 3) {
+			select(QRectF(_pressPoint, e->scenePos()).normalized(), true);
+		} else {
+			selectOutline(outline);
+		}
+	} else if (drag == Drag::Band) {
 		const auto band = QRectF(_pressPoint, e->scenePos()).normalized();
 		const auto click = (Length(e->scenePos() - _pressPoint) * viewScale())
 			< Px(4);
@@ -735,6 +773,97 @@ void CanvasTools::select(QRectF band, bool click) {
 		chosen = { *top };
 	}
 	setTargets(chosen);
+}
+
+bool CanvasTools::hitsOutline(
+		QGraphicsItem *item,
+		const QPolygonF &outline) const {
+	const auto bounds = outline.boundingRect();
+	if (!hits(item, bounds)) {
+		return false; // nothing painted even in the outline's box
+	}
+	const auto line = dynamic_cast<Editor::ItemLine*>(item);
+	if (!line) {
+		const auto box = item->sceneBoundingRect();
+		return outline.containsPoint(box.center(), Qt::OddEvenFill);
+	}
+	// Strokes: most of what is painted is inside the outline (so a big fill
+	// or gradient under the strokes isn't taken by its fringe).
+	const auto &pixmap = line->pixmap();
+	const auto image = pixmap.toImage().convertToFormat(
+		QImage::Format_ARGB32_Premultiplied);
+	const auto ratio = pixmap.devicePixelRatio();
+	const auto transform = item->sceneTransform();
+	const auto step = std::max(
+		1,
+		std::min(image.width(), image.height()) / 96);
+	auto painted = 0.;
+	auto inside = 0.;
+	for (auto y = 0; y < image.height(); y += step) {
+		const auto row = reinterpret_cast<const uint32*>(image.constScanLine(y));
+		for (auto x = 0; x < image.width(); x += step) {
+			const auto alpha = qAlpha(row[x]);
+			if (alpha <= 8) {
+				continue;
+			}
+			painted += alpha;
+			const auto point = transform.map(QPointF(x / ratio, y / ratio));
+			if (outline.containsPoint(point, Qt::OddEvenFill)) {
+				inside += alpha;
+			}
+		}
+	}
+	return (painted > 0.) && (inside >= painted * 0.5);
+}
+
+void CanvasTools::selectOutline(const QPolygonF &outline) {
+	_targets.clear();
+	_frameRect = QRectF();
+	_frameTransform = QTransform();
+	if (!_hooks.candidates) {
+		return;
+	}
+	auto chosen = std::vector<QGraphicsItem*>();
+	for (const auto item : _hooks.candidates()) {
+		if (hitsOutline(item, outline)) {
+			chosen.push_back(item);
+		}
+	}
+	setTargets(chosen);
+}
+
+void CanvasTools::gradient(QPointF from, QPointF to) {
+	const auto rect = _scene->sceneRect();
+	if (!_hooks.addFill
+		|| rect.isEmpty()
+		|| Length(to - from) * viewScale() < Px(4)) {
+		return;
+	}
+	const auto &settings = CurrentGradient();
+	auto image = QImage(
+		rect.size().toSize(),
+		QImage::Format_ARGB32_Premultiplied);
+	image.fill(Qt::transparent);
+	auto end = settings.toTransparent ? _color : QColor(255, 255, 255);
+	if (settings.toTransparent) {
+		end.setAlpha(0);
+	}
+	const auto a = from - rect.topLeft();
+	const auto b = to - rect.topLeft();
+	auto p = QPainter(&image);
+	if (settings.radial) {
+		auto brush = QRadialGradient(a, Length(b - a));
+		brush.setColorAt(0., _color);
+		brush.setColorAt(1., end);
+		p.fillRect(image.rect(), brush);
+	} else {
+		auto brush = QLinearGradient(a, b);
+		brush.setColorAt(0., _color);
+		brush.setColorAt(1., end);
+		p.fillRect(image.rect(), brush);
+	}
+	p.end();
+	_hooks.addFill(std::move(image), rect.topLeft().toPoint());
 }
 
 void CanvasTools::setTargets(const std::vector<QGraphicsItem*> &chosen) {
@@ -873,6 +1002,33 @@ void CanvasTools::paintForeground(QPainter *p, const QRectF &rect) {
 		fill.setAlpha(28);
 		p->setBrush(fill);
 		p->drawRect(QRectF(_pressPoint, _point).normalized());
+	} else if (_drag == Drag::Lasso && _outline.size() > 1) {
+		auto pen = QPen(Accent(), Px(1.5));
+		pen.setCosmetic(true);
+		pen.setStyle(Qt::DashLine);
+		p->setPen(pen);
+		auto fill = Accent();
+		fill.setAlpha(28);
+		p->setBrush(fill);
+		auto outline = _outline;
+		outline.push_back(_point);
+		p->drawPolygon(outline);
+	} else if (_drag == Drag::Gradient) {
+		auto pen = QPen(Accent(), Px(2));
+		pen.setCosmetic(true);
+		p->setPen(pen);
+		p->drawLine(_pressPoint, _point);
+		p->setBrush(Qt::white);
+		const auto r = Px(4) / scale;
+		p->drawEllipse(_pressPoint, r, r);
+		p->drawEllipse(_point, r, r);
+		if (CurrentGradient().radial) {
+			pen.setStyle(Qt::DashLine);
+			p->setPen(pen);
+			p->setBrush(Qt::NoBrush);
+			const auto radius = Length(_point - _pressPoint);
+			p->drawEllipse(_pressPoint, radius, radius);
+		}
 	}
 	paintFrame(p, scale);
 	p->restore();

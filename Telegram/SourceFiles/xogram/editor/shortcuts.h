@@ -24,6 +24,8 @@ enum class EditorAction {
 	Eraser,
 	Fill,
 	Select,
+	Lasso,
+	Gradient,
 	Text,
 	BrushSmaller,
 	BrushBigger,

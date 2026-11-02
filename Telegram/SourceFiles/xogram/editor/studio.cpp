@@ -1866,11 +1866,47 @@ void Studio::fillCanvas(not_null<Ui::VerticalLayout*> content) {
 			"under the lines of the active layer, so outlines stay sharp."_q,
 		false), style::margins(0, 0, 0, Px(10)));
 
+	content->add(object_ptr<Label>(content, u"Gradient"_q, true));
+	const auto &gradient = CurrentGradient();
+	const auto setGradient = [=](Fn<void(GradientSettings&)> change) {
+		return [=] {
+			change(CurrentGradient());
+			SaveToolSettings();
+			rebuild();
+		};
+	};
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"Gradient tool"_q,
+			toggle(CanvasTool::Gradient),
+			tool == CanvasTool::Gradient },
+		{ u"Linear"_q, setGradient([](GradientSettings &s) {
+			s.radial = false;
+		}), !gradient.radial },
+		{ u"Radial"_q, setGradient([](GradientSettings &s) {
+			s.radial = true;
+		}), gradient.radial },
+		{ u"To transparent"_q, setGradient([](GradientSettings &s) {
+			s.toTransparent = true;
+		}), gradient.toTransparent },
+		{ u"To white"_q, setGradient([](GradientSettings &s) {
+			s.toTransparent = false;
+		}), !gradient.toTransparent },
+	}), style::margins(0, Px(4), 0, Px(4)));
+	content->add(object_ptr<Label>(
+		content,
+		u"Drag from where the color starts to where it ends (for a radial "
+			"one: from the center out). The gradient goes under the lines of "
+			"the active layer."_q,
+		false), style::margins(0, 0, 0, Px(10)));
+
 	content->add(object_ptr<Label>(content, u"Select and transform"_q, true));
 	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
 		{ u"Select tool"_q,
 			toggle(CanvasTool::Select),
 			tool == CanvasTool::Select },
+		{ u"Lasso"_q,
+			toggle(CanvasTool::Lasso),
+			tool == CanvasTool::Lasso },
 		{ u"Duplicate"_q, [=] {
 			const auto tools = ActiveCanvasTools();
 			if (tools && tools->hasSelection()) {
@@ -1890,8 +1926,8 @@ void Studio::fillCanvas(not_null<Ui::VerticalLayout*> content) {
 	}), style::margins(0, Px(4), 0, Px(4)));
 	content->add(object_ptr<Label>(
 		content,
-		u"Drag a frame around strokes, text or stickers of the active "
-			"layer, or click one. Drag inside the frame to move, a corner to "
+		u"Drag a frame (or draw a free outline with the lasso) around "
+			"strokes, text or stickers of the active layer, or click one. Drag inside the frame to move, a corner to "
 			"scale, the dot on top to rotate (Shift: steps of 15°). Delete "
 			"removes it, Ctrl+D duplicates, Esc drops the frame, Ctrl+Z undoes "
 			"each change."_q,

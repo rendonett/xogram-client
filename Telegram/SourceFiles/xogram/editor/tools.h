@@ -20,7 +20,12 @@ enum class CanvasTool {
 	None,
 	Fill,
 	Select,
+	Lasso, // select by a free outline, then transform like Select
+	Gradient,
 };
+[[nodiscard]] inline bool SelectsItems(CanvasTool tool) {
+	return (tool == CanvasTool::Select) || (tool == CanvasTool::Lasso);
+}
 [[nodiscard]] CanvasTool CurrentCanvasTool();
 void SetCanvasTool(CanvasTool tool);
 [[nodiscard]] rpl::producer<CanvasTool> CanvasToolValue();
@@ -43,6 +48,12 @@ struct GridSettings {
 	bool thirds = false;
 };
 [[nodiscard]] GridSettings &CurrentGrid();
+
+struct GradientSettings {
+	bool radial = false;
+	bool toTransparent = true; // or to white
+};
+[[nodiscard]] GradientSettings &CurrentGradient();
 void NotifyGridChanged();
 [[nodiscard]] rpl::producer<> GridChanges();
 
@@ -163,6 +174,8 @@ private:
 		Move,
 		Scale,
 		Rotate,
+		Lasso,
+		Gradient,
 	};
 	struct Target {
 		QGraphicsItem *item = nullptr;
@@ -172,6 +185,11 @@ private:
 
 	void fill(QPointF position);
 	void select(QRectF band, bool click);
+	void selectOutline(const QPolygonF &outline);
+	void gradient(QPointF from, QPointF to);
+	[[nodiscard]] bool hitsOutline(
+		QGraphicsItem *item,
+		const QPolygonF &outline) const;
 	void setTargets(const std::vector<QGraphicsItem*> &items);
 	void apply(const QTransform &group);
 	void commit();
@@ -199,6 +217,7 @@ private:
 	Drag _drag = Drag::None;
 	QPointF _pressPoint;
 	QPointF _point;
+	QPolygonF _outline;
 	rpl::lifetime _lifetime;
 
 };

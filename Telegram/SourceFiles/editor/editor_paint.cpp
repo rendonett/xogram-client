@@ -1211,6 +1211,8 @@ void Paint::xogramAction(Xogram::EditorExt::EditorAction action) {
 	case A::Select:
 		canvasTool(CanvasTool::Select, u"Select and transform"_q);
 		break;
+	case A::Lasso: canvasTool(CanvasTool::Lasso, u"Lasso"_q); break;
+	case A::Gradient: canvasTool(CanvasTool::Gradient, u"Gradient"_q); break;
 	case A::Text: createTextItem(); break;
 	case A::BrushSmaller:
 	case A::BrushBigger:

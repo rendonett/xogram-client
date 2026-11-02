@@ -3176,6 +3176,7 @@ Panel::Panel(
 		openRequested();
 	}, lifetime());
 
+
 	Xogram::Plugins::SetNotesBridge({
 		.state = crl::guard(this, [=] {
 			if (_current.isEmpty()) {
