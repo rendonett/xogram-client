@@ -132,6 +132,18 @@ set(xogram_files
         xogram/editor/tools.h
         xogram/editor/text_look.cpp
         xogram/editor/text_look.h
+        xogram/studio/studio_canvas.cpp
+        xogram/studio/studio_canvas.h
+        xogram/studio/studio_document.cpp
+        xogram/studio/studio_entry.cpp
+        xogram/studio/studio_entry.h
+        xogram/studio/studio_panels.cpp
+        xogram/studio/studio_panels.h
+        xogram/studio/studio_window.cpp
+        xogram/studio/studio_window.h
+        xogram/studio/studio_document.h
+        xogram/studio/studio_widgets.cpp
+        xogram/studio/studio_widgets.h
         xogram/notes/notes_ai.cpp
         xogram/notes/notes_ai.h
         xogram/notes/notes_ai_panel.cpp

@@ -1,0 +1,163 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+#pragma once
+
+#include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
+
+namespace Xogram::Studio {
+
+enum class Blend {
+	Normal,
+	Multiply,
+	Screen,
+	Overlay,
+	Darken,
+	Lighten,
+	ColorDodge,
+	ColorBurn,
+	HardLight,
+	SoftLight,
+	Difference,
+	Exclusion,
+	Add,
+};
+inline constexpr auto kBlendCount = 13;
+[[nodiscard]] QString BlendName(Blend blend);
+[[nodiscard]] QPainter::CompositionMode BlendMode(Blend blend);
+
+struct Layer {
+	int id = 0;
+	QString name;
+	QImage image; // ARGB32 premultiplied, the size of the document
+	double opacity = 1.;
+	Blend blend = Blend::Normal;
+	bool visible = true;
+	bool locked = false;
+	bool alphaLocked = false; // paint only where there is paint
+};
+
+// What is being drawn and not committed yet, shown over the active layer.
+struct Overlay {
+	const QImage *stroke = nullptr; // document sized
+	QPainter::CompositionMode mode = QPainter::CompositionMode_SourceOver;
+	double opacity = 1.;
+	std::vector<QTransform> copies; // symmetry
+	const QImage *floating = nullptr; // moved pixels
+	QPoint floatingAt;
+	bool hideActive = false; // the floating copy is the whole layer
+	const QImage *cutout = nullptr; // where the floating pixels came from
+};
+
+class Document final {
+public:
+	Document(QSize size, QColor background);
+	explicit Document(QImage image);
+
+	[[nodiscard]] QSize size() const {
+		return _size;
+	}
+	[[nodiscard]] QRect rect() const {
+		return QRect(QPoint(), _size);
+	}
+	[[nodiscard]] std::vector<Layer> &layers() {
+		return _layers;
+	}
+	[[nodiscard]] const std::vector<Layer> &layers() const {
+		return _layers;
+	}
+	[[nodiscard]] int activeIndex() const {
+		return _active;
+	}
+	[[nodiscard]] Layer *active();
+	void setActive(int index);
+	[[nodiscard]] int indexOf(int id) const;
+
+	// Layers, all undoable.
+	int addLayer(const QString &name, QImage image = QImage());
+	void duplicateLayer();
+	void removeLayer();
+	void moveLayer(int delta);
+	void mergeDown();
+	void setLayerProperty(
+		int index,
+		const QString &what,
+		Fn<void(Layer&)> change);
+	void clearLayer();
+	void flattenImage();
+	// Every layer at once: flips, turns, canvas and image size.
+	void transformImage(
+		const QString &what,
+		QSize size,
+		Fn<QImage(const QImage &layer)> transform);
+	[[nodiscard]] static QImage OraPicture(const QString &path);
+	[[nodiscard]] QString nextLayerName() const;
+
+	// The selection limits painting; empty means everything.
+	[[nodiscard]] const QPainterPath &selection() const {
+		return _selection;
+	}
+	void setSelection(QPainterPath path, const QString &what);
+
+	// Pixels of a layer changed in `rect`: `before` is what was there.
+	void pushPixels(
+		int layerId,
+		QRect rect,
+		QImage before,
+		const QString &what);
+
+	// Paints `rect` of the picture into `target` (document sized, cleared).
+	void composite(QImage &target, QRect rect, const Overlay *overlay) const;
+	[[nodiscard]] QImage flatten() const;
+	[[nodiscard]] QImage thumbnail(int layerIndex, QSize size) const;
+
+	// History.
+	[[nodiscard]] bool canUndo() const;
+	[[nodiscard]] bool canRedo() const;
+	void undo();
+	void redo();
+	[[nodiscard]] QStringList historyNames() const;
+	[[nodiscard]] int historyPosition() const;
+	void goToHistory(int position);
+	[[nodiscard]] bool modified() const;
+	void markSaved();
+
+	// Repaint `rect` (empty: everything) / the layers list changed.
+	[[nodiscard]] rpl::producer<QRect> repaints() const;
+	[[nodiscard]] rpl::producer<> layersChanged() const;
+	void repaint(QRect rect = QRect());
+
+	// OpenRaster: layers, blend modes, opacity; Krita and GIMP open it.
+	[[nodiscard]] bool saveOra(const QString &path) const;
+	[[nodiscard]] static std::unique_ptr<Document> LoadOra(const QString &path);
+
+private:
+	struct Step {
+		QString name;
+		Fn<void()> undo;
+		Fn<void()> redo;
+		qint64 bytes = 0;
+	};
+
+	void push(Step step);
+	void structureChanged();
+	[[nodiscard]] Layer makeLayer(const QString &name, QImage image);
+
+	QSize _size;
+	std::vector<Layer> _layers;
+	int _active = 0;
+	int _nextId = 1;
+	QPainterPath _selection;
+
+	std::vector<Step> _steps;
+	int _position = 0; // steps before it are done
+	int _savedPosition = 0;
+
+	rpl::event_stream<QRect> _repaints;
+	rpl::event_stream<> _layersChanged;
+
+};
+
+} // namespace Xogram::Studio

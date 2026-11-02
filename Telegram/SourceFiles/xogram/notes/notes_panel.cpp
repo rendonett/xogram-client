@@ -13,6 +13,9 @@
 #include "xogram/notes/notes_export.h"
 #include "xogram/notes/notes_backup.h"
 #include "xogram/notes/notes_canvas.h"
+#include "xogram/editor/project.h"
+#include "xogram/studio/studio_document.h"
+#include "xogram/studio/studio_window.h"
 #include "xogram/notes/notes_crypt.h"
 #include "xogram/notes/notes_history.h"
 #include "xogram/notes/notes_tasks.h"
@@ -3216,6 +3219,7 @@ private:
 	void insertEmbeds(const QStringList &names);
 	void newDrawing();
 	void editDrawing(const QString &path);
+	[[nodiscard]] QString StudioProjectPath(const QString &path);
 	void showImageMenu(const QString &path, QPoint global);
 	void showFileMenu(const QString &path, QPoint global);
 	bool appendClip(const QString &rel, const QString &markdown);
@@ -3584,6 +3588,7 @@ Panel::Panel(
 	OpenRequests() | rpl::on_next([=] {
 		openRequested();
 	}, lifetime());
+
 
 
 
@@ -4651,19 +4656,37 @@ void Panel::newDrawing() {
 	if (_current.isEmpty()) {
 		return;
 	}
-	OpenDrawing(this, _controller, BlankCanvas(), crl::guard(this, [=](
-			DrawingResult result) {
-		const auto name = saveAttachment(
-			u"Drawing %1.png"_q.arg(
-				QDateTime::currentDateTime().toString(
-					u"yyyy-MM-dd HHmmss"_q)),
-			result.picture);
-		if (!name.isEmpty()) {
-			const auto path = Absolute(Join(attachmentsDir(), name));
-			SaveDrawing(DrawingProjectPath(Folder(), path), path, result);
-			insertEmbeds({ name });
-		}
-	}));
+	Studio::OpenStudio({
+		.title = u"Drawing"_q,
+		.newSize = QSize(1600, 1000),
+		.done = crl::guard(this, [=](
+				QImage picture,
+				const Studio::Document &document) {
+			const auto name = saveAttachment(
+				u"Drawing %1.png"_q.arg(
+					QDateTime::currentDateTime().toString(
+						u"yyyy-MM-dd HHmmss"_q)),
+				picture);
+			if (!name.isEmpty()) {
+				const auto path = Absolute(Join(attachmentsDir(), name));
+				const auto project = StudioProjectPath(path);
+				QDir().mkpath(QFileInfo(project).absolutePath());
+				(void)document.saveOra(project);
+				insertEmbeds({ name });
+			}
+		}),
+	});
+}
+
+// The layers of a picture: .xogram/drawings/<picture>.ora (xogram Studio),
+// older ones .xodraw (the photo editor).
+QString Panel::StudioProjectPath(const QString &path) {
+	auto result = DrawingProjectPath(Folder(), path);
+	if (result.endsWith(u".xodraw"_q)) {
+		result.chop(7);
+		result += u".ora"_q;
+	}
+	return result;
 }
 
 void Panel::editDrawing(const QString &path) {
@@ -4673,20 +4696,52 @@ void Panel::editDrawing(const QString &path) {
 	if (image.isNull()) {
 		return;
 	}
-	const auto project = DrawingProjectPath(Folder(), path);
-	OpenDrawing(this, _controller, std::move(image), crl::guard(this, [=](
-			DrawingResult result) {
-		auto file = QSaveFile(path);
-		const auto format = QFileInfo(path).suffix().toLower().toUtf8();
-		if (file.open(QIODevice::WriteOnly)
-			&& result.picture.save(&file, format.constData())
-			&& file.commit()) {
-			_editor->dropImageCache(path);
-			SaveDrawing(project, path, result);
-		} else {
-			_controller->showToast(u"Could not save the picture."_q);
-		}
-	}), project);
+	const auto ora = StudioProjectPath(path);
+	const auto old = DrawingProjectPath(Folder(), path);
+	auto projectOk = false;
+	if (QFile::exists(ora)) {
+		const auto merged = Studio::Document::OraPicture(ora);
+		projectOk = !merged.isNull()
+			&& (EditorExt::PictureFingerprint(merged)
+				== EditorExt::PictureFingerprint(QImage(path)));
+	}
+	if (!projectOk && QFile::exists(old)) {
+		// Made in the photo editor: its layers open there.
+		OpenDrawing(this, _controller, std::move(image), crl::guard(this, [=](
+				DrawingResult result) {
+			auto file = QSaveFile(path);
+			const auto format = QFileInfo(path).suffix().toLower().toUtf8();
+			if (file.open(QIODevice::WriteOnly)
+				&& result.picture.save(&file, format.constData())
+				&& file.commit()) {
+				_editor->dropImageCache(path);
+				SaveDrawing(old, path, result);
+			} else {
+				_controller->showToast(u"Could not save the picture."_q);
+			}
+		}), old);
+		return;
+	}
+	Studio::OpenStudio({
+		.image = std::move(image),
+		.projectPath = projectOk ? ora : QString(),
+		.title = QFileInfo(path).completeBaseName(),
+		.done = crl::guard(this, [=](
+				QImage picture,
+				const Studio::Document &document) {
+			auto file = QSaveFile(path);
+			const auto format = QFileInfo(path).suffix().toLower().toUtf8();
+			if (file.open(QIODevice::WriteOnly)
+				&& picture.save(&file, format.constData())
+				&& file.commit()) {
+				_editor->dropImageCache(path);
+				QDir().mkpath(QFileInfo(ora).absolutePath());
+				(void)document.saveOra(ora);
+			} else {
+				_controller->showToast(u"Could not save the picture."_q);
+			}
+		}),
+	});
 }
 
 void Panel::showFileMenu(const QString &path, QPoint global) {

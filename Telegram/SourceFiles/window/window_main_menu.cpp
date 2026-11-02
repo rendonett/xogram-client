@@ -89,6 +89,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/ui/settings/settings_main.h"
 #include "styles/style_info.h"
 #include "xogram/plugins/xogram_plugins.h"
+#include "xogram/studio/studio_window.h"
 
 
 namespace Window {
@@ -851,6 +852,12 @@ void MainMenu::setupMenu() {
 		{ &st::menuIconCustomize }
 	)->setClickedCallback([=] {
 		Xogram::Plugins::ShowPluginsBox(controller);
+	});
+	addAction(
+		rpl::single(u"xogram Studio"_q),
+		{ &st::menuIconDraw }
+	)->setClickedCallback([] {
+		Xogram::Studio::OpenStudio({});
 	});
 	Xogram::Plugins::FillMainMenu(
 		&controller->session(),

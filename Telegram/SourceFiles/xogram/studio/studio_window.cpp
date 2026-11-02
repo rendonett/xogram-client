@@ -1,0 +1,1210 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+#include "xogram/studio/studio_window.h"
+
+#include "core/application.h"
+#include "core/file_utilities.h"
+#include "ui/painter.h"
+#include "ui/widgets/popup_menu.h"
+#include "window/window_controller.h"
+#include "xogram/editor/shortcuts.h"
+#include "xogram/studio/studio_canvas.h"
+#include "xogram/studio/studio_document.h"
+#include "xogram/studio/studio_panels.h"
+#include "xogram/studio/studio_widgets.h"
+#include "styles/style_basic.h"
+#include "styles/style_widgets.h"
+
+#include <QtCore/QDir>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
+#include <QtCore/QSaveFile>
+#include <QtGui/QClipboard>
+#include <QtGui/QGuiApplication>
+#include <QtGui/QScreen>
+#include <QtWidgets/QCheckBox>
+#include <QtWidgets/QDialog>
+#include <QtWidgets/QGridLayout>
+#include <QtWidgets/QHBoxLayout>
+#include <QtWidgets/QLabel>
+#include <QtWidgets/QMessageBox>
+#include <QtWidgets/QPlainTextEdit>
+#include <QtWidgets/QPushButton>
+#include <QtWidgets/QSpinBox>
+#include <QtWidgets/QVBoxLayout>
+
+namespace Xogram::Studio {
+namespace {
+
+constexpr auto kMaxSide = 16384;
+
+[[nodiscard]] QString SettingsPath() {
+	return cWorkingDir() + u"xogram/studio.json"_q;
+}
+
+[[nodiscard]] QString DialogStyle() {
+	const auto &t = CurrentTheme();
+	return u"QDialog { background: %1; } QLabel, QCheckBox { color: %2; } "
+		"QSpinBox, QLineEdit, QPlainTextEdit { background: %3; color: %2; "
+		"border: 1px solid %4; border-radius: 6px; padding: 4px 6px; "
+		"selection-background-color: %5; } "
+		"QPushButton { background: %3; color: %2; border: 1px solid %4; "
+		"border-radius: 7px; padding: 6px 14px; } "
+		"QPushButton:hover { background: %6; } "
+		"QPushButton:checked { background: %5; color: %7; border: none; } "
+		"QPushButton#accent { background: %5; color: %7; border: none; }"_q
+		.arg(t.window.name(), t.fg.name(), t.panel.name(), t.border.name(),
+			t.accent.name(), t.hover.name(), t.accentFg.name());
+}
+
+struct NewCanvas {
+	QSize size;
+	QColor background;
+};
+
+[[nodiscard]] std::optional<NewCanvas> AskNewCanvas(
+		QWidget *parent,
+		QSize initial,
+		QColor second) {
+	auto dialog = QDialog(parent);
+	dialog.setWindowTitle(u"New picture"_q);
+	dialog.setStyleSheet(DialogStyle());
+	auto layout = new QVBoxLayout(&dialog);
+	layout->setSpacing(10);
+	auto title = new QLabel(u"Size of the picture"_q);
+	auto titleFont = st::semiboldFont->f;
+	titleFont.setPixelSize(st::semiboldFont->f.pixelSize() + 3);
+	title->setFont(titleFont);
+	layout->addWidget(title);
+	auto presets = new QGridLayout();
+	struct Preset {
+		const char *name;
+		QSize size;
+	};
+	const auto list = std::array<Preset, 8>{ {
+		{ "Screen 1920×1080", { 1920, 1080 } },
+		{ "4K 3840×2160", { 3840, 2160 } },
+		{ "Square 2048", { 2048, 2048 } },
+		{ "Phone 1080×1920", { 1080, 1920 } },
+		{ "A4 300 dpi", { 2480, 3508 } },
+		{ "A5 300 dpi", { 1748, 2480 } },
+		{ "Sticker 512", { 512, 512 } },
+		{ "Note 1600×1000", { 1600, 1000 } },
+	} };
+	auto width = new QSpinBox();
+	auto height = new QSpinBox();
+	for (const auto box : { width, height }) {
+		box->setRange(1, kMaxSide);
+		box->setSuffix(u" px"_q);
+	}
+	width->setValue(initial.width());
+	height->setValue(initial.height());
+	for (auto i = 0; i != int(list.size()); ++i) {
+		auto button = new QPushButton(QString::fromUtf8(list[i].name));
+		const auto size = list[i].size;
+		QObject::connect(button, &QPushButton::clicked, [=] {
+			width->setValue(size.width());
+			height->setValue(size.height());
+		});
+		presets->addWidget(button, i / 2, i % 2);
+	}
+	layout->addLayout(presets);
+	auto sizes = new QHBoxLayout();
+	sizes->addWidget(new QLabel(u"Width"_q));
+	sizes->addWidget(width);
+	sizes->addSpacing(8);
+	sizes->addWidget(new QLabel(u"Height"_q));
+	sizes->addWidget(height);
+	auto swap = new QPushButton(u"⇄"_q);
+	QObject::connect(swap, &QPushButton::clicked, [=] {
+		const auto w = width->value();
+		width->setValue(height->value());
+		height->setValue(w);
+	});
+	sizes->addWidget(swap);
+	layout->addLayout(sizes);
+	layout->addWidget(new QLabel(u"Background"_q));
+	auto backgrounds = new QHBoxLayout();
+	auto white = new QPushButton(u"White"_q);
+	auto clear = new QPushButton(u"Transparent"_q);
+	auto colored = new QPushButton(u"Second color"_q);
+	for (const auto button : { white, clear, colored }) {
+		button->setCheckable(true);
+		button->setAutoExclusive(true);
+		backgrounds->addWidget(button);
+	}
+	white->setChecked(true);
+	layout->addLayout(backgrounds);
+	auto buttons = new QHBoxLayout();
+	buttons->addStretch();
+	auto cancel = new QPushButton(u"Cancel"_q);
+	auto create = new QPushButton(u"Create"_q);
+	create->setObjectName(u"accent"_q);
+	create->setDefault(true);
+	buttons->addWidget(cancel);
+	buttons->addWidget(create);
+	layout->addLayout(buttons);
+	QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+	QObject::connect(create, &QPushButton::clicked, &dialog, &QDialog::accept);
+	if (dialog.exec() != QDialog::Accepted) {
+		return std::nullopt;
+	}
+	return NewCanvas{
+		.size = QSize(width->value(), height->value()),
+		.background = white->isChecked()
+			? QColor(255, 255, 255)
+			: clear->isChecked()
+			? QColor(Qt::transparent)
+			: second,
+	};
+}
+
+[[nodiscard]] std::optional<QSize> AskSize(
+		QWidget *parent,
+		const QString &title,
+		QSize current,
+		bool keepRatio) {
+	auto dialog = QDialog(parent);
+	dialog.setWindowTitle(title);
+	dialog.setStyleSheet(DialogStyle());
+	auto layout = new QVBoxLayout(&dialog);
+	auto row = new QHBoxLayout();
+	auto width = new QSpinBox();
+	auto height = new QSpinBox();
+	for (const auto box : { width, height }) {
+		box->setRange(1, kMaxSide);
+		box->setSuffix(u" px"_q);
+	}
+	width->setValue(current.width());
+	height->setValue(current.height());
+	row->addWidget(new QLabel(u"Width"_q));
+	row->addWidget(width);
+	row->addWidget(new QLabel(u"Height"_q));
+	row->addWidget(height);
+	layout->addLayout(row);
+	auto ratio = new QCheckBox(u"Keep the proportions"_q);
+	ratio->setChecked(keepRatio);
+	layout->addWidget(ratio);
+	const auto aspect = current.width() / double(std::max(current.height(), 1));
+	auto guard = std::make_shared<bool>(false);
+	QObject::connect(width, &QSpinBox::valueChanged, [=](int value) {
+		if (ratio->isChecked() && !*guard) {
+			*guard = true;
+			height->setValue(std::max(1, int(std::round(value / aspect))));
+			*guard = false;
+		}
+	});
+	QObject::connect(height, &QSpinBox::valueChanged, [=](int value) {
+		if (ratio->isChecked() && !*guard) {
+			*guard = true;
+			width->setValue(std::max(1, int(std::round(value * aspect))));
+			*guard = false;
+		}
+	});
+	auto buttons = new QHBoxLayout();
+	buttons->addStretch();
+	auto cancel = new QPushButton(u"Cancel"_q);
+	auto ok = new QPushButton(u"Apply"_q);
+	ok->setObjectName(u"accent"_q);
+	ok->setDefault(true);
+	buttons->addWidget(cancel);
+	buttons->addWidget(ok);
+	layout->addLayout(buttons);
+	QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+	QObject::connect(ok, &QPushButton::clicked, &dialog, &QDialog::accept);
+	if (dialog.exec() != QDialog::Accepted) {
+		return std::nullopt;
+	}
+	return QSize(width->value(), height->value());
+}
+
+[[nodiscard]] std::optional<QString> AskText(QWidget *parent) {
+	auto dialog = QDialog(parent);
+	dialog.setWindowTitle(u"Text"_q);
+	dialog.setStyleSheet(DialogStyle());
+	auto layout = new QVBoxLayout(&dialog);
+	auto field = new QPlainTextEdit();
+	field->setMinimumSize(360, 120);
+	layout->addWidget(field);
+	auto buttons = new QHBoxLayout();
+	buttons->addStretch();
+	auto cancel = new QPushButton(u"Cancel"_q);
+	auto ok = new QPushButton(u"Add"_q);
+	ok->setObjectName(u"accent"_q);
+	buttons->addWidget(cancel);
+	buttons->addWidget(ok);
+	layout->addLayout(buttons);
+	QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+	QObject::connect(ok, &QPushButton::clicked, &dialog, &QDialog::accept);
+	field->setFocus();
+	if (dialog.exec() != QDialog::Accepted
+		|| field->toPlainText().trimmed().isEmpty()) {
+		return std::nullopt;
+	}
+	return field->toPlainText();
+}
+
+class Window final : public Ui::RpWidget {
+public:
+	explicit Window(OpenArgs args);
+
+protected:
+	void paintEvent(QPaintEvent *e) override;
+	void resizeEvent(QResizeEvent *e) override;
+	void keyPressEvent(QKeyEvent *e) override;
+	void keyReleaseEvent(QKeyEvent *e) override;
+	void closeEvent(QCloseEvent *e) override;
+	bool eventHook(QEvent *e) override;
+	bool focusNextPrevChild(bool next) override {
+		return false; // Tab hides the panels
+	}
+
+private:
+	void setDocument(std::unique_ptr<Document> document);
+	void layout();
+	void selectTool(Tool tool);
+	void settingsChanged();
+	void refreshPanels();
+	void showTab(int index);
+	void showMenu(int index, QPoint at);
+	void loadSettings();
+	void saveSettings();
+	void updateTitle();
+
+	void newCanvas();
+	void openFile();
+	void saveProject(Fn<void()> after = nullptr);
+	void exportPicture();
+	void finish();
+	void copySelection(bool cut);
+	void paste();
+	void selectAll();
+	void invertSelection();
+	void fillSelection();
+	void canvasSize();
+	void imageSize();
+	void flip(bool horizontal);
+	void turn(bool clockwise);
+	void addText(QPoint at);
+	void setPrimary(QColor color);
+	bool handleKey(QKeyEvent *e, bool press);
+	[[nodiscard]] QString statusText() const;
+
+	OpenArgs _args;
+	ToolSettings _settings;
+	std::unique_ptr<Document> _document;
+	rpl::lifetime _documentLifetime;
+	QString _projectPath;
+	bool _finished = false;
+	bool _panelsHidden = false;
+	int _tab = 0;
+	QPoint _cursor;
+
+	std::vector<TextButton*> _menus;
+	TextButton *_done = nullptr;
+	OptionsBar *_options = nullptr;
+	Toolbox *_toolbox = nullptr;
+	Canvas *_canvas = nullptr;
+	ColorDock *_color = nullptr;
+	std::vector<TextButton*> _tabs;
+	LayersDock *_layers = nullptr;
+	BrushesDock *_brushes = nullptr;
+	HistoryDock *_history = nullptr;
+	base::unique_qptr<Ui::PopupMenu> _menu;
+
+};
+
+Window::Window(OpenArgs args)
+: RpWidget(nullptr)
+, _args(std::move(args)) {
+	setAttribute(Qt::WA_DeleteOnClose);
+	setMinimumSize(Px(900), Px(560));
+	if (const auto main = Core::App().activePrimaryWindow()) {
+		setWindowIcon(main->widget()->windowIcon());
+	}
+	loadSettings();
+
+	const auto menus = std::array<QString, 6>{
+		u"File"_q, u"Edit"_q, u"Select"_q, u"Layer"_q, u"Image"_q, u"View"_q,
+	};
+	for (auto i = 0; i != int(menus.size()); ++i) {
+		const auto button = Ui::CreateChild<TextButton>(this, menus[i]);
+		button->setClickedCallback([=](QPoint at) { showMenu(i, at); });
+		_menus.push_back(button);
+	}
+	_done = Ui::CreateChild<TextButton>(
+		this,
+		_args.done ? u"Done"_q : u"Export…"_q,
+		true);
+	_done->setClickedCallback([=](QPoint) {
+		if (_args.done) {
+			finish();
+		} else {
+			exportPicture();
+		}
+	});
+	_options = Ui::CreateChild<OptionsBar>(this, &_settings, [=] {
+		settingsChanged();
+	});
+	_toolbox = Ui::CreateChild<Toolbox>(
+		this,
+		&_settings,
+		[=](Tool tool) { selectTool(tool); },
+		[=](bool) { showTab(0); },
+		[=] {
+			std::swap(_settings.primary, _settings.secondary);
+			_color->setColor(_settings.primary);
+			_toolbox->refresh();
+		});
+	_canvas = Ui::CreateChild<Canvas>(this, &_settings);
+	_color = Ui::CreateChild<ColorDock>(this, [=](QColor color) {
+		_settings.primary = color;
+		_toolbox->refresh();
+	});
+	_color->setColor(_settings.primary);
+	const auto tabs = std::array<QString, 3>{
+		u"Layers"_q, u"Brushes"_q, u"History"_q,
+	};
+	for (auto i = 0; i != int(tabs.size()); ++i) {
+		const auto button = Ui::CreateChild<TextButton>(this, tabs[i]);
+		button->setClickedCallback([=](QPoint) { showTab(i); });
+		_tabs.push_back(button);
+	}
+	const auto document = [=] { return _document.get(); };
+	_layers = Ui::CreateChild<LayersDock>(this, document);
+	_brushes = Ui::CreateChild<BrushesDock>(this, &_settings, [=] {
+		settingsChanged();
+	});
+	_history = Ui::CreateChild<HistoryDock>(this, document);
+
+	_canvas->viewChanges() | rpl::on_next([=] { update(); }, lifetime());
+	_canvas->cursorMoves() | rpl::on_next([=](QPoint point) {
+		_cursor = point;
+		update(0, height() - Px(26), width(), Px(26));
+	}, lifetime());
+	_canvas->colorPicked() | rpl::on_next([=](QColor color) {
+		setPrimary(color);
+	}, lifetime());
+	_canvas->textRequests() | rpl::on_next([=](QPoint at) {
+		addText(at);
+	}, lifetime());
+	ThemeChanges() | rpl::on_next([=] { update(); }, lifetime());
+
+	// The document.
+	auto loaded = std::unique_ptr<Document>();
+	if (!_args.projectPath.isEmpty() && QFile::exists(_args.projectPath)) {
+		loaded = Document::LoadOra(_args.projectPath);
+		if (loaded) {
+			_projectPath = _args.projectPath;
+		}
+	}
+	if (!loaded && !_args.image.isNull()) {
+		loaded = std::make_unique<Document>(_args.image);
+		loaded->markSaved();
+	}
+	const auto ask = !loaded;
+	if (!loaded) {
+		loaded = std::make_unique<Document>(_args.newSize, QColor(255, 255, 255));
+		loaded->markSaved();
+	}
+	setDocument(std::move(loaded));
+	selectTool(_settings.tool);
+	showTab(0);
+
+	const auto screen = Core::App().activePrimaryWindow()
+		? Core::App().activePrimaryWindow()->widget()->screen()
+		: QGuiApplication::primaryScreen();
+	const auto available = screen
+		? screen->availableGeometry()
+		: QRect(0, 0, 1280, 800);
+	const auto size = QSize(
+		std::min(Px(1360), available.width() - Px(40)),
+		std::min(Px(860), available.height() - Px(40)));
+	setGeometry(QRect(
+		available.center() - QPoint(size.width() / 2, size.height() / 2),
+		size));
+	show();
+	activateWindow();
+	_canvas->setFocus();
+	if (ask) {
+		crl::on_main(this, [=] {
+			if (const auto chosen = AskNewCanvas(this, _args.newSize, _settings.secondary)) {
+				auto document = std::make_unique<Document>(
+					chosen->size,
+					chosen->background);
+				document->markSaved();
+				setDocument(std::move(document));
+			}
+		});
+	}
+}
+
+void Window::loadSettings() {
+	auto file = QFile(SettingsPath());
+	if (!file.open(QIODevice::ReadOnly)) {
+		return;
+	}
+	const auto object = QJsonDocument::fromJson(file.readAll()).object();
+	_settings.brushSize = std::clamp(object.value(u"brush_size"_q).toDouble(12.), 1., 1000.);
+	_settings.eraserSize = std::clamp(object.value(u"eraser_size"_q).toDouble(40.), 1., 1000.);
+	const auto primary = QColor(object.value(u"primary"_q).toString());
+	const auto secondary = QColor(object.value(u"secondary"_q).toString());
+	if (primary.isValid()) {
+		_settings.primary = primary;
+	}
+	if (secondary.isValid()) {
+		_settings.secondary = secondary;
+	}
+	const auto brush = object.value(u"brush"_q).toString();
+	if (!brush.isEmpty()) {
+		auto all = EditorExt::BuiltinBrushes();
+		const auto user = EditorExt::UserBrushes();
+		all.insert(all.end(), user.begin(), user.end());
+		for (const auto &preset : all) {
+			if (preset.id == brush) {
+				_settings.brush = preset;
+			}
+		}
+	}
+}
+
+void Window::saveSettings() {
+	const auto object = QJsonObject{
+		{ u"brush_size"_q, _settings.brushSize },
+		{ u"eraser_size"_q, _settings.eraserSize },
+		{ u"primary"_q, _settings.primary.name(QColor::HexArgb) },
+		{ u"secondary"_q, _settings.secondary.name(QColor::HexArgb) },
+		{ u"brush"_q, _settings.brush ? _settings.brush->id : QString() },
+	};
+	QDir().mkpath(cWorkingDir() + u"xogram"_q);
+	auto file = QSaveFile(SettingsPath());
+	if (file.open(QIODevice::WriteOnly)) {
+		file.write(QJsonDocument(object).toJson());
+		file.commit();
+	}
+}
+
+void Window::setDocument(std::unique_ptr<Document> document) {
+	_documentLifetime.destroy();
+	_canvas->setDocument(nullptr);
+	_document = std::move(document);
+	_canvas->setDocument(_document.get());
+	_document->layersChanged() | rpl::on_next([=] {
+		refreshPanels();
+	}, _documentLifetime);
+	refreshPanels();
+	updateTitle();
+}
+
+void Window::updateTitle() {
+	auto title = _args.title.isEmpty() ? u"Untitled"_q : _args.title;
+	if (_document) {
+		title += u" — %1×%2"_q.arg(_document->size().width()).arg(
+			_document->size().height());
+		if (_document->modified()) {
+			title += u" •"_q;
+		}
+	}
+	setWindowTitle(title + u" — xogram Studio"_q);
+}
+
+void Window::refreshPanels() {
+	_layers->refresh();
+	_history->refresh();
+	updateTitle();
+	update();
+}
+
+void Window::selectTool(Tool tool) {
+	_settings.tool = tool;
+	_options->rebuild();
+	_toolbox->refresh();
+	_canvas->toolChanged();
+	update();
+}
+
+void Window::settingsChanged() {
+	_options->rebuild();
+	_toolbox->refresh();
+	_brushes->refresh();
+	_canvas->toolChanged();
+}
+
+void Window::setPrimary(QColor color) {
+	_settings.primary = color;
+	_color->setColor(color);
+	_color->remember(color);
+	_toolbox->refresh();
+}
+
+void Window::showTab(int index) {
+	_tab = index;
+	for (auto i = 0; i != int(_tabs.size()); ++i) {
+		_tabs[i]->setActive(i == index);
+	}
+	_layers->setVisible(index == 0 && !_panelsHidden);
+	_brushes->setVisible(index == 1 && !_panelsHidden);
+	_history->setVisible(index == 2 && !_panelsHidden);
+	layout();
+}
+
+void Window::layout() {
+	const auto menu = Px(38);
+	const auto options = Px(44);
+	const auto status = Px(26);
+	const auto tools = _panelsHidden ? 0 : Px(52);
+	const auto dock = _panelsHidden ? 0 : Px(300);
+	auto x = Px(8);
+	for (const auto button : _menus) {
+		button->moveToLeft(x, (menu - button->height()) / 2);
+		x += button->width();
+	}
+	_done->moveToLeft(width() - _done->width() - Px(10), (menu - _done->height()) / 2);
+	_options->setGeometry(0, menu, width(), options);
+	_options->setVisible(!_panelsHidden);
+	const auto top = menu + (_panelsHidden ? 0 : options);
+	const auto bottom = height() - status;
+	_toolbox->setGeometry(0, top, tools, bottom - top);
+	_toolbox->setVisible(!_panelsHidden);
+	_canvas->setGeometry(tools, top, width() - tools - dock, bottom - top);
+	const auto dockX = width() - dock;
+	const auto colorHeight = _color->heightForWidth(dock);
+	_color->setGeometry(dockX, top, dock, colorHeight);
+	_color->setVisible(!_panelsHidden);
+	auto tabX = dockX + Px(8);
+	const auto tabY = top + colorHeight + Px(4);
+	for (const auto tab : _tabs) {
+		tab->moveToLeft(tabX, tabY);
+		tab->setVisible(!_panelsHidden);
+		tabX += tab->width() + Px(4);
+	}
+	const auto panelTop = tabY + Px(34);
+	for (const auto panel : { (QWidget*)_layers, (QWidget*)_brushes, (QWidget*)_history }) {
+		panel->setGeometry(dockX, panelTop, dock, std::max(bottom - panelTop, 0));
+	}
+}
+
+void Window::resizeEvent(QResizeEvent *e) {
+	layout();
+}
+
+QString Window::statusText() const {
+	if (!_document) {
+		return QString();
+	}
+	auto parts = QStringList{
+		u"%1 × %2 px"_q.arg(_document->size().width()).arg(_document->size().height()),
+		u"%1%"_q.arg(int(std::round(_canvas->zoom() * 100))),
+	};
+	if (_canvas->angle() != 0.) {
+		parts.push_back(QString::number(int(std::round(_canvas->angle()))) + QChar(0x00B0));
+	}
+	if (_canvas->mirror()) {
+		parts.push_back(u"mirrored"_q);
+	}
+	if (_document->rect().contains(_cursor)) {
+		parts.push_back(u"%1, %2"_q.arg(_cursor.x()).arg(_cursor.y()));
+	}
+	if (const auto layer = _document->active()) {
+		parts.push_back(layer->name);
+	}
+	parts.push_back(ToolName(_settings.tool));
+	return parts.join(u"   ·   "_q);
+}
+
+void Window::paintEvent(QPaintEvent *e) {
+	auto p = QPainter(this);
+	const auto &theme = CurrentTheme();
+	p.fillRect(e->rect(), theme.window);
+	const auto menu = Px(38);
+	p.fillRect(0, menu - 1, width(), 1, theme.border);
+	const auto status = Px(26);
+	p.fillRect(0, height() - status, width(), 1, theme.border);
+	p.setFont(st::normalFont->f);
+	p.setPen(theme.sub);
+	p.drawText(
+		QRect(Px(12), height() - status, width() - Px(24), status),
+		Qt::AlignLeft | Qt::AlignVCenter,
+		statusText());
+	if (!_panelsHidden) {
+		const auto dock = Px(300);
+		p.fillRect(width() - dock, menu, 1, height() - menu - status, theme.border);
+	}
+}
+
+void Window::showMenu(int index, QPoint at) {
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	const auto add = [&](QString text, QString keys, Fn<void()> action) {
+		_menu->addAction(
+			keys.isEmpty() ? text : (text + u"\t"_q + keys),
+			crl::guard(this, action));
+	};
+	const auto document = _document.get();
+	switch (index) {
+	case 0:
+		add(u"New picture…"_q, u"Ctrl+N"_q, [=] { newCanvas(); });
+		add(u"Open…"_q, u"Ctrl+O"_q, [=] { openFile(); });
+		add(u"Save project (.ora)…"_q, u"Ctrl+S"_q, [=] { saveProject(); });
+		add(u"Export picture…"_q, u"Ctrl+Shift+E"_q, [=] { exportPicture(); });
+		add(u"Copy the picture"_q, u"Ctrl+Shift+C"_q, [=] {
+			QGuiApplication::clipboard()->setImage(_document->flatten());
+		});
+		if (_args.done) {
+			_menu->addSeparator();
+			add(u"Done"_q, u"Ctrl+Enter"_q, [=] { finish(); });
+		}
+		_menu->addSeparator();
+		add(u"Close"_q, u"Ctrl+W"_q, [=] { close(); });
+		break;
+	case 1:
+		add(u"Undo"_q, u"Ctrl+Z"_q, [=] { _document->undo(); });
+		add(u"Redo"_q, u"Ctrl+Shift+Z"_q, [=] { _document->redo(); });
+		_menu->addSeparator();
+		add(u"Cut"_q, u"Ctrl+X"_q, [=] { copySelection(true); });
+		add(u"Copy"_q, u"Ctrl+C"_q, [=] { copySelection(false); });
+		add(u"Paste as a layer"_q, u"Ctrl+V"_q, [=] { paste(); });
+		add(u"Clear"_q, u"Delete"_q, [=] { _document->clearLayer(); });
+		add(u"Fill with the color"_q, u"Shift+Backspace"_q, [=] { fillSelection(); });
+		break;
+	case 2:
+		add(u"Everything"_q, u"Ctrl+A"_q, [=] { selectAll(); });
+		add(u"Nothing"_q, u"Ctrl+D"_q, [=] {
+			if (!_document->selection().isEmpty()) {
+				_document->setSelection(QPainterPath(), u"Deselect"_q);
+			}
+		});
+		add(u"Invert"_q, u"Ctrl+Shift+I"_q, [=] { invertSelection(); });
+		break;
+	case 3:
+		add(u"New layer"_q, u"Ctrl+Shift+N"_q, [=] { _document->addLayer(QString()); });
+		add(u"Duplicate"_q, u"Ctrl+J"_q, [=] { _document->duplicateLayer(); });
+		add(u"Merge down"_q, u"Ctrl+E"_q, [=] { _document->mergeDown(); });
+		add(u"Delete"_q, QString(), [=] { _document->removeLayer(); });
+		_menu->addSeparator();
+		add(u"Flatten the picture"_q, QString(), [=] { _document->flattenImage(); });
+		break;
+	case 4:
+		add(u"Canvas size…"_q, QString(), [=] { canvasSize(); });
+		add(u"Picture size…"_q, QString(), [=] { imageSize(); });
+		_menu->addSeparator();
+		add(u"Flip horizontally"_q, QString(), [=] { flip(true); });
+		add(u"Flip vertically"_q, QString(), [=] { flip(false); });
+		add(u"Turn right 90°"_q, QString(), [=] { turn(true); });
+		add(u"Turn left 90°"_q, QString(), [=] { turn(false); });
+		break;
+	case 5:
+		add(u"Zoom in"_q, u"Ctrl+="_q, [=] { _canvas->zoomBy(1.25); });
+		add(u"Zoom out"_q, u"Ctrl+-"_q, [=] { _canvas->zoomBy(0.8); });
+		add(u"Fit to the window"_q, u"Ctrl+0"_q, [=] { _canvas->fit(); });
+		add(u"Actual pixels"_q, u"Ctrl+1"_q, [=] { _canvas->zoomTo(1.); });
+		_menu->addSeparator();
+		add(u"Turn the view left"_q, u"4"_q, [=] { _canvas->rotateTo(_canvas->angle() - 15.); });
+		add(u"Turn the view right"_q, u"6"_q, [=] { _canvas->rotateTo(_canvas->angle() + 15.); });
+		add(u"Straighten the view"_q, u"5"_q, [=] { _canvas->rotateTo(0.); });
+		add(u"Mirror the view"_q, u"F"_q, [=] { _canvas->setMirror(!_canvas->mirror()); });
+		_menu->addSeparator();
+		add(_panelsHidden ? u"Show the panels"_q : u"Hide the panels"_q, u"Tab"_q, [=] {
+			_panelsHidden = !_panelsHidden;
+			showTab(_tab);
+			update();
+		});
+		break;
+	}
+	(void)document;
+	_menu->popup(at);
+}
+
+void Window::newCanvas() {
+	const auto chosen = AskNewCanvas(this, _document->size(), _settings.secondary);
+	if (!chosen) {
+		return;
+	}
+	const auto apply = [=] {
+		auto document = std::make_unique<Document>(chosen->size, chosen->background);
+		document->markSaved();
+		_projectPath = QString();
+		setDocument(std::move(document));
+	};
+	if (_document->modified() && !_args.done) {
+		saveProject(apply);
+	} else {
+		apply();
+	}
+}
+
+void Window::openFile() {
+	FileDialog::GetOpenPath(
+		this,
+		u"Open a picture"_q,
+		u"Pictures and projects (*.ora *.png *.jpg *.jpeg *.webp *.bmp *.gif);;All files (*)"_q,
+		crl::guard(this, [=](FileDialog::OpenResult &&result) {
+			if (result.paths.isEmpty()) {
+				return;
+			}
+			const auto path = result.paths.front();
+			auto document = std::unique_ptr<Document>();
+			if (path.endsWith(u".ora"_q, Qt::CaseInsensitive)) {
+				document = Document::LoadOra(path);
+				_projectPath = path;
+			} else {
+				auto image = QImage(path);
+				if (!image.isNull()) {
+					document = std::make_unique<Document>(image);
+					document->markSaved();
+				}
+				_projectPath = QString();
+			}
+			if (!document) {
+				QMessageBox::warning(this, u"xogram Studio"_q, u"Could not open the file."_q);
+				return;
+			}
+			_args.title = QFileInfo(path).completeBaseName();
+			setDocument(std::move(document));
+		}));
+}
+
+void Window::saveProject(Fn<void()> after) {
+	const auto save = [=](const QString &path) {
+		if (_document->saveOra(path)) {
+			_projectPath = path;
+			_document->markSaved();
+			updateTitle();
+			if (after) {
+				after();
+			}
+		} else {
+			QMessageBox::warning(this, u"xogram Studio"_q, u"Could not save the project."_q);
+		}
+	};
+	if (!_projectPath.isEmpty() && !_args.done) {
+		save(_projectPath);
+		return;
+	}
+	FileDialog::GetWritePath(
+		this,
+		u"Save the project"_q,
+		u"OpenRaster (*.ora)"_q,
+		QDir::home().filePath((_args.title.isEmpty() ? u"picture"_q : _args.title) + u".ora"_q),
+		crl::guard(this, [=](QString &&path) {
+			if (!path.isEmpty()) {
+				if (!path.endsWith(u".ora"_q, Qt::CaseInsensitive)) {
+					path += u".ora"_q;
+				}
+				save(path);
+			}
+		}));
+}
+
+void Window::exportPicture() {
+	FileDialog::GetWritePath(
+		this,
+		u"Export the picture"_q,
+		u"PNG (*.png);;JPEG (*.jpg);;WebP (*.webp)"_q,
+		QDir::home().filePath((_args.title.isEmpty() ? u"picture"_q : _args.title) + u".png"_q),
+		crl::guard(this, [=](QString &&path) {
+			if (path.isEmpty()) {
+				return;
+			}
+			auto image = _document->flatten();
+			const auto lower = path.toLower();
+			if (lower.endsWith(u".jpg"_q) || lower.endsWith(u".jpeg"_q)) {
+				auto opaque = QImage(image.size(), QImage::Format_RGB32);
+				opaque.fill(Qt::white);
+				auto p = QPainter(&opaque);
+				p.drawImage(0, 0, image);
+				p.end();
+				image = opaque;
+			} else if (!lower.endsWith(u".png"_q) && !lower.endsWith(u".webp"_q)) {
+				path += u".png"_q;
+			}
+			if (!image.save(path, nullptr, 95)) {
+				QMessageBox::warning(this, u"xogram Studio"_q, u"Could not export the picture."_q);
+			}
+		}));
+}
+
+void Window::finish() {
+	if (!_args.done || _finished) {
+		return;
+	}
+	_finished = true;
+	_args.done(_document->flatten(), *_document);
+	_document->markSaved();
+	close();
+}
+
+void Window::copySelection(bool cut) {
+	const auto layer = _document->active();
+	if (!layer) {
+		return;
+	}
+	const auto &selection = _document->selection();
+	auto image = layer->image;
+	auto area = _document->rect();
+	if (!selection.isEmpty()) {
+		area = selection.boundingRect().toAlignedRect().intersected(area);
+		image = image.copy(area);
+		auto mask = QImage(area.size(), QImage::Format_ARGB32_Premultiplied);
+		mask.fill(Qt::transparent);
+		{
+			auto p = QPainter(&mask);
+			p.setRenderHint(QPainter::Antialiasing);
+			p.translate(-area.topLeft());
+			p.fillPath(selection, Qt::white);
+		}
+		auto p = QPainter(&image);
+		p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+		p.drawImage(0, 0, mask);
+	}
+	QGuiApplication::clipboard()->setImage(image);
+	if (cut) {
+		_document->clearLayer();
+	}
+}
+
+void Window::paste() {
+	auto image = QGuiApplication::clipboard()->image();
+	if (image.isNull()) {
+		return;
+	}
+	const auto &selection = _document->selection();
+	const auto at = selection.isEmpty()
+		? QPoint(
+			(_document->size().width() - image.width()) / 2,
+			(_document->size().height() - image.height()) / 2)
+		: selection.boundingRect().toAlignedRect().topLeft();
+	auto placed = QImage(_document->size(), QImage::Format_ARGB32_Premultiplied);
+	placed.fill(Qt::transparent);
+	{
+		auto p = QPainter(&placed);
+		p.drawImage(at, image);
+	}
+	_document->addLayer(u"Pasted"_q, placed);
+	selectTool(Tool::Move);
+}
+
+void Window::selectAll() {
+	auto path = QPainterPath();
+	path.addRect(QRectF(_document->rect()));
+	_document->setSelection(path, u"Select all"_q);
+}
+
+void Window::invertSelection() {
+	auto all = QPainterPath();
+	all.addRect(QRectF(_document->rect()));
+	const auto &selection = _document->selection();
+	_document->setSelection(
+		selection.isEmpty() ? all : all.subtracted(selection),
+		u"Invert selection"_q);
+}
+
+void Window::fillSelection() {
+	const auto layer = _document->active();
+	if (!layer || layer->locked) {
+		return;
+	}
+	const auto &selection = _document->selection();
+	const auto area = selection.isEmpty()
+		? _document->rect()
+		: selection.boundingRect().toAlignedRect().intersected(_document->rect());
+	const auto before = layer->image.copy(area);
+	{
+		auto p = QPainter(&layer->image);
+		p.setRenderHint(QPainter::Antialiasing);
+		if (layer->alphaLocked) {
+			p.setCompositionMode(QPainter::CompositionMode_SourceAtop);
+		}
+		if (selection.isEmpty()) {
+			p.fillRect(area, _settings.primary);
+		} else {
+			p.fillPath(selection, _settings.primary);
+		}
+	}
+	_document->pushPixels(layer->id, area, before, u"Fill selection"_q);
+	_document->repaint(area);
+}
+
+void Window::canvasSize() {
+	const auto chosen = AskSize(this, u"Canvas size"_q, _document->size(), false);
+	if (!chosen || *chosen == _document->size()) {
+		return;
+	}
+	const auto size = *chosen;
+	const auto old = _document->size();
+	const auto shift = QPoint(
+		(size.width() - old.width()) / 2,
+		(size.height() - old.height()) / 2);
+	_document->transformImage(u"Canvas size"_q, size, [=](const QImage &image) {
+		auto result = QImage(size, QImage::Format_ARGB32_Premultiplied);
+		result.fill(Qt::transparent);
+		auto p = QPainter(&result);
+		p.drawImage(shift, image);
+		return result;
+	});
+	_canvas->setDocument(_document.get());
+}
+
+void Window::imageSize() {
+	const auto chosen = AskSize(this, u"Picture size"_q, _document->size(), true);
+	if (!chosen || *chosen == _document->size()) {
+		return;
+	}
+	const auto size = *chosen;
+	_document->transformImage(u"Picture size"_q, size, [=](const QImage &image) {
+		return image.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+	});
+	_canvas->setDocument(_document.get());
+}
+
+void Window::flip(bool horizontal) {
+	_document->transformImage(
+		horizontal ? u"Flip horizontally"_q : u"Flip vertically"_q,
+		_document->size(),
+		[=](const QImage &image) { return image.mirrored(horizontal, !horizontal); });
+}
+
+void Window::turn(bool clockwise) {
+	const auto size = _document->size().transposed();
+	_document->transformImage(
+		clockwise ? u"Turn right"_q : u"Turn left"_q,
+		size,
+		[=](const QImage &image) {
+			return image.transformed(QTransform().rotate(clockwise ? 90 : -90));
+		});
+	_canvas->setDocument(_document.get());
+}
+
+void Window::addText(QPoint at) {
+	const auto text = AskText(this);
+	if (!text) {
+		return;
+	}
+	auto font = st::normalFont->f;
+	if (!_settings.textFamily.isEmpty()) {
+		font.setFamily(_settings.textFamily);
+	}
+	font.setPixelSize(int(std::round(_settings.textSize)));
+	font.setBold(_settings.textBold);
+	font.setItalic(_settings.textItalic);
+	auto image = QImage(_document->size(), QImage::Format_ARGB32_Premultiplied);
+	image.fill(Qt::transparent);
+	{
+		auto p = QPainter(&image);
+		p.setRenderHint(QPainter::TextAntialiasing);
+		p.setFont(font);
+		p.setPen(_settings.primary);
+		const auto metrics = QFontMetrics(font);
+		auto y = at.y() + metrics.ascent();
+		for (const auto &line : text->split('\n')) {
+			p.drawText(QPoint(at.x(), y), line);
+			y += metrics.lineSpacing();
+		}
+	}
+	_document->addLayer(u"Text: "_q + text->section('\n', 0, 0).left(24), image);
+}
+
+bool Window::handleKey(QKeyEvent *e, bool press) {
+	const auto chord = EditorExt::EditorChord(e);
+	const auto key = chord.key();
+	const auto mods = chord.keyboardModifiers();
+	if (!press) {
+		if (!e->isAutoRepeat()) {
+			if (key == Qt::Key_Space) {
+				_canvas->setHeldTool(std::nullopt);
+				return true;
+			} else if (key == Qt::Key_R) {
+				_canvas->setRotateHeld(false);
+				return true;
+			}
+		}
+		return false;
+	}
+	const auto none = (mods == Qt::NoModifier);
+	const auto ctrl = (mods == Qt::ControlModifier);
+	const auto shift = (mods == Qt::ShiftModifier);
+	const auto ctrlShift = (mods == (Qt::ControlModifier | Qt::ShiftModifier));
+	if (e->isAutoRepeat()) {
+		return (key == Qt::Key_Space || key == Qt::Key_R) && none;
+	}
+	const auto tool = [&](Tool t) { selectTool(t); return true; };
+	if (none) {
+		switch (key) {
+		case Qt::Key_B: return tool(Tool::Brush);
+		case Qt::Key_E: return tool(Tool::Eraser);
+		case Qt::Key_G: return tool(Tool::Fill);
+		case Qt::Key_I: return tool(Tool::Picker);
+		case Qt::Key_V: return tool(Tool::Move);
+		case Qt::Key_M: return tool(Tool::SelectRect);
+		case Qt::Key_L: return tool(Tool::SelectLasso);
+		case Qt::Key_T: return tool(Tool::Text);
+		case Qt::Key_H: return tool(Tool::Hand);
+		case Qt::Key_Z: return tool(Tool::Zoom);
+		case Qt::Key_U:
+			return tool((_settings.tool == Tool::Line)
+				? Tool::Rectangle
+				: (_settings.tool == Tool::Rectangle)
+				? Tool::Ellipse
+				: Tool::Line);
+		case Qt::Key_Space: _canvas->setHeldTool(Tool::Hand); return true;
+		case Qt::Key_R: _canvas->setRotateHeld(true); return true;
+		case Qt::Key_X:
+			std::swap(_settings.primary, _settings.secondary);
+			_color->setColor(_settings.primary);
+			_toolbox->refresh();
+			return true;
+		case Qt::Key_D:
+			_settings.primary = QColor(24, 24, 28);
+			_settings.secondary = QColor(255, 255, 255);
+			_color->setColor(_settings.primary);
+			_toolbox->refresh();
+			return true;
+		case Qt::Key_BracketLeft:
+		case Qt::Key_BracketRight: {
+			const auto factor = (key == Qt::Key_BracketRight) ? 1.15 : (1. / 1.15);
+			auto &size = (_settings.tool == Tool::Eraser)
+				? _settings.eraserSize
+				: _settings.brushSize;
+			size = std::clamp(size * factor, 1., 1000.);
+			_options->syncSize();
+			_canvas->update();
+			return true;
+		}
+		case Qt::Key_4: _canvas->rotateTo(_canvas->angle() - 15.); return true;
+		case Qt::Key_6: _canvas->rotateTo(_canvas->angle() + 15.); return true;
+		case Qt::Key_5: _canvas->rotateTo(0.); return true;
+		case Qt::Key_F: _canvas->setMirror(!_canvas->mirror()); return true;
+		case Qt::Key_Tab:
+			_panelsHidden = !_panelsHidden;
+			showTab(_tab);
+			update();
+			return true;
+		case Qt::Key_Delete:
+		case Qt::Key_Backspace:
+			_document->clearLayer();
+			return true;
+		case Qt::Key_Escape:
+			_canvas->cancelGesture();
+			return true;
+		}
+	} else if (shift) {
+		switch (key) {
+		case Qt::Key_G: return tool(Tool::Gradient);
+		case Qt::Key_M: return tool(Tool::SelectEllipse);
+		case Qt::Key_Backspace: fillSelection(); return true;
+		}
+	} else if (ctrl) {
+		switch (key) {
+		case Qt::Key_Z: _document->undo(); return true;
+		case Qt::Key_Y: _document->redo(); return true;
+		case Qt::Key_A: selectAll(); return true;
+		case Qt::Key_D:
+			if (!_document->selection().isEmpty()) {
+				_document->setSelection(QPainterPath(), u"Deselect"_q);
+			}
+			return true;
+		case Qt::Key_C: copySelection(false); return true;
+		case Qt::Key_X: copySelection(true); return true;
+		case Qt::Key_V: paste(); return true;
+		case Qt::Key_J: _document->duplicateLayer(); return true;
+		case Qt::Key_E: _document->mergeDown(); return true;
+		case Qt::Key_S: saveProject(); return true;
+		case Qt::Key_O: openFile(); return true;
+		case Qt::Key_N: newCanvas(); return true;
+		case Qt::Key_W: close(); return true;
+		case Qt::Key_Equal: _canvas->zoomBy(1.25); return true;
+		case Qt::Key_Minus: _canvas->zoomBy(0.8); return true;
+		case Qt::Key_0: _canvas->fit(); return true;
+		case Qt::Key_1: _canvas->zoomTo(1.); return true;
+		case Qt::Key_Return:
+		case Qt::Key_Enter:
+			if (_args.done) {
+				finish();
+			} else {
+				exportPicture();
+			}
+			return true;
+		}
+	} else if (ctrlShift) {
+		switch (key) {
+		case Qt::Key_Z: _document->redo(); return true;
+		case Qt::Key_N: _document->addLayer(QString()); return true;
+		case Qt::Key_I: invertSelection(); return true;
+		case Qt::Key_A:
+			if (!_document->selection().isEmpty()) {
+				_document->setSelection(QPainterPath(), u"Deselect"_q);
+			}
+			return true;
+		case Qt::Key_E: exportPicture(); return true;
+		case Qt::Key_C:
+			QGuiApplication::clipboard()->setImage(_document->flatten());
+			return true;
+		}
+	}
+	return false;
+}
+
+void Window::keyPressEvent(QKeyEvent *e) {
+	if (!handleKey(e, true)) {
+		RpWidget::keyPressEvent(e);
+	}
+}
+
+void Window::keyReleaseEvent(QKeyEvent *e) {
+	if (!handleKey(e, false)) {
+		RpWidget::keyReleaseEvent(e);
+	}
+}
+
+bool Window::eventHook(QEvent *e) {
+	if (e->type() == QEvent::ShortcutOverride) {
+		// The keys are the Studio's while it is in front.
+		e->accept();
+		return true;
+	} else if (e->type() == QEvent::WindowDeactivate) {
+		_canvas->setHeldTool(std::nullopt);
+		_canvas->setRotateHeld(false);
+	}
+	return RpWidget::eventHook(e);
+}
+
+void Window::closeEvent(QCloseEvent *e) {
+	saveSettings();
+	if (!_document || !_document->modified() || _finished) {
+		e->accept();
+		return;
+	}
+	auto box = QMessageBox(this);
+	box.setStyleSheet(DialogStyle());
+	box.setWindowTitle(u"xogram Studio"_q);
+	box.setText(_args.done
+		? u"Keep the changes of the picture?"_q
+		: u"Save the project before closing?"_q);
+	const auto keep = box.addButton(
+		_args.done ? u"Done"_q : u"Save…"_q,
+		QMessageBox::AcceptRole);
+	const auto discard = box.addButton(u"Discard"_q, QMessageBox::DestructiveRole);
+	box.addButton(u"Cancel"_q, QMessageBox::RejectRole);
+	box.exec();
+	if (box.clickedButton() == discard) {
+		e->accept();
+	} else if (box.clickedButton() == keep) {
+		e->ignore();
+		if (_args.done) {
+			crl::on_main(this, [=] { finish(); });
+		} else {
+			saveProject([=] { close(); });
+		}
+	} else {
+		e->ignore();
+	}
+}
+
+} // namespace
+
+void OpenStudio(OpenArgs args) {
+	new Window(std::move(args));
+}
+
+} // namespace Xogram::Studio
