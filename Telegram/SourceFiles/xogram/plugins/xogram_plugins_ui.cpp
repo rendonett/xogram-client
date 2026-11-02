@@ -781,6 +781,15 @@ void CatalogBox(
 	CatalogChanges() | rpl::on_next(rebuild, list->lifetime());
 	rebuild();
 
+	Settings::AddButtonWithIcon(
+		content,
+		rpl::single(u"Update installed plugins automatically"_q),
+		st::settingsButtonNoIcon
+	)->toggleOn(rpl::single(CatalogAutoUpdate()))->toggledChanges(
+	) | rpl::on_next([](bool enabled) {
+		SetCatalogAutoUpdate(enabled);
+	}, content->lifetime());
+
 	const auto state = CatalogState();
 	const auto age = base::unixtime::now() - state[u"updated"_q].toLongLong();
 	if (state[u"status"_q].toString() != u"loading"_q && age > 600) {

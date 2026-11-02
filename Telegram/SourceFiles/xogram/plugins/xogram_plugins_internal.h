@@ -66,6 +66,9 @@ void MenuClick(const QString &itemId, const QVariantMap &context);
 // Plugin catalog (xogram_runtime/catalog.py).
 [[nodiscard]] QVariantMap CatalogState();
 void CatalogRefresh();
+// Installing newer catalog versions of installed plugins by itself.
+[[nodiscard]] bool CatalogAutoUpdate();
+void SetCatalogAutoUpdate(bool enabled);
 [[nodiscard]] QString CatalogPath(const QString &id);
 // Uploads a plugin/brush to the catalog chat: {ok, error, admin, name}.
 QVariantMap CatalogSubmit(const QString &path);

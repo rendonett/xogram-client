@@ -15,6 +15,7 @@
 #include "apiwrap.h"
 #include "mainwindow.h"
 #include "base/call_delayed.h"
+#include "base/timer.h"
 #include "base/platform/base_platform_info.h"
 #include "core/application.h"
 #include "core/core_settings.h"
@@ -1132,12 +1133,28 @@ void LoadPlugins() {
 	if (!S().running) {
 		return;
 	}
-	py::gil_scoped_acquire gil;
-	try {
-		CallHost("load_plugins");
-	} catch (const std::exception &e) {
-		LogError("load_plugins", e);
+	{
+		py::gil_scoped_acquire gil;
+		try {
+			CallHost("load_plugins");
+		} catch (const std::exception &e) {
+			LogError("load_plugins", e);
+		}
 	}
+	// The catalog is checked a minute after the start and every six hours,
+	// so installed plugins get their updates (if that is switched on).
+	// Never destroyed: it lives as long as the app.
+	static const auto checks = new base::Timer([] {
+		if (details::CatalogAutoUpdate()) {
+			details::CatalogRefresh();
+		}
+	});
+	base::call_delayed(60 * 1000, [] {
+		if (details::CatalogAutoUpdate()) {
+			details::CatalogRefresh();
+		}
+		checks->callEach(6 * 60 * 60 * 1000);
+	});
 }
 
 void Shutdown() {
@@ -1443,6 +1460,31 @@ void CatalogRefresh() {
 		CallHost("catalog_refresh");
 	} catch (const std::exception &e) {
 		LogError("catalog_refresh", e);
+	}
+}
+
+bool CatalogAutoUpdate() {
+	if (!S().running) {
+		return false;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		return CallHost("catalog_auto_update").cast<bool>();
+	} catch (const std::exception &e) {
+		LogError("catalog_auto_update", e);
+	}
+	return false;
+}
+
+void SetCatalogAutoUpdate(bool enabled) {
+	if (!S().running) {
+		return;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		CallHost("catalog_auto_update", enabled);
+	} catch (const std::exception &e) {
+		LogError("catalog_auto_update", e);
 	}
 }
 

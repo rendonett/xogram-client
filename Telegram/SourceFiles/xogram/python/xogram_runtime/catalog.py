@@ -409,6 +409,71 @@ class Catalog:
         self.status = "error" if self.errors and not self.entries else "ready"
         self.updated = int(time.time())
         self._changed()
+        try:
+            self.auto_update()
+        except Exception:  # noqa: BLE001
+            native.log("error", "catalog", traceback.format_exc())
+
+    # --- automatic updates --------------------------------------------------------------
+
+    def settings(self) -> dict:
+        try:
+            with open(os.path.join(self.root, "settings.json"), encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def set_setting(self, key: str, value):
+        data = self.settings()
+        data[key] = value
+        os.makedirs(self.root, exist_ok=True)
+        with open(os.path.join(self.root, "settings.json"), "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+
+    def auto_update_enabled(self) -> bool:
+        return bool(self.settings().get("auto_update", True))
+
+    def auto_update(self, manager=None) -> list[str]:
+        """Installs newer catalog versions of installed plugins.
+
+        Only what the catalog publishes (approved by its admins) and, once the catalog
+        signs its files, only signed versions. A disabled plugin stays disabled.
+        """
+        if not self.auto_update_enabled():
+            return []
+        if manager is None:
+            from . import host
+            manager = host.manager
+        if manager is None:
+            return []
+        updated = []
+        for e in list(self.entries.values()):
+            if e.get("kind", "plugin") != "plugin":
+                continue
+            have = manager.plugins.get(e["id"])
+            if have is None or _version_key(e["version"]) <= _version_key(have.version):
+                continue
+            if self.enforced() and not e.get("signed"):
+                continue
+            path = self.path_of(e["id"])
+            if not path:
+                continue
+            try:
+                manager.install(path, enable=have.enabled)
+            except Exception as ex:  # noqa: BLE001
+                native.log("warning", "catalog", f"auto-update of {e['id']} failed: {ex}")
+                continue
+            native.log("info", "catalog", f"updated {e['id']} to {e['version']}")
+            updated.append(f"{e['name']} {e['version']}")
+        if updated:
+            try:
+                manager.push_hooks()
+            except Exception:  # noqa: BLE001
+                native.log("error", "catalog", traceback.format_exc())
+            native.impl.toast("Plugins updated: " + ", ".join(updated))
+            self._changed()
+        return updated
 
     def _changed(self):
         notify = getattr(native.impl, "catalog_changed", None)

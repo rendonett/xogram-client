@@ -533,7 +533,7 @@ class Manager:
         except OSError:
             pass
 
-    def install(self, source_path: str) -> PluginInfo:
+    def install(self, source_path: str, enable: bool = True) -> PluginInfo:
         archive = elyx.is_archive(source_path)
         if archive:
             try:
@@ -561,11 +561,12 @@ class Manager:
             if os.path.abspath(dest) != os.path.abspath(source_path):
                 shutil.copyfile(source_path, dest)
         info.path = dest
-        info.enabled = True
-        self._state["enabled"][info.id] = True
+        info.enabled = enable
+        self._state["enabled"][info.id] = enable
         self._save_state()
         self.plugins[info.id] = info
-        self.load(info)
+        if enable:
+            self.load(info)
         return info
 
     def uninstall(self, plugin_id: str):

@@ -381,6 +381,15 @@ def catalog_refresh(account: int | None = None):
     catalog.refresh(native.impl.current_account() if account is None else account)
 
 
+@_safe(default=True)
+def catalog_auto_update(value: bool | None = None) -> bool:
+    """Reads, or sets and returns, the automatic updates switch."""
+    from .catalog import catalog
+    if value is not None:
+        catalog.set_setting("auto_update", bool(value))
+    return catalog.auto_update_enabled()
+
+
 @_safe(default="")
 def catalog_path(plugin_id: str) -> str:
     from .catalog import catalog
