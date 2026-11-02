@@ -9,6 +9,7 @@
 #include "xogram/notes/notes_clip.h"
 #include "xogram/notes/notes_drawing.h"
 #include "xogram/notes/notes_graph.h"
+#include "xogram/notes/notes_history.h"
 #include "xogram/notes/notes_tasks.h"
 #include "xogram/notes/notes_templates.h"
 #include "xogram/notes/notes_links.h"
@@ -2874,6 +2875,7 @@ private:
 	base::unique_qptr<GraphView> _graph;
 	base::unique_qptr<TasksView> _tasks;
 	void toggleTasks(bool shown);
+	void showVersions();
 	void openToday();
 	void showNewMenu(QPoint global);
 	void insertTemplate();
@@ -3171,6 +3173,7 @@ Panel::Panel(
 	}, lifetime());
 
 
+
 	SetAppendHandler([=](const QString &rel, const QString &markdown) {
 		return appendClip(rel, markdown);
 	});
@@ -3189,6 +3192,7 @@ Panel::~Panel() {
 		normalizeReminder(_cursorBlock);
 	}
 	saveNow();
+	SnapshotNote(_current, _lastSaved, false);
 	rememberCursor();
 	SaveNow();
 }
@@ -3667,6 +3671,7 @@ void Panel::open(const QString &rel) {
 			normalizeReminder(_cursorBlock);
 		}
 		saveNow();
+		SnapshotNote(_current, _lastSaved, false);
 		rememberCursor();
 	}
 	auto &tabs = Current().tabs;
@@ -3746,6 +3751,7 @@ void Panel::loadCurrent() {
 	_editor->load(text);
 	_loading = false;
 	_fileWatcher.addPath(path);
+	SnapshotNote(_current, text, false);
 	if (const auto i = _positions.find(_current); i != end(_positions)) {
 		auto cursor = _editor->textCursor();
 		cursor.setPosition(std::min(i->second.first, int(text.size())));
@@ -3780,6 +3786,7 @@ void Panel::saveNow() {
 			_dirty = false;
 			_lastSaved = text;
 			ReminderNoteSaved(_current, text);
+			SnapshotNote(_current, text, true);
 		}
 	}
 	// QSaveFile replaces the file, the watcher has to follow the new one.
@@ -4261,6 +4268,10 @@ void Panel::showMoreMenu() {
 			u"Insert template…"_q,
 			crl::guard(this, [=] { insertTemplate(); }),
 			&st::menuIconAddToFolder);
+		_menu->addAction(
+			u"Version history…"_q,
+			crl::guard(this, [=] { showVersions(); }),
+			&st::menuIconRestore);
 	}
 	const auto graphOpen = _graph && !_graph->isHidden();
 	_menu->addAction(
@@ -4339,6 +4350,30 @@ void Panel::toggleTasks(bool shown) {
 	_tasks->show();
 	updateGeometries();
 	_tasks->setFocus();
+}
+
+void Panel::showVersions() {
+	if (_current.isEmpty()) {
+		return;
+	}
+	saveNow();
+	const auto rel = _current;
+	_controller->show(Box(
+		VersionsBox,
+		rel,
+		_editor->toPlainText(),
+		crl::guard(this, [=](QString text) {
+			if (_current != rel) {
+				open(rel);
+			}
+			auto cursor = QTextCursor(_editor->document());
+			cursor.beginEditBlock();
+			cursor.select(QTextCursor::Document);
+			cursor.insertText(text);
+			cursor.endEditBlock();
+			saveNow();
+			_controller->showToast(u"Restored. Ctrl+Z brings the text back."_q);
+		})));
 }
 
 void Panel::openToday() {
@@ -5364,6 +5399,7 @@ bool Panel::rename(const QString &rel, QString name) {
 	if (!QDir().rename(Absolute(rel), Absolute(to))) {
 		return false;
 	}
+	MoveNoteHistory(rel, to);
 	moved(rel, to);
 	if (!dir && Title(rel) != Title(to)) {
 		updateLinksAfterRename(Title(rel), Title(to));
@@ -5382,6 +5418,7 @@ bool Panel::move(const QString &from, const QString &toDir) {
 	if (!QDir().rename(Absolute(from), Absolute(to))) {
 		return false;
 	}
+	MoveNoteHistory(from, to);
 	moved(from, to);
 	return true;
 }

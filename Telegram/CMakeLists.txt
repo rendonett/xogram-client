@@ -137,6 +137,8 @@ set(xogram_files
         xogram/notes/notes_drawing.cpp
         xogram/notes/notes_drawing.h
         xogram/notes/notes_graph.cpp
+        xogram/notes/notes_history.cpp
+        xogram/notes/notes_history.h
         xogram/notes/notes_graph.h
         xogram/notes/notes_links.cpp
         xogram/notes/notes_links.h
