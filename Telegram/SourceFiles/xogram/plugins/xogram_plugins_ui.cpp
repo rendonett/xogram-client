@@ -1152,6 +1152,19 @@ void FillMessageMenu(
 	}
 }
 
+void FillNotesMenu(
+		Fn<void(QString text, const style::icon *icon, Fn<void()> click)> add) {
+	for (const auto &entry : MenuItems()) {
+		if (entry.type != u"NOTES_MENU"_q) {
+			continue;
+		}
+		const auto id = entry.id;
+		add(entry.text, MenuIcon(entry.icon), [=] {
+			MenuClick(id, NotesContext());
+		});
+	}
+}
+
 void FillMainMenu(
 		not_null<Main::Session*> session,
 		Fn<void(QString text, const style::icon *icon, Fn<void()> click)> add) {

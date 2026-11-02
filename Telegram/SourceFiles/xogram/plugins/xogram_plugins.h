@@ -89,6 +89,17 @@ void FillPeerMenu(
 	bool profile,
 	const Ui::Menu::MenuCallback &addAction);
 
+// The notes panel lets plugins read and edit the open note.
+struct NotesBridge {
+	Fn<QVariantMap()> state; // path, title, text, selection, folder
+	Fn<bool(QString action, QString text)> edit; // insert / replace_selection / set_text
+	Fn<bool(QString path)> open;
+};
+void SetNotesBridge(NotesBridge bridge);
+// Plugin items (NOTES_MENU) for the notes "⋯" menu.
+void FillNotesMenu(
+	Fn<void(QString text, const style::icon *icon, Fn<void()> click)> add);
+
 void FillMainMenu(
 	not_null<Main::Session*> session,
 	Fn<void(QString text, const style::icon *icon, Fn<void()> click)> add);

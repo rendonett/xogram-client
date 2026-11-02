@@ -15,6 +15,7 @@
 #include "apiwrap.h"
 #include "mainwindow.h"
 #include "base/call_delayed.h"
+#include "xogram/notes/notes_settings.h"
 #include "base/timer.h"
 #include "base/platform/base_platform_info.h"
 #include "core/application.h"
@@ -1009,6 +1010,25 @@ PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 		});
 		return map.isEmpty() ? py::none() : FromVariant(map);
 	});
+	m.def("notes_state", []() -> py::object {
+		const auto map = OnMainSync([] { return details::NotesContext(); });
+		return FromVariant(map);
+	});
+	m.def("notes_edit", [](const std::string &action, const std::string &text) {
+		const auto a = QString::fromStdString(action);
+		const auto t = QString::fromStdString(text);
+		return OnMainSync([=] {
+			const auto &bridge = details::CurrentNotesBridge();
+			return bridge.edit ? bridge.edit(a, t) : false;
+		});
+	});
+	m.def("notes_open", [](const std::string &path) {
+		const auto p = QString::fromStdString(path);
+		return OnMainSync([=] {
+			const auto &bridge = details::CurrentNotesBridge();
+			return bridge.open ? bridge.open(p) : false;
+		});
+	});
 	m.def("set_clipboard", [](const std::string &text) {
 		const auto value = QString::fromStdString(text);
 		RunOnMain([=] { QGuiApplication::clipboard()->setText(value); });
@@ -1756,5 +1776,29 @@ QVariantMap PeerContext(not_null<PeerData*> peer) {
 	return result;
 }
 
+NotesBridge &CurrentNotesBridge() {
+	static auto result = NotesBridge();
+	return result;
+}
+
+QVariantMap NotesContext() {
+	auto result = QVariantMap{
+		{ u"folder"_q, Xogram::Notes::Folder() },
+	};
+	const auto &bridge = CurrentNotesBridge();
+	if (bridge.state) {
+		const auto state = bridge.state();
+		for (auto i = state.begin(); i != state.end(); ++i) {
+			result.insert(i.key(), i.value());
+		}
+	}
+	return result;
+}
+
 } // namespace details
+
+void SetNotesBridge(NotesBridge bridge) {
+	details::CurrentNotesBridge() = std::move(bridge);
+}
+
 } // namespace Xogram::Plugins

@@ -7,6 +7,7 @@
 #include "xogram/notes/notes_ai.h"
 #include "xogram/notes/notes_ai_panel.h"
 #include "xogram/notes/notes_clip.h"
+#include "xogram/plugins/xogram_plugins.h"
 #include "xogram/notes/notes_drawing.h"
 #include "xogram/notes/notes_graph.h"
 #include "xogram/notes/notes_export.h"
@@ -63,6 +64,7 @@
 #include "styles/style_window.h"
 
 #include <QtCore/QDir>
+#include <QtGui/QTextDocumentFragment>
 #include <QtCore/QDirIterator>
 #include <QtCore/QFileSystemWatcher>
 #include <QtCore/QMimeData>
@@ -3173,6 +3175,44 @@ Panel::Panel(
 	OpenRequests() | rpl::on_next([=] {
 		openRequested();
 	}, lifetime());
+
+	Xogram::Plugins::SetNotesBridge({
+		.state = crl::guard(this, [=] {
+			if (_current.isEmpty()) {
+				return QVariantMap();
+			}
+			return QVariantMap{
+				{ u"path"_q, _current },
+				{ u"title"_q, Title(_current) },
+				{ u"text"_q, _editor->toPlainText() },
+				{ u"selection"_q, _editor->textCursor().selection().toPlainText() },
+			};
+		}),
+		.edit = crl::guard(this, [=](QString action, QString text) {
+			if (_current.isEmpty()) {
+				return false;
+			}
+			auto cursor = _editor->textCursor();
+			cursor.beginEditBlock();
+			if (action == u"set_text"_q) {
+				cursor.select(QTextCursor::Document);
+			} else if (action != u"replace_selection"_q) {
+				cursor.clearSelection();
+			}
+			cursor.insertText(text);
+			cursor.endEditBlock();
+			_editor->setTextCursor(cursor);
+			saveNow();
+			return true;
+		}),
+		.open = crl::guard(this, [=](QString path) {
+			if (!Inside(path) || !QFile::exists(Absolute(path))) {
+				return false;
+			}
+			open(path);
+			return true;
+		}),
+	});
 	SetAppendHandler([=](const QString &rel, const QString &markdown) {
 		return appendClip(rel, markdown);
 	});
@@ -3187,6 +3227,7 @@ Panel::Panel(
 Panel::~Panel() {
 	SetReminderEditHandler(nullptr);
 	SetAppendHandler(nullptr);
+	Xogram::Plugins::SetNotesBridge({});
 	if (_cursorBlock >= 0) {
 		normalizeReminder(_cursorBlock);
 	}
@@ -4300,6 +4341,20 @@ void Panel::showMoreMenu() {
 	_menu->addAction(u"AI settings…"_q, crl::guard(this, [=] {
 		_controller->show(Box(AiSettingsBox));
 	}), &st::menuIconSettings);
+	auto pluginItems = false;
+	Xogram::Plugins::FillNotesMenu([&](
+			QString text,
+			const style::icon *icon,
+			Fn<void()> click) {
+		if (!pluginItems) {
+			_menu->addSeparator();
+			pluginItems = true;
+		}
+		_menu->addAction(text, crl::guard(this, [=] {
+			saveNow();
+			click();
+		}), icon);
+	});
 	_menu->popup(_toolsMore->mapToGlobal(QPoint(0, _toolsMore->height())));
 }
 

@@ -17,6 +17,10 @@ namespace Window {
 class SessionController;
 } // namespace Window
 
+namespace Xogram::Plugins {
+struct NotesBridge;
+} // namespace Xogram::Plugins
+
 namespace Xogram::Plugins::details {
 
 struct PluginEntry {
@@ -80,6 +84,8 @@ QVariantMap CatalogKey(const QString &action, const QString &path = QString());
 void NotifyCatalogChanged();
 [[nodiscard]] QVariantMap MessageContext(not_null<HistoryItem*> item);
 [[nodiscard]] QVariantMap PeerContext(not_null<PeerData*> peer);
+[[nodiscard]] QVariantMap NotesContext();
+[[nodiscard]] NotesBridge &CurrentNotesBridge();
 [[nodiscard]] QVariantMap MainMenuContext(not_null<Main::Session*> session);
 
 // Implemented by the UI side, called from Python.

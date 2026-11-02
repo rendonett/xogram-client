@@ -42,6 +42,7 @@ class MenuItemType(enum.Enum):
     MAIN_MENU = "MAIN_MENU"
     CHAT_ACTION_MENU = "CHAT_ACTION_MENU"
     PROFILE_ACTION_MENU = "PROFILE_ACTION_MENU"
+    NOTES_MENU = "NOTES_MENU"  # xogram: the "⋯" menu of the notes panel
 
 
 @dataclass
