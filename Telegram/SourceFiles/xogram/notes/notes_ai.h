@@ -86,6 +86,7 @@ public:
 		Fn<QString(const ToolCall &call)> runTool;
 		Fn<QString()> context; // a line about the open note for the prompt
 		Fn<void()> finished;
+		Fn<QString()> system; // replaces the notes prompt (chat features)
 	};
 
 	Engine(std::vector<ToolSpec> tools, Callbacks callbacks);

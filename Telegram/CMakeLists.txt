@@ -110,6 +110,8 @@ PRIVATE
 set(xogram_files
         xogram/xogram_branding.cpp
         xogram/xogram_branding.h
+        xogram/ai/chat_ai.cpp
+        xogram/ai/chat_ai.h
         xogram/editor/brushes.cpp
         xogram/editor/brushes.h
         xogram/editor/color_panel.cpp

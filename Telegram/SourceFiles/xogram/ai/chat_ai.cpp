@@ -1,0 +1,476 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+#include "xogram/ai/chat_ai.h"
+
+#include "base/unixtime.h"
+#include "data/data_document.h"
+#include "data/data_forum_topic.h"
+#include "data/data_media_types.h"
+#include "data/data_peer.h"
+#include "data/data_session.h"
+#include "data/data_thread.h"
+#include "history/history.h"
+#include "history/history_item.h"
+#include "history/view/history_view_element.h"
+#include "main/main_session.h"
+#include "ui/layers/generic_box.h"
+#include "ui/layers/show.h"
+#include "ui/vertical_list.h"
+#include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/labels.h"
+#include "ui/widgets/popup_menu.h"
+#include "window/window_session_controller.h"
+#include "xogram/notes/notes_ai.h"
+#include "xogram/notes/notes_ai_panel.h"
+#include "styles/style_boxes.h"
+#include "styles/style_layers.h"
+#include "styles/style_menu_icons.h"
+
+#include <QtCore/QLocale>
+#include <QtGui/QClipboard>
+#include <QtGui/QGuiApplication>
+#include <QtGui/QTextCursor>
+#include <QtGui/QTextDocumentFragment>
+#include <QtWidgets/QMenu>
+#include <QtWidgets/QTextEdit>
+
+namespace Xogram::ChatAi {
+namespace {
+
+namespace Ai = Notes::Ai;
+
+constexpr auto kMaxChars = 60000;
+constexpr auto kMaxMessages = 400;
+constexpr auto kRecentMessages = 150;
+
+struct Request {
+	QString title;
+	QString system;
+	QString prompt;
+	QString applyText; // a button that uses the answer, if set
+	Fn<void(QString)> apply;
+};
+
+[[nodiscard]] QString MyLanguage() {
+	return QLocale::languageToString(QLocale::system().language());
+}
+
+[[nodiscard]] QString MediaLabel(not_null<HistoryItem*> item) {
+	const auto media = item->media();
+	if (!media) {
+		return QString();
+	} else if (media->photo()) {
+		return u"[photo]"_q;
+	} else if (const auto document = media->document()) {
+		if (document->isVoiceMessage()) {
+			return u"[voice message]"_q;
+		} else if (document->isVideoMessage()) {
+			return u"[video message]"_q;
+		} else if (document->sticker()) {
+			return u"[sticker]"_q;
+		} else if (document->isAnimation()) {
+			return u"[GIF]"_q;
+		} else if (document->isVideoFile()) {
+			return u"[video]"_q;
+		} else if (document->isAudioFile()) {
+			return u"[music: "_q + document->filename() + ']';
+		}
+		return u"[file: "_q + document->filename() + ']';
+	} else if (media->poll()) {
+		return u"[poll]"_q;
+	}
+	return u"[media]"_q;
+}
+
+[[nodiscard]] QString Line(not_null<HistoryItem*> item) {
+	const auto when = base::unixtime::parse(item->date()).toString(
+		u"dd.MM HH:mm"_q);
+	const auto from = item->out()
+		? u"Me"_q
+		: item->from()
+		? item->from()->name()
+		: item->history()->peer->name();
+	auto text = item->originalText().text;
+	const auto media = MediaLabel(item);
+	if (!media.isEmpty()) {
+		text = text.isEmpty() ? media : (media + ' ' + text);
+	}
+	return u"[%1] %2: %3"_q.arg(when, from, text);
+}
+
+struct Collected {
+	QString text;
+	int count = 0;
+	int unread = 0;
+};
+
+// Loaded messages of the chat (or topic), the newest last.
+[[nodiscard]] Collected Collect(
+		not_null<History*> history,
+		MsgId rootId,
+		MsgId after,
+		int recent) {
+	auto lines = QStringList();
+	for (const auto &block : history->blocks) {
+		for (const auto &view : block->messages) {
+			const auto item = view->data();
+			if (item->isService()
+				|| !item->isRegular()
+				|| (rootId && item->topicRootId() != rootId)
+				|| (after && item->id <= after)) {
+				continue;
+			}
+			lines.push_back(Line(item));
+		}
+	}
+	if (!after && recent > 0 && lines.size() > recent) {
+		lines = lines.mid(lines.size() - recent);
+	}
+	if (lines.size() > kMaxMessages) {
+		lines = lines.mid(lines.size() - kMaxMessages);
+	}
+	auto size = 0;
+	auto from = int(lines.size());
+	while (from > 0 && size + lines[from - 1].size() < kMaxChars) {
+		size += lines[--from].size() + 1;
+	}
+	lines = lines.mid(from);
+	return { .text = lines.join('\n'), .count = int(lines.size()) };
+}
+
+[[nodiscard]] QString ChatName(not_null<Data::Thread*> thread) {
+	if (const auto topic = dynamic_cast<Data::ForumTopic*>(thread.get())) {
+		return topic->title() + u" ("_q
+			+ thread->owningHistory()->peer->name() + ')';
+	}
+	return thread->owningHistory()->peer->name();
+}
+
+void AiBox(not_null<Ui::GenericBox*> box, Request request) {
+	box->setTitle(rpl::single(request.title));
+	box->setWidth(st::boxWideWidth);
+	const auto label = box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		u"Thinking…"_q,
+		st::boxLabel));
+	label->setSelectable(true);
+	const auto engine = box->lifetime().make_state<Ai::Engine>(
+		std::vector<Ai::ToolSpec>(),
+		Ai::Engine::Callbacks{
+			.updated = [=] {},
+			.finished = [=] {},
+			.system = [system = request.system] { return system; },
+		});
+	const auto answer = [=] {
+		const auto &messages = engine->messages();
+		for (auto i = int(messages.size()) - 1; i >= 0; --i) {
+			if (messages[i].role == Ai::Message::Role::Assistant
+				|| messages[i].role == Ai::Message::Role::Notice) {
+				return messages[i].text;
+			}
+		}
+		return QString();
+	};
+	const auto refresh = [=] {
+		// The first question carries the chat; later ones are shown.
+		auto parts = QStringList();
+		const auto &messages = engine->messages();
+		for (auto i = 0; i != int(messages.size()); ++i) {
+			const auto &message = messages[i];
+			using Role = Ai::Message::Role;
+			if (message.role == Role::User && i > 0) {
+				parts.push_back(u"— "_q + message.text);
+			} else if ((message.role == Role::Assistant
+					|| message.role == Role::Notice)
+				&& !message.text.isEmpty()) {
+				parts.push_back(message.text.trimmed());
+			}
+		}
+		if (engine->busy()
+			&& (messages.empty()
+				|| messages.back().role == Ai::Message::Role::User
+				|| messages.back().text.isEmpty())) {
+			parts.push_back(u"Thinking…"_q);
+		}
+		label->setText(parts.join(u"\n\n"_q));
+		label->resizeToWidth(st::boxWideWidth
+			- st::boxRowPadding.left()
+			- st::boxRowPadding.right());
+	};
+	// The engine has no way to set callbacks later: poll while it works.
+	const auto timer = box->lifetime().make_state<base::Timer>(refresh);
+	timer->callEach(150);
+
+	Ui::AddSkip(box->verticalLayout());
+	const auto field = box->addRow(object_ptr<Ui::InputField>(
+		box,
+		st::defaultInputField,
+		Ui::InputField::Mode::MultiLine,
+		rpl::single(u"Ask more…"_q)));
+	field->submits() | rpl::on_next([=] {
+		const auto text = field->getLastText().trimmed();
+		if (!text.isEmpty() && !engine->busy()) {
+			engine->send(text);
+			field->clear();
+		}
+	}, field->lifetime());
+	const auto provider = Ai::FindProvider(Ai::CurrentConfig().provider);
+	Ui::AddDividerText(
+		box->verticalLayout(),
+		rpl::single(u"Sent to %1. Change it in Notes → ⋯ → AI settings."_q
+			.arg(provider.title)));
+
+	if (request.apply) {
+		box->addButton(rpl::single(request.applyText), [=] {
+			const auto text = answer().trimmed();
+			if (!text.isEmpty() && !engine->busy()) {
+				request.apply(text);
+				box->closeBox();
+			}
+		});
+	}
+	box->addButton(rpl::single(u"Copy"_q), [=] {
+		QGuiApplication::clipboard()->setText(answer().trimmed());
+		box->uiShow()->showToast(u"Copied."_q);
+	});
+	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
+	box->setFocusCallback([=] { field->setFocusFast(); });
+
+	if (!Ai::Ready()) {
+		timer->cancel();
+		label->setText(u"AI is not set up yet. Choose a provider and paste "
+			"its key in the AI settings: Groq, Gemini, OpenRouter and others "
+			"have free plans, Ollama runs on this computer."_q);
+		box->addLeftButton(rpl::single(u"AI settings"_q), [=] {
+			box->uiShow()->showBox(Box(Notes::AiSettingsBox));
+		});
+		return;
+	}
+	engine->send(request.prompt);
+	refresh();
+}
+
+void ShowAi(std::shared_ptr<Ui::Show> show, Request request) {
+	show->showBox(Box(AiBox, std::move(request)));
+}
+
+void Summarize(
+		not_null<Window::SessionController*> controller,
+		not_null<Data::Thread*> thread,
+		bool unread) {
+	const auto history = thread->owningHistory();
+	const auto topic = dynamic_cast<Data::ForumTopic*>(thread.get());
+	const auto rootId = topic ? topic->rootId() : MsgId();
+	const auto after = (unread && !topic) ? history->inboxReadTillId() : 0;
+	auto collected = Collect(history, rootId, after, kRecentMessages);
+	auto what = u"the unread messages"_q;
+	if (collected.count == 0 && after) {
+		collected = Collect(history, rootId, 0, kRecentMessages);
+		what = u"the latest messages (nothing is unread)"_q;
+	} else if (!after) {
+		what = u"the latest messages"_q;
+	}
+	if (collected.count == 0) {
+		controller->showToast(u"No messages are loaded in this chat yet."_q);
+		return;
+	}
+	ShowAi(controller->uiShow(), {
+		.title = u"What did I miss"_q,
+		.system = u"You summarize Telegram chats for the user (\"Me\"). "
+			"Reply in %1 unless the user asks otherwise. Be brief: the main "
+			"topics as bullet points, decisions, plans and dates, questions "
+			"or requests to Me, important links. Name who said what when it "
+			"matters. Use only the messages given; do not invent."_q
+				.arg(MyLanguage()),
+		.prompt = u"Chat: %1. Summarize %2 (%3):\n\n%4"_q.arg(
+			ChatName(thread),
+			what,
+			QString::number(collected.count),
+			collected.text),
+	});
+}
+
+void Ask(
+		not_null<Window::SessionController*> controller,
+		not_null<Data::Thread*> thread) {
+	const auto history = thread->owningHistory();
+	const auto topic = dynamic_cast<Data::ForumTopic*>(thread.get());
+	const auto collected = Collect(
+		history,
+		topic ? topic->rootId() : MsgId(),
+		0,
+		kMaxMessages);
+	if (collected.count == 0) {
+		controller->showToast(u"No messages are loaded in this chat yet."_q);
+		return;
+	}
+	ShowAi(controller->uiShow(), {
+		.title = u"Ask about this chat"_q,
+		.system = u"You answer the user's (\"Me\") questions about a "
+			"Telegram chat, using only its messages given below. Quote the "
+			"date and the author when you point to a message. If the "
+			"answer is not in the messages, say so. Reply in the language "
+			"of the question, or in %1."_q.arg(MyLanguage()),
+		.prompt = u"Chat: %1, the last %2 loaded messages:\n\n%3\n\n"
+			"First, in two or three sentences: what is this chat about "
+			"lately? Then wait for my questions."_q.arg(
+				ChatName(thread),
+				QString::number(collected.count),
+				collected.text),
+	});
+}
+
+[[nodiscard]] QString Rewrite(const QString &how, const QString &text) {
+	return u"%1\n\nMessage:\n%2"_q.arg(how, text);
+}
+
+} // namespace
+
+
+void AddPeerActions(
+		not_null<Window::SessionController*> controller,
+		not_null<Data::Thread*> thread,
+		const Ui::Menu::MenuCallback &addAction) {
+	const auto weak = base::make_weak(controller.get());
+	const auto weakThread = base::make_weak(thread.get());
+	addAction(u"AI: what did I miss"_q, [=] {
+		if (const auto strong = weak.get()) {
+			if (const auto thread = weakThread.get()) {
+				Summarize(strong, thread, true);
+			}
+		}
+	}, &st::menuIconFaq);
+	addAction(u"AI: ask about this chat"_q, [=] {
+		if (const auto strong = weak.get()) {
+			if (const auto thread = weakThread.get()) {
+				Ask(strong, thread);
+			}
+		}
+	}, &st::menuIconFaq);
+}
+
+void FillMessageMenu(
+		not_null<Ui::PopupMenu*> menu,
+		not_null<HistoryItem*> item,
+		not_null<Window::SessionController*> controller) {
+	if (!item->isRegular()) {
+		return;
+	}
+	const auto text = item->originalText().text;
+	const auto weak = base::make_weak(controller.get());
+	const auto id = item->fullId();
+	const auto session = &item->history()->session();
+	if (!text.trimmed().isEmpty()) {
+		menu->addAction(u"AI: translate and explain"_q, [=] {
+			if (const auto strong = weak.get()) {
+				ShowAi(strong->uiShow(), {
+					.title = u"Translate and explain"_q,
+					.system = u"Translate the Telegram message into %1 (if "
+						"it already is in %1, into English). Then, only if "
+						"something in it is unclear (slang, abbreviations, "
+						"references), explain it in one or two short lines. "
+						"No preamble."_q.arg(MyLanguage()),
+					.prompt = text,
+				});
+			}
+		}, &st::menuIconTranslate);
+	}
+	menu->addAction(u"AI: summarize from here"_q, [=] {
+		const auto strong = weak.get();
+		const auto found = session->data().message(id);
+		if (!strong || !found) {
+			return;
+		}
+		const auto history = found->history();
+		const auto collected = Collect(
+			history,
+			found->topicRootId(),
+			found->id - 1,
+			0);
+		if (collected.count == 0) {
+			return;
+		}
+		ShowAi(strong->uiShow(), {
+			.title = u"Summary"_q,
+			.system = u"You summarize Telegram chats for the user (\"Me\"). "
+				"Reply in %1. Be brief: main topics as bullet points, "
+				"decisions, dates, questions to Me. Use only the messages "
+				"given."_q.arg(MyLanguage()),
+			.prompt = u"Chat: %1. Summarize these %2 messages:\n\n%3"_q.arg(
+				history->peer->name(),
+				QString::number(collected.count),
+				collected.text),
+		});
+	}, &st::menuIconFaq);
+}
+
+void AttachToField(
+		not_null<Ui::InputField*> field,
+		std::shared_ptr<Ui::Show> show) {
+	const auto weak = base::make_weak(field.get());
+	field->addContextMenuHook([=](Ui::InputField::ContextMenuRequest request) {
+		const auto strong = weak.get();
+		if (!strong) {
+			return;
+		}
+		const auto edit = strong->rawTextEdit();
+		const auto cursor = edit->textCursor();
+		const auto selected = cursor.hasSelection();
+		const auto text = selected
+			? cursor.selection().toPlainText()
+			: strong->getLastText();
+		if (text.trimmed().isEmpty()) {
+			return;
+		}
+		const auto from = selected ? cursor.selectionStart() : 0;
+		const auto till = selected
+			? cursor.selectionEnd()
+			: int(edit->document()->characterCount() - 1);
+		const auto replace = [=](QString result) {
+			const auto strong = weak.get();
+			if (!strong) {
+				return;
+			}
+			const auto edit = strong->rawTextEdit();
+			auto cursor = QTextCursor(edit->document());
+			cursor.setPosition(from);
+			cursor.setPosition(
+				std::min(till, edit->document()->characterCount() - 1),
+				QTextCursor::KeepAnchor);
+			cursor.insertText(result);
+			strong->setFocus();
+		};
+		const auto rewrite = [=](QString title, QString how) {
+			ShowAi(show, {
+				.title = title,
+				.system = u"You edit a message the user is about to send in "
+					"Telegram. Do what is asked and return only the new "
+					"message text: no quotes, no comments, no preamble. Keep "
+					"the meaning, emoji, links and the person's voice."_q,
+				.prompt = Rewrite(how, text),
+				.applyText = selected ? u"Replace"_q : u"Use"_q,
+				.apply = replace,
+			});
+		};
+		request.menu->addSeparator();
+		const auto add = [&](QString title, QString how) {
+			request.menu->addAction(u"AI: "_q + title, [=] {
+				rewrite(title, how);
+			});
+		};
+		add(u"fix mistakes"_q, u"Fix spelling, grammar and punctuation. "
+			"Change nothing else."_q);
+		add(u"make it shorter"_q, u"Make it shorter and clearer."_q);
+		add(u"make it polite"_q, u"Make it polite and friendly."_q);
+		add(u"make it formal"_q, u"Rewrite it in a formal, business tone."_q);
+		add(u"translate to English"_q, u"Translate it into English."_q);
+		if (QLocale::system().language() != QLocale::English) {
+			add(u"translate to "_q + MyLanguage(), u"Translate it into %1."_q
+				.arg(MyLanguage()));
+		}
+	});
+}
+
+} // namespace Xogram::ChatAi

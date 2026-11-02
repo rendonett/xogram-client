@@ -392,6 +392,9 @@ void Engine::fail(const QString &text) {
 }
 
 QString Engine::systemPrompt() const {
+	if (_callbacks.system) {
+		return _callbacks.system();
+	}
 	auto result = QString(
 		"You are the notes assistant built into xogram, a Telegram desktop "
 		"client. The user's notes are Markdown files, Obsidian flavour: "
@@ -482,13 +485,16 @@ QJsonObject Engine::openAIBody() const {
 		});
 	}
 	const auto provider = CurrentConfig().provider;
-	return QJsonObject{
+	auto result = QJsonObject{
 		{ u"model"_q, ModelFor(provider) },
 		{ u"stream"_q, true },
 		{ u"messages"_q, messages },
-		{ u"tools"_q, tools },
-		{ u"tool_choice"_q, u"auto"_q },
 	};
+	if (!tools.isEmpty()) { // some servers refuse an empty list
+		result.insert(u"tools"_q, tools);
+		result.insert(u"tool_choice"_q, u"auto"_q);
+	}
+	return result;
 }
 
 QJsonObject Engine::anthropicBody() const {
@@ -543,8 +549,10 @@ QJsonObject Engine::anthropicBody() const {
 		{ u"stream"_q, true },
 		{ u"system"_q, systemPrompt() },
 		{ u"messages"_q, messages },
-		{ u"tools"_q, tools },
 	};
+	if (!tools.isEmpty()) {
+		result.insert(u"tools"_q, tools);
+	}
 	if (UsesAnthropicFallbacks(model)) {
 		result.insert(u"fallbacks"_q, u"default"_q);
 	}
