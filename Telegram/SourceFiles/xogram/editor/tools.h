@@ -77,6 +77,18 @@ struct StrokeSettings {
 	int strength = 40; // 0..100
 	Symmetry symmetry = Symmetry::Off;
 	int rays = 6; // 2..24
+
+	// Perspective rulers: vanishing points (relative to the canvas, may
+	// lie outside it) and their guides; "snap" makes strokes follow them.
+	enum class Perspective {
+		Off,
+		One,
+		Two,
+	};
+	Perspective perspective = Perspective::Off;
+	bool snap = true;
+	QPointF vp1 = QPointF(0.5, 0.4);
+	QPointF vp2 = QPointF(1.3, 0.4);
 };
 [[nodiscard]] StrokeSettings &CurrentStroke();
 void NotifyStrokeChanged();
@@ -84,6 +96,27 @@ void NotifyStrokeChanged();
 
 // The copies a symmetric stroke gets, in scene coordinates (no identity).
 [[nodiscard]] std::vector<QTransform> SymmetryTransforms(QRectF canvas);
+
+// The vanishing points in use, in scene coordinates.
+[[nodiscard]] std::vector<QPointF> VanishingPoints(QRectF canvas);
+
+// Keeps a stroke on a perspective line: toward a vanishing point (or
+// straight across / up, the lines that don't converge), chosen by how the
+// stroke starts.
+class PerspectiveSnap final {
+public:
+	void begin(QPointF start, QRectF canvas, double zoom);
+	[[nodiscard]] std::optional<QPointF> add(QPointF point);
+
+private:
+	bool _active = false;
+	bool _decided = false;
+	QPointF _start;
+	QPointF _direction;
+	double _threshold = 0.;
+	std::vector<QPointF> _directions;
+
+};
 
 // Filters the points of a stroke.
 class Stabilizer final {
@@ -157,6 +190,8 @@ public:
 
 	// Return true when the event was used.
 	bool press(not_null<QGraphicsSceneMouseEvent*> e);
+	// Before any tool: dragging a vanishing point.
+	bool pressGuide(not_null<QGraphicsSceneMouseEvent*> e);
 	bool move(not_null<QGraphicsSceneMouseEvent*> e);
 	bool release(not_null<QGraphicsSceneMouseEvent*> e);
 
@@ -176,6 +211,7 @@ private:
 		Rotate,
 		Lasso,
 		Gradient,
+		Vanish,
 	};
 	struct Target {
 		QGraphicsItem *item = nullptr;
@@ -196,6 +232,8 @@ private:
 	void refresh();
 	void paintGrid(QPainter *p);
 	void paintSymmetry(QPainter *p);
+	void paintPerspective(QPainter *p, double scale);
+	[[nodiscard]] int vanishingPointAt(QPointF point) const;
 	void paintFrame(QPainter *p, double scale);
 
 	[[nodiscard]] double viewScale() const;
@@ -218,6 +256,7 @@ private:
 	QPointF _pressPoint;
 	QPointF _point;
 	QPolygonF _outline;
+	int _vanish = -1;
 	rpl::lifetime _lifetime;
 
 };

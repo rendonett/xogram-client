@@ -662,6 +662,11 @@ void Scene::removeItem(const ItemPtr &item) {
 void Scene::mousePressEvent(QGraphicsSceneMouseEvent *event) {
 	if (_xogramTools
 		&& !_shapeTool.pending
+		&& _xogramTools->pressGuide(event)) {
+		return; // xogram: a vanishing point is dragged
+	}
+	if (_xogramTools
+		&& !_shapeTool.pending
 		&& (Xogram::EditorExt::CurrentCanvasTool()
 			!= Xogram::EditorExt::CanvasTool::None)) {
 		if (_textEdit->editing()) {

@@ -117,6 +117,7 @@ private:
 	void xogramPaintPixmap(QPainter *p);
 	[[nodiscard]] QPixmap xogramMirror(QPixmap piece, QPointF &position) const;
 	Xogram::EditorExt::Stabilizer _stabilizer;
+	Xogram::EditorExt::PerspectiveSnap _snap;
 	std::vector<QTransform> _symmetry;
 
 };

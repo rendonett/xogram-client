@@ -1792,6 +1792,46 @@ void Studio::fillCanvas(not_null<Ui::VerticalLayout*> content) {
 			"guides show the axes; they are not saved."_q,
 		false), style::margins(0, 0, 0, Px(10)));
 
+	using Perspective = StrokeSettings::Perspective;
+	const auto setPerspective = [=](Perspective value) {
+		return [=] {
+			auto &stroke = CurrentStroke();
+			stroke.perspective = value;
+			if (value == Perspective::One) {
+				stroke.vp1 = QPointF(0.5, 0.4);
+			} else if (value == Perspective::Two) {
+				stroke.vp1 = QPointF(-0.3, 0.4);
+				stroke.vp2 = QPointF(1.3, 0.4);
+			}
+			SaveToolSettings();
+			NotifyStrokeChanged();
+			rebuild();
+		};
+	};
+	content->add(object_ptr<Label>(content, u"Perspective"_q, true));
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"Off"_q,
+			setPerspective(Perspective::Off),
+			stroke.perspective == Perspective::Off },
+		{ u"One point"_q,
+			setPerspective(Perspective::One),
+			stroke.perspective == Perspective::One },
+		{ u"Two points"_q,
+			setPerspective(Perspective::Two),
+			stroke.perspective == Perspective::Two },
+		{ u"Snap strokes"_q, [=] {
+			CurrentStroke().snap = !CurrentStroke().snap;
+			SaveToolSettings();
+			rebuild();
+		}, stroke.snap },
+	}), style::margins(0, Px(4), 0, Px(4)));
+	content->add(object_ptr<Label>(
+		content,
+		u"Drag the green points (zoom out to reach them off the picture). "
+			"With snapping a stroke runs toward a vanishing point, or "
+			"straight up / across, whichever is closest to how it starts."_q,
+		false), style::margins(0, 0, 0, Px(10)));
+
 	const auto run = [=](EditorAction action) {
 		return [=] { RunEditorAction(action); };
 	};

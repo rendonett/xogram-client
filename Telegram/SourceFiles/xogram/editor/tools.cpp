@@ -60,6 +60,11 @@ std::vector<CanvasTools*> &Instances() {
 	return std::atan2(point.y(), point.x()) * 180. / M_PI;
 }
 
+[[nodiscard]] QColor WithAlpha(QColor color, double alpha) {
+	color.setAlphaF(std::clamp(alpha, 0., 1.));
+	return color;
+}
+
 [[nodiscard]] QColor Accent() {
 	return QColor(0x4d, 0x9c, 0xff);
 }
@@ -175,6 +180,73 @@ std::vector<QTransform> SymmetryTransforms(QRectF canvas) {
 	} break;
 	}
 	return result;
+}
+
+std::vector<QPointF> VanishingPoints(QRectF canvas) {
+	using Perspective = StrokeSettings::Perspective;
+	const auto &stroke = CurrentStroke();
+	const auto map = [&](QPointF relative) {
+		return QPointF(
+			canvas.x() + relative.x() * canvas.width(),
+			canvas.y() + relative.y() * canvas.height());
+	};
+	switch (stroke.perspective) {
+	case Perspective::Off: return {};
+	case Perspective::One: return { map(stroke.vp1) };
+	case Perspective::Two: return { map(stroke.vp1), map(stroke.vp2) };
+	}
+	return {};
+}
+
+void PerspectiveSnap::begin(QPointF start, QRectF canvas, double zoom) {
+	using Perspective = StrokeSettings::Perspective;
+	const auto &stroke = CurrentStroke();
+	_active = stroke.snap && (stroke.perspective != Perspective::Off);
+	_decided = false;
+	_start = start;
+	_threshold = Px(8) / std::max(zoom, 0.01);
+	_directions.clear();
+	if (!_active) {
+		return;
+	}
+	for (const auto &point : VanishingPoints(canvas)) {
+		const auto d = point - start;
+		const auto length = Length(d);
+		if (length > 0.5) {
+			_directions.push_back(d / length);
+		}
+	}
+	// Lines that stay parallel: verticals always, horizontals in one point.
+	_directions.push_back(QPointF(0., 1.));
+	if (stroke.perspective == Perspective::One) {
+		_directions.push_back(QPointF(1., 0.));
+	}
+}
+
+std::optional<QPointF> PerspectiveSnap::add(QPointF point) {
+	if (!_active) {
+		return point;
+	}
+	const auto delta = point - _start;
+	if (!_decided) {
+		const auto length = Length(delta);
+		if (length < _threshold) {
+			return std::nullopt; // not sure of the direction yet
+		}
+		auto best = 0.;
+		for (const auto &direction : _directions) {
+			const auto cosine = std::abs(
+				(delta.x() * direction.x() + delta.y() * direction.y())
+				/ length);
+			if (cosine > best) {
+				best = cosine;
+				_direction = direction;
+			}
+		}
+		_decided = true;
+	}
+	const auto along = delta.x() * _direction.x() + delta.y() * _direction.y();
+	return _start + _direction * along;
 }
 
 void Stabilizer::begin(QPointF point, double zoom) {
@@ -295,6 +367,24 @@ void LoadToolSettings() {
 		stroke.value(u"rays"_q).toInt(s.stroke.rays),
 		2,
 		24);
+	const auto perspective = object.value(u"perspective"_q).toObject();
+	const auto mode = perspective.value(u"mode"_q).toString();
+	s.stroke.perspective = (mode == u"one"_q)
+		? StrokeSettings::Perspective::One
+		: (mode == u"two"_q)
+		? StrokeSettings::Perspective::Two
+		: StrokeSettings::Perspective::Off;
+	s.stroke.snap = perspective.value(u"snap"_q).toBool(s.stroke.snap);
+	const auto point = [&](const QString &key, QPointF fallback) {
+		const auto value = perspective.value(key).toObject();
+		return value.isEmpty()
+			? fallback
+			: QPointF(
+				std::clamp(value.value(u"x"_q).toDouble(), -5., 6.),
+				std::clamp(value.value(u"y"_q).toDouble(), -5., 6.));
+	};
+	s.stroke.vp1 = point(u"vp1"_q, s.stroke.vp1);
+	s.stroke.vp2 = point(u"vp2"_q, s.stroke.vp2);
 	const auto gradient = object.value(u"gradient"_q).toObject();
 	s.gradient.radial = gradient.value(u"radial"_q).toBool(s.gradient.radial);
 	s.gradient.toTransparent = gradient.value(u"to_transparent"_q).toBool(
@@ -318,6 +408,23 @@ void SaveToolSettings() {
 			{ u"style"_q, style },
 			{ u"step"_q, s.grid.step },
 			{ u"thirds"_q, s.grid.thirds },
+		} },
+		{ u"perspective"_q, QJsonObject{
+			{ u"mode"_q, (s.stroke.perspective
+				== StrokeSettings::Perspective::One)
+				? u"one"_q
+				: (s.stroke.perspective == StrokeSettings::Perspective::Two)
+				? u"two"_q
+				: u"off"_q },
+			{ u"snap"_q, s.stroke.snap },
+			{ u"vp1"_q, QJsonObject{
+				{ u"x"_q, s.stroke.vp1.x() },
+				{ u"y"_q, s.stroke.vp1.y() },
+			} },
+			{ u"vp2"_q, QJsonObject{
+				{ u"x"_q, s.stroke.vp2.x() },
+				{ u"y"_q, s.stroke.vp2.y() },
+			} },
 		} },
 		{ u"gradient"_q, QJsonObject{
 			{ u"radial"_q, s.gradient.radial },
@@ -577,6 +684,30 @@ double CanvasTools::viewScale() const {
 	return std::max(std::hypot(t.m11(), t.m12()), 0.01);
 }
 
+int CanvasTools::vanishingPointAt(QPointF point) const {
+	const auto points = VanishingPoints(_scene->sceneRect());
+	for (auto i = 0; i != int(points.size()); ++i) {
+		if (Length(points[i] - point) * viewScale() < Px(12)) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+bool CanvasTools::pressGuide(not_null<QGraphicsSceneMouseEvent*> e) {
+	if (e->button() != Qt::LeftButton) {
+		return false;
+	}
+	const auto index = vanishingPointAt(e->scenePos());
+	if (index < 0) {
+		return false;
+	}
+	e->accept();
+	_vanish = index;
+	_drag = Drag::Vanish;
+	return true;
+}
+
 bool CanvasTools::press(not_null<QGraphicsSceneMouseEvent*> e) {
 	const auto tool = CurrentCanvasTool();
 	if (tool == CanvasTool::None || e->button() != Qt::LeftButton) {
@@ -606,6 +737,19 @@ bool CanvasTools::press(not_null<QGraphicsSceneMouseEvent*> e) {
 }
 
 bool CanvasTools::move(not_null<QGraphicsSceneMouseEvent*> e) {
+	if (_drag == Drag::Vanish) {
+		e->accept();
+		const auto rect = _scene->sceneRect();
+		const auto relative = QPointF(
+			(e->scenePos().x() - rect.x()) / std::max(rect.width(), 1.),
+			(e->scenePos().y() - rect.y()) / std::max(rect.height(), 1.));
+		auto &stroke = CurrentStroke();
+		((_vanish == 0) ? stroke.vp1 : stroke.vp2) = QPointF(
+			std::clamp(relative.x(), -5., 6.),
+			std::clamp(relative.y(), -5., 6.));
+		refresh();
+		return true;
+	}
 	if (CurrentCanvasTool() == CanvasTool::None) {
 		return false;
 	}
@@ -654,6 +798,14 @@ bool CanvasTools::move(not_null<QGraphicsSceneMouseEvent*> e) {
 }
 
 bool CanvasTools::release(not_null<QGraphicsSceneMouseEvent*> e) {
+	if (_drag == Drag::Vanish) {
+		e->accept();
+		_drag = Drag::None;
+		_vanish = -1;
+		SaveToolSettings();
+		refresh();
+		return true;
+	}
 	if (CurrentCanvasTool() == CanvasTool::None) {
 		return false;
 	}
@@ -993,6 +1145,7 @@ void CanvasTools::paintForeground(QPainter *p, const QRectF &rect) {
 	p->setRenderHint(QPainter::Antialiasing);
 	paintGrid(p);
 	paintSymmetry(p);
+	paintPerspective(p, scale);
 	if (_drag == Drag::Band) {
 		auto pen = QPen(Accent(), Px(1.5));
 		pen.setCosmetic(true);
@@ -1127,6 +1280,51 @@ void CanvasTools::paintSymmetry(QPainter *p) {
 		p->restore();
 	} break;
 	case Symmetry::Off: break;
+	}
+}
+
+void CanvasTools::paintPerspective(QPainter *p, double scale) {
+	const auto rect = _scene->sceneRect();
+	const auto points = VanishingPoints(rect);
+	if (points.empty()) {
+		return;
+	}
+	const auto color = QColor(0x2e, 0xb8, 0x8a);
+	auto pen = QPen(WithAlpha(color, 0.45), Px(1));
+	pen.setCosmetic(true);
+	p->save();
+	p->setClipRect(rect);
+	p->setPen(pen);
+	const auto radius = std::hypot(rect.width(), rect.height()) * 6.;
+	for (const auto &point : points) {
+		for (auto angle = 0.; angle < 360.; angle += 7.5) {
+			const auto radians = angle * M_PI / 180.;
+			p->drawLine(QLineF(
+				point,
+				point + QPointF(std::cos(radians), std::sin(radians)) * radius));
+		}
+	}
+	if (points.size() == 2) {
+		// The horizon goes through both points.
+		auto horizon = QPen(WithAlpha(color, 0.9), Px(1.5));
+		horizon.setCosmetic(true);
+		p->setPen(horizon);
+		const auto d = points[1] - points[0];
+		const auto length = std::max(Length(d), 1.);
+		p->drawLine(QLineF(
+			points[0] - d / length * radius,
+			points[1] + d / length * radius));
+	}
+	p->restore();
+	auto handle = QPen(color, Px(2));
+	handle.setCosmetic(true);
+	p->setPen(handle);
+	p->setBrush(WithAlpha(QColor(255, 255, 255), 0.85));
+	const auto r = Px(7) / scale;
+	for (const auto &point : points) {
+		p->drawEllipse(point, r, r);
+		p->drawLine(point - QPointF(r * 1.8, 0), point + QPointF(r * 1.8, 0));
+		p->drawLine(point - QPointF(0, r * 1.8), point + QPointF(0, r * 1.8));
 	}
 }
 

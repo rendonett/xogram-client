@@ -3205,6 +3205,7 @@ Panel::Panel(
 
 
 
+
 	Xogram::Plugins::SetNotesBridge({
 		.state = crl::guard(this, [=] {
 			if (_current.isEmpty()) {

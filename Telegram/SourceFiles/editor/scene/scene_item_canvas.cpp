@@ -386,6 +386,9 @@ void ItemCanvas::handleMousePressEvent(
 	_drawing = true;
 	_dragging = false;
 	_stabilizer.begin(_lastPoint, _zoom);
+	if (const auto current = scene()) {
+		_snap.begin(_lastPoint, current->sceneRect(), _zoom);
+	}
 	_symmetry = scene()
 		? Xogram::EditorExt::SymmetryTransforms(scene()->sceneRect())
 		: std::vector<QTransform>();
@@ -421,7 +424,11 @@ void ItemCanvas::handleMouseMoveEvent(
 	if (!IsValidPoint(e->scenePos())) {
 		return;
 	}
-	const auto filtered = _stabilizer.add(e->scenePos());
+	const auto snapped = _snap.add(e->scenePos());
+	if (!snapped) {
+		return;
+	}
+	const auto filtered = _stabilizer.add(*snapped);
 	if (!filtered) {
 		return;
 	}
