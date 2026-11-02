@@ -78,6 +78,8 @@ public:
 	void setRotateHeld(bool held);
 	void toolChanged();
 	void cancelGesture();
+	// The adjusted active layer shown instead of it, until applied.
+	void setPreview(std::optional<QImage> image);
 
 	[[nodiscard]] rpl::producer<> viewChanges() const;
 	[[nodiscard]] rpl::producer<QPoint> cursorMoves() const; // document px
@@ -195,6 +197,7 @@ private:
 
 	Overlay _overlay;
 	bool _overlayOn = false;
+	QImage _preview;
 
 	int _ants = 0;
 	base::Timer _antsTimer;

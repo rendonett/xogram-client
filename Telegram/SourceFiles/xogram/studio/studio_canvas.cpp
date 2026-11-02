@@ -186,6 +186,28 @@ void Canvas::toolChanged() {
 	update();
 }
 
+void Canvas::setPreview(std::optional<QImage> image) {
+	if (_gesture != Gesture::None && _gesture != Gesture::Pan
+		&& _gesture != Gesture::Zoom && _gesture != Gesture::Rotate) {
+		return; // painting: the preview comes back after the stroke
+	}
+	if (image) {
+		_preview = std::move(*image);
+		_overlay = Overlay{ .replacement = &_preview };
+		_overlayOn = true;
+	} else if (_overlayOn && _overlay.replacement) {
+		_preview = QImage();
+		_overlay = Overlay();
+		_overlayOn = false;
+	} else {
+		return;
+	}
+	if (_document) {
+		_dirty = _document->rect();
+	}
+	update();
+}
+
 void Canvas::cancelGesture() {
 	if (_gesture == Gesture::Paint) {
 		_renderer.end();

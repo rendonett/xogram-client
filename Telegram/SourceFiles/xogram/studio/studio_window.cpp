@@ -10,6 +10,7 @@
 #include "ui/widgets/popup_menu.h"
 #include "window/window_controller.h"
 #include "xogram/editor/shortcuts.h"
+#include "xogram/studio/studio_adjust.h"
 #include "xogram/studio/studio_canvas.h"
 #include "xogram/studio/studio_document.h"
 #include "xogram/studio/studio_panels.h"
@@ -312,6 +313,8 @@ private:
 	LayersDock *_layers = nullptr;
 	BrushesDock *_brushes = nullptr;
 	HistoryDock *_history = nullptr;
+	AdjustDock *_adjust = nullptr;
+	void applyFilter(Filter filter);
 	base::unique_qptr<Ui::PopupMenu> _menu;
 
 };
@@ -326,8 +329,9 @@ Window::Window(OpenArgs args)
 	}
 	loadSettings();
 
-	const auto menus = std::array<QString, 6>{
-		u"File"_q, u"Edit"_q, u"Select"_q, u"Layer"_q, u"Image"_q, u"View"_q,
+	const auto menus = std::array<QString, 7>{
+		u"File"_q, u"Edit"_q, u"Select"_q, u"Layer"_q, u"Image"_q,
+		u"Filters"_q, u"View"_q,
 	};
 	for (auto i = 0; i != int(menus.size()); ++i) {
 		const auto button = Ui::CreateChild<TextButton>(this, menus[i]);
@@ -364,8 +368,8 @@ Window::Window(OpenArgs args)
 		_toolbox->refresh();
 	});
 	_color->setColor(_settings.primary);
-	const auto tabs = std::array<QString, 3>{
-		u"Layers"_q, u"Brushes"_q, u"History"_q,
+	const auto tabs = std::array<QString, 4>{
+		u"Layers"_q, u"Brushes"_q, u"Adjust"_q, u"History"_q,
 	};
 	for (auto i = 0; i != int(tabs.size()); ++i) {
 		const auto button = Ui::CreateChild<TextButton>(this, tabs[i]);
@@ -378,6 +382,10 @@ Window::Window(OpenArgs args)
 		settingsChanged();
 	});
 	_history = Ui::CreateChild<HistoryDock>(this, document);
+	_adjust = Ui::CreateChild<AdjustDock>(this, document, [=](
+			std::optional<QImage> image) {
+		_canvas->setPreview(std::move(image));
+	});
 
 	_canvas->viewChanges() | rpl::on_next([=] { update(); }, lifetime());
 	_canvas->cursorMoves() | rpl::on_next([=](QPoint point) {
@@ -513,6 +521,9 @@ void Window::updateTitle() {
 void Window::refreshPanels() {
 	_layers->refresh();
 	_history->refresh();
+	if (_tab == 2) {
+		_adjust->activate();
+	}
 	updateTitle();
 	update();
 }
@@ -546,7 +557,13 @@ void Window::showTab(int index) {
 	}
 	_layers->setVisible(index == 0 && !_panelsHidden);
 	_brushes->setVisible(index == 1 && !_panelsHidden);
-	_history->setVisible(index == 2 && !_panelsHidden);
+	_adjust->setVisible(index == 2 && !_panelsHidden);
+	_history->setVisible(index == 3 && !_panelsHidden);
+	if (index == 2) {
+		_adjust->activate();
+	} else {
+		_adjust->deactivate();
+	}
 	layout();
 }
 
@@ -581,7 +598,7 @@ void Window::layout() {
 		tabX += tab->width() + Px(4);
 	}
 	const auto panelTop = tabY + Px(34);
-	for (const auto panel : { (QWidget*)_layers, (QWidget*)_brushes, (QWidget*)_history }) {
+	for (const auto panel : { (QWidget*)_layers, (QWidget*)_brushes, (QWidget*)_adjust, (QWidget*)_history }) {
 		panel->setGeometry(dockX, panelTop, dock, std::max(bottom - panelTop, 0));
 	}
 }
@@ -695,6 +712,16 @@ void Window::showMenu(int index, QPoint at) {
 		add(u"Turn left 90°"_q, QString(), [=] { turn(false); });
 		break;
 	case 5:
+		add(u"Adjust: light, color, curve…"_q, QString(), [=] { showTab(2); });
+		_menu->addSeparator();
+		for (const auto filter : {
+				Filter::Grayscale, Filter::Sepia, Filter::Invert,
+				Filter::Posterize, Filter::Pixelate, Filter::Blur,
+				Filter::Sharpen, Filter::Emboss, Filter::Noise }) {
+			add(FilterName(filter), QString(), [=] { applyFilter(filter); });
+		}
+		break;
+	case 6:
 		add(u"Zoom in"_q, u"Ctrl+="_q, [=] { _canvas->zoomBy(1.25); });
 		add(u"Zoom out"_q, u"Ctrl+-"_q, [=] { _canvas->zoomBy(0.8); });
 		add(u"Fit to the window"_q, u"Ctrl+0"_q, [=] { _canvas->fit(); });
@@ -924,6 +951,29 @@ void Window::fillSelection() {
 	}
 	_document->pushPixels(layer->id, area, before, u"Fill selection"_q);
 	_document->repaint(area);
+}
+
+void Window::applyFilter(Filter filter) {
+	const auto layer = _document->active();
+	if (!layer || layer->locked) {
+		return;
+	}
+	const auto before = layer->image;
+	auto result = ApplyFilter(layer->image, filter);
+	const auto &selection = _document->selection();
+	if (!selection.isEmpty()) {
+		auto limited = before;
+		auto p = QPainter(&limited);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setClipPath(selection);
+		p.setCompositionMode(QPainter::CompositionMode_Source);
+		p.drawImage(0, 0, result);
+		p.end();
+		result = limited;
+	}
+	layer->image = result;
+	_document->pushPixels(layer->id, _document->rect(), before, FilterName(filter));
+	_document->repaint();
 }
 
 void Window::canvasSize() {

@@ -49,6 +49,7 @@ struct Overlay {
 	QPoint floatingAt;
 	bool hideActive = false; // the floating copy is the whole layer
 	const QImage *cutout = nullptr; // where the floating pixels came from
+	const QImage *replacement = nullptr; // the active layer, adjusted
 };
 
 class Document final {

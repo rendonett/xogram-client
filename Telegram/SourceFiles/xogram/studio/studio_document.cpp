@@ -122,11 +122,11 @@ Document::Document(QSize size, QColor background)
 
 Document::Document(QImage image)
 : _size(image.size().expandedTo(QSize(1, 1))) {
+	// Like Photoshop: the photo is the layer being worked on.
 	_layers.push_back(makeLayer(
 		u"Background"_q,
 		image.convertToFormat(QImage::Format_ARGB32_Premultiplied)));
-	_layers.push_back(makeLayer(u"Layer 1"_q, Blank(_size)));
-	_active = 1;
+	_active = 0;
 }
 
 Layer Document::makeLayer(const QString &name, QImage image) {
@@ -558,6 +558,8 @@ void Document::composite(
 		}
 		auto temp = overlay->hideActive
 			? Blank(rect.size())
+			: overlay->replacement
+			? overlay->replacement->copy(rect)
 			: layer.image.copy(rect);
 		{
 			auto q = QPainter(&temp);
