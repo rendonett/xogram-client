@@ -198,6 +198,10 @@ public:
 	void paintForeground(QPainter *p, const QRectF &rect);
 
 	[[nodiscard]] bool hasSelection() const;
+	// For animation frames: copies in place (no shift), and the picture.
+	[[nodiscard]] std::vector<QGraphicsItem*> copyItems(
+		const std::vector<QGraphicsItem*> &items);
+	[[nodiscard]] QImage composite(bool activeLayerOnly) const;
 	void removeSelection();
 	void duplicateSelection();
 	bool key(not_null<QKeyEvent*> e);

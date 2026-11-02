@@ -119,6 +119,14 @@ struct TranscodeResult {
 	int64 maxBytes,
 	Fn<bool(float64)> progress = nullptr);
 
+// xogram: frames (same size, with alpha) into a VP9 webm sticker; the
+// quality drops until it fits maxBytes.
+[[nodiscard]] Result RunFramesWebmSticker(
+	const std::vector<QImage> &frames,
+	float64 fps,
+	int64 maxBytes,
+	Fn<bool(float64)> progress = nullptr);
+
 // Writes a temporary mp4 the caller owns and must remove.
 [[nodiscard]] TranscodeResult TranscodeVideo(
 	const VideoSource &source,

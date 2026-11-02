@@ -4,6 +4,8 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #pragma once
 
+class QGraphicsScene;
+
 #include "ui/rp_widget.h"
 #include "xogram/editor/brushes.h"
 #include "xogram/editor/text_look.h"
@@ -63,6 +65,9 @@ private:
 	void fillFonts(not_null<Ui::VerticalLayout*> content);
 	void fillCatalog(not_null<Ui::VerticalLayout*> content);
 	void fillLayers(not_null<Ui::VerticalLayout*> content);
+	void fillAnimation(
+		not_null<Ui::VerticalLayout*> content,
+		QGraphicsScene *scene);
 	void fillCanvas(not_null<Ui::VerticalLayout*> content);
 
 	void selectBrush(const std::optional<BrushPreset> &brush);
@@ -89,6 +94,7 @@ private:
 	bool _catalogRequested = false;
 	rpl::lifetime _catalogLifetime;
 	rpl::lifetime _layersLifetime;
+	rpl::lifetime _animationLifetime;
 	rpl::lifetime _canvasLifetime;
 
 };

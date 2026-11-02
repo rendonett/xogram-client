@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "editor/editor_paint.h"
 
 // xogram includes
+#include "xogram/editor/animation.h"
 #include "xogram/editor/brushes.h"
 #include "xogram/editor/layers.h"
 #include "xogram/editor/shortcuts.h"
@@ -396,6 +397,7 @@ QPointF Paint::mapWidgetDeltaToScene(QPoint delta) const {
 }
 
 Paint::~Paint() {
+	Xogram::EditorExt::SetAnimationMode(_scene.get(), false);
 	if (Xogram::EditorExt::ActiveScene() == _scene.get()) {
 		Xogram::EditorExt::SetActiveScene(nullptr);
 	}
@@ -467,6 +469,8 @@ void Paint::applyTransform(QRect geometry, int angle, bool flipped) {
 }
 
 std::shared_ptr<Scene> Paint::saveScene() const {
+	// xogram: the picture has every layer, not the frame on screen.
+	Xogram::EditorExt::SetAnimationMode(_scene.get(), false);
 	_scene->save(SaveState::Save);
 	return _scene->items().empty()
 		? nullptr

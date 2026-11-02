@@ -1040,6 +1040,117 @@ private:
 	};
 }
 
+// xogram: frame by frame animation into a VP9 webm with alpha.
+[[nodiscard]] Result EncodeFramesWebm(
+		const std::vector<QImage> &frames,
+		float64 fps,
+		int crf,
+		Fn<bool(float64)> progress) {
+	if (frames.empty() || frames.front().isNull()) {
+		return {};
+	}
+	fps = std::clamp(fps, 1., 60.);
+	const auto target = QSize(
+		std::max(EvenDown(frames.front().width()), 2),
+		std::max(EvenDown(frames.front().height()), 2));
+	auto result = WriteBytesWrap();
+	auto output = MakeWriteFormatPointer(
+		static_cast<void*>(&result),
+		nullptr,
+		&WriteBytesWrap::Write,
+		&WriteBytesWrap::Seek,
+		"webm"_q);
+	if (!output) {
+		return {};
+	}
+	auto video = CreateVp9WebmEncoder(
+		output.get(),
+		target,
+		ColorDescription(),
+		crf,
+		fps);
+	if (!video.codec) {
+		return {};
+	}
+	const auto stream = video.stream;
+	auto encoder = std::move(video.codec);
+	auto error = AvErrorWrap(avformat_write_header(output.get(), nullptr));
+	if (error) {
+		LogError(u"avformat_write_header"_q, error);
+		return {};
+	}
+	auto frame = MakeFramePointer();
+	if (!frame) {
+		return {};
+	}
+	frame->format = AV_PIX_FMT_YUVA420P;
+	frame->width = target.width();
+	frame->height = target.height();
+	error = AvErrorWrap(av_frame_get_buffer(frame.get(), 0));
+	if (error) {
+		LogError(u"av_frame_get_buffer"_q, error);
+		return {};
+	}
+	auto swscale = MakeSwscalePointer(
+		target,
+		AV_PIX_FMT_BGRA,
+		target,
+		AV_PIX_FMT_YUVA420P,
+		nullptr);
+	if (!swscale) {
+		return {};
+	}
+	const auto count = int(frames.size());
+	for (auto i = 0; i != count; ++i) {
+		// Straight (not premultiplied) alpha for the encoder.
+		auto image = frames[i].convertToFormat(QImage::Format_ARGB32);
+		if (image.size() != target) {
+			image = image.copy(QRect(QPoint(), target));
+		}
+		error = AvErrorWrap(av_frame_make_writable(frame.get()));
+		if (error) {
+			LogError(u"av_frame_make_writable"_q, error);
+			return {};
+		}
+		const uint8_t *srcData[AV_NUM_DATA_POINTERS] = {
+			image.constBits(),
+			nullptr,
+		};
+		int srcLinesize[AV_NUM_DATA_POINTERS] = {
+			int(image.bytesPerLine()),
+			0,
+		};
+		sws_scale(
+			swscale.get(),
+			srcData,
+			srcLinesize,
+			0,
+			target.height(),
+			frame->data,
+			frame->linesize);
+		frame->pts = int64(base::SafeRound(i * 1'000'000. / fps));
+		if (!EncodeAndWrite(encoder.get(), stream, output.get(), frame.get())) {
+			return {};
+		}
+		if (progress && !progress((i + 1) / float64(count))) {
+			return {};
+		}
+	}
+	if (!EncodeAndWrite(encoder.get(), stream, output.get(), nullptr)) {
+		return {};
+	}
+	error = AvErrorWrap(av_write_trailer(output.get()));
+	if (error) {
+		LogError(u"av_write_trailer"_q, error);
+		return {};
+	}
+	return {
+		.bytes = std::move(result.content),
+		.dimensions = target,
+		.duration = crl::time(base::SafeRound(count * 1000. / fps)),
+	};
+}
+
 [[nodiscard]] int NormalizeAngle(int angle) {
 	auto result = angle % 360;
 	if (result < 0) {
@@ -2155,6 +2266,27 @@ Result RunWebmSticker(
 	for (const auto crf : kWebmStickerCrfLadder) {
 		source.webmCrf = crf;
 		result = Run({ .source = source }, progress);
+		if (result.empty()
+			|| result.bytes.size() <= maxBytes
+			|| (progress && !progress(1.))) {
+			break;
+		}
+	}
+	return result;
+}
+
+Result RunFramesWebmSticker(
+		const std::vector<QImage> &frames,
+		float64 fps,
+		int64 maxBytes,
+		Fn<bool(float64)> progress) {
+	auto result = Result();
+	for (const auto crf : kWebmStickerCrfLadder) {
+		result = EncodeFramesWebm(
+			frames,
+			fps,
+			crf.value_or(kWebmStickerCrf),
+			progress);
 		if (result.empty()
 			|| result.bytes.size() <= maxBytes
 			|| (progress && !progress(1.))) {

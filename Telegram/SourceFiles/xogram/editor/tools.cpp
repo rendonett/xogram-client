@@ -612,6 +612,29 @@ CanvasTools::~CanvasTools() {
 	list.erase(ranges::remove(list, this), end(list));
 }
 
+std::vector<QGraphicsItem*> CanvasTools::copyItems(
+		const std::vector<QGraphicsItem*> &items) {
+	if (!_hooks.duplicate) {
+		return {};
+	}
+	auto boxes = std::vector<QRectF>();
+	for (const auto item : items) {
+		boxes.push_back(item->sceneBoundingRect());
+	}
+	auto copies = _hooks.duplicate(items);
+	// Duplicates come shifted aside: put them back on the originals.
+	for (auto i = 0; i != int(copies.size()) && i != int(boxes.size()); ++i) {
+		const auto copy = copies[i];
+		const auto delta = boxes[i].center() - copy->sceneBoundingRect().center();
+		copy->setPos(copy->pos() + delta);
+	}
+	return copies;
+}
+
+QImage CanvasTools::composite(bool activeLayerOnly) const {
+	return _hooks.composite ? _hooks.composite(activeLayerOnly) : QImage();
+}
+
 bool CanvasTools::hasSelection() const {
 	return !_targets.empty();
 }

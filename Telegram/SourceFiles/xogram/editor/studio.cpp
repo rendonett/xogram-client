@@ -4,6 +4,7 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/editor/studio.h"
 
+#include "xogram/editor/animation.h"
 #include "xogram/editor/color_panel.h"
 #include "xogram/editor/layers.h"
 #include "xogram/editor/shortcuts.h"
@@ -2013,6 +2014,114 @@ void Studio::fillCanvas(not_null<Ui::VerticalLayout*> content) {
 		false));
 }
 
+void Studio::fillAnimation(
+		not_null<Ui::VerticalLayout*> content,
+		QGraphicsScene *scene) {
+	if (!_animationLifetime) {
+		AnimationChanges() | rpl::on_next([=] {
+			if (_page == Page::Layers && !Playing()) {
+				crl::on_main(this, [=] { rebuild(); });
+			}
+		}, _animationLifetime);
+	}
+	const auto on = AnimationMode(scene);
+	const auto frames = Frames(scene);
+	const auto index = CurrentFrameIndex(scene);
+	const auto &settings = CurrentAnimation();
+	const auto withScene = [=](Fn<void(QGraphicsScene*)> action) {
+		return [=] {
+			if (const auto scene = ActiveScene()) {
+				action(scene);
+			}
+		};
+	};
+	content->add(object_ptr<Label>(
+		content,
+		on
+			? u"Animation · frame %1 of %2"_q.arg(index + 1).arg(frames.size())
+			: u"Animation"_q,
+		true));
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ on ? u"Frames mode: on"_q : u"Frames mode"_q, withScene([=](
+				QGraphicsScene *scene) {
+			SetAnimationMode(scene, !AnimationMode(scene));
+		}), on },
+		{ u"◀"_q, withScene([](QGraphicsScene *scene) {
+			StepFrame(scene, -1);
+		}) },
+		{ u"▶"_q, withScene([](QGraphicsScene *scene) {
+			StepFrame(scene, 1);
+		}) },
+		{ Playing() ? u"■ Stop"_q : u"▷ Play"_q, withScene([](
+				QGraphicsScene *scene) {
+			SetPlaying(scene, !Playing());
+		}), Playing() },
+	}), style::margins(0, Px(4), 0, Px(4)));
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"+ Empty frame"_q, withScene([](QGraphicsScene *scene) {
+			AddFrame(scene, false);
+		}), true },
+		{ u"+ Copy of this frame"_q, withScene([](QGraphicsScene *scene) {
+			AddFrame(scene, true);
+		}) },
+		{ u"Earlier"_q, withScene([](QGraphicsScene *scene) {
+			MoveFrame(scene, -1);
+		}) },
+		{ u"Later"_q, withScene([](QGraphicsScene *scene) {
+			MoveFrame(scene, 1);
+		}) },
+		{ u"Delete frame"_q, withScene([=](QGraphicsScene *scene) {
+			if (Frames(scene).size() < 2) {
+				toast(u"There is always at least one frame."_q);
+				return;
+			}
+			RemoveFrame(scene);
+		}) },
+	}), style::margins(0, 0, 0, Px(4)));
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"Onion skin"_q, withScene([](QGraphicsScene *scene) {
+			CurrentAnimation().onion = !CurrentAnimation().onion;
+			RefreshAnimation(scene);
+		}), settings.onion },
+		{ u"Transparent"_q, withScene([](QGraphicsScene *scene) {
+			CurrentAnimation().transparent = !CurrentAnimation().transparent;
+			RefreshAnimation(scene);
+		}), settings.transparent },
+	}), style::margins(0, 0, 0, Px(4)));
+	content->add(object_ptr<Slider>(content, Slider::Args{
+		.label = u"Frames per second"_q,
+		.value = double(settings.fps),
+		.min = 1.,
+		.max = 30.,
+		.decimals = 0,
+		.changed = [=](double value) {
+			CurrentAnimation().fps = int(std::round(value));
+			if (const auto scene = ActiveScene()) {
+				RefreshAnimation(scene);
+			}
+		},
+	}));
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"Save sticker (.webm)…"_q, [=] {
+			if (_callbacks.show) {
+				ExportSticker(_callbacks.show, false);
+			}
+		}, true },
+		{ u"Send to a chat…"_q, [=] {
+			if (_callbacks.show) {
+				ExportSticker(_callbacks.show, true);
+			}
+		} },
+	}), style::margins(0, Px(2), 0, Px(4)));
+	content->add(object_ptr<Label>(
+		content,
+		u"Every layer is a frame, from the bottom up; layers named "
+			"\"Background…\" are in every frame. The frame before is seen "
+			"faintly (onion skin). The sticker is 512 px, up to 3 seconds "
+			"and 256 KB, and Telegram plays it in a loop."_q,
+		false), style::margins(0, 0, 0, Px(12)));
+}
+
 void Studio::fillLayers(not_null<Ui::VerticalLayout*> content) {
 	const auto scene = ActiveScene();
 	if (!scene) {
@@ -2027,6 +2136,7 @@ void Studio::fillLayers(not_null<Ui::VerticalLayout*> content) {
 		}, _layersLifetime);
 	}
 	const auto active = ActiveLayer(scene);
+	fillAnimation(content, scene);
 	content->add(object_ptr<Label>(content, u"Layers"_q, true));
 	const auto list = content->add(
 		object_ptr<LayerList>(content),

@@ -112,6 +112,8 @@ set(xogram_files
         xogram/xogram_branding.h
         xogram/ai/chat_ai.cpp
         xogram/ai/chat_ai.h
+        xogram/editor/animation.cpp
+        xogram/editor/animation.h
         xogram/editor/brushes.cpp
         xogram/editor/brushes.h
         xogram/editor/color_panel.cpp

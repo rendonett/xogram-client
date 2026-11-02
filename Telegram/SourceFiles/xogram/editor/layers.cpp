@@ -249,7 +249,8 @@ void SetActiveLayer(LayerItem *layer) {
 int CountItems(not_null<LayerItem*> layer) {
 	auto result = 0;
 	for (const auto child : layer->childItems()) {
-		if (child->isVisible() && child->boundingRect().isValid()) {
+		// Seen within the layer: a hidden frame still counts its items.
+		if (child->isVisibleTo(layer) && child->boundingRect().isValid()) {
 			++result;
 		}
 	}
