@@ -63,6 +63,7 @@ Canvas::Canvas(QWidget *parent, not_null<ToolSettings*> settings)
 	setAttribute(Qt::WA_TabletTracking);
 	setAttribute(Qt::WA_OpaquePaintEvent);
 	ThemeChanges() | rpl::on_next([=] { update(); }, lifetime());
+	EditorExt::StrokeChanges() | rpl::on_next([=] { update(); }, lifetime());
 	updateCursor();
 }
 

@@ -953,11 +953,15 @@ void OptionsBar::rebuild() {
 		auto widget = base::make_unique_q<TextButton>(this, text);
 		widget->setActive(active);
 		widget->setClickedCallback([=](QPoint) {
-			click();
-			if (changed) {
-				changed();
-			}
-			crl::on_main(this, [=] { rebuild(); });
+			// The panel is rebuilt by the change: not inside the click of
+			// one of its own buttons.
+			crl::on_main(this, [=] {
+				click();
+				if (changed) {
+					changed();
+				}
+				rebuild();
+			});
 		});
 		_controls.push_back(std::move(widget));
 	};
@@ -1017,9 +1021,7 @@ void OptionsBar::rebuild() {
 				.changed = [=](double value) {
 					EditorExt::CurrentStroke().rays = int(value);
 					EditorExt::SaveToolSettings();
-					if (changed) {
-						changed();
-					}
+					EditorExt::NotifyStrokeChanged();
 				},
 			});
 		}
