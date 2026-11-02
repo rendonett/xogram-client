@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // xogram includes
 #include "xogram/editor/erase_effect.h"
+#include "xogram/editor/layers.h"
 
 #include <QGraphicsSceneMouseEvent>
 #include <QtMath>
@@ -182,6 +183,9 @@ Scene::Scene(const QRectF &rect)
 , _textEdit(std::make_unique<TextEditController>(this)) {
 	QGraphicsScene::addItem(_canvas.get());
 	_canvas->clearPixmap();
+	Xogram::EditorExt::SetItemRemover([=](not_null<QGraphicsItem*> item) {
+		removeItem(item);
+	});
 
 	_canvas->grabContentRequests(
 	) | rpl::on_next([=](ItemCanvas::Content &&content) {
@@ -206,8 +210,9 @@ Scene::Scene(const QRectF &rect)
 					continue;
 				}
 				const auto &item = it->second;
-				if (!item->isNormalStatus()) {
-					continue;
+				if (!item->isNormalStatus()
+					|| !Xogram::EditorExt::InActiveLayer(raw)) {
+					continue; // like in Krita, the eraser works on one layer
 				}
 				const auto line = std::dynamic_pointer_cast<ItemLine>(item);
 				if (!line) {
@@ -380,6 +385,7 @@ void Scene::addItem(ItemPtr item) {
 	const auto raw = item.get();
 	_items.push_back(std::move(item));
 	_itemsByPointer.emplace(raw, _items.back());
+	Xogram::EditorExt::AdoptItem(this, raw);
 	_addsItem.fire({});
 }
 
@@ -902,6 +908,7 @@ void Scene::startTextEditing(ItemText *item) {
 }
 
 Scene::~Scene() {
+	Xogram::EditorExt::SetItemRemover(nullptr);
 	disconnect(this, &QGraphicsScene::selectionChanged, nullptr, nullptr);
 	cancelTextEditing();
 	if (const auto pending = base::take(_shapeTool.item)) {

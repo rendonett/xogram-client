@@ -116,6 +116,8 @@ set(xogram_files
         xogram/editor/color_panel.h
         xogram/editor/erase_effect.cpp
         xogram/editor/erase_effect.h
+        xogram/editor/layers.cpp
+        xogram/editor/layers.h
         xogram/editor/studio.cpp
         xogram/editor/studio.h
         xogram/editor/text_look.cpp

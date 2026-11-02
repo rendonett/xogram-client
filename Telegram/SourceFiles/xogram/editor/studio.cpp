@@ -5,6 +5,7 @@
 #include "xogram/editor/studio.h"
 
 #include "xogram/editor/color_panel.h"
+#include "xogram/editor/layers.h"
 
 #include "xogram/plugins/xogram_plugins_internal.h"
 
@@ -50,14 +51,25 @@ public:
 
 protected:
 	int resizeGetHeight(int newWidth) override {
-		return Px(_title ? 30 : 22);
+		if (_title) {
+			return Px(30);
+		}
+		const auto metrics = QFontMetrics(Font(12));
+		const auto bounds = metrics.boundingRect(
+			QRect(0, 0, std::max(newWidth, 1), 10000),
+			Qt::TextWordWrap,
+			_text);
+		return std::max(bounds.height() + Px(6), Px(22));
 	}
 
 	void paintEvent(QPaintEvent *e) override {
 		auto p = QPainter(this);
 		p.setFont(Font(_title ? 13 : 12, _title ? QFont::DemiBold : QFont::Normal));
 		p.setPen(_title ? Look::Text() : Look::Sub());
-		p.drawText(rect(), Qt::AlignLeft | Qt::AlignBottom, _text);
+		p.drawText(
+			rect(),
+			Qt::AlignLeft | Qt::AlignBottom | (_title ? 0 : Qt::TextWordWrap),
+			_text);
 	}
 
 private:
@@ -580,6 +592,129 @@ private:
 
 };
 
+class LayerList final : public Ui::RpWidget {
+public:
+	explicit LayerList(QWidget *parent) : RpWidget(parent) {
+		setMouseTracking(true);
+		refresh();
+	}
+
+	void refresh() {
+		_layers.clear();
+		const auto scene = ActiveScene();
+		for (const auto layer : Layers(scene)) {
+			_layers.insert(_layers.begin(), layer.get()); // top first
+		}
+		_active = ActiveLayer(scene);
+		resizeToWidth(width());
+		update();
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		return std::max(int(_layers.size()), 1) * rowHeight();
+	}
+
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		for (auto i = 0; i != int(_layers.size()); ++i) {
+			const auto layer = _layers[i];
+			const auto rect = rowRect(i);
+			p.setPen(Qt::NoPen);
+			p.setBrush(layer == _active
+				? Look::Accent()
+				: (i == _over)
+				? Look::CardOver()
+				: Look::Card());
+			p.drawRoundedRect(rect, Px(10), Px(10));
+			const auto eye = eyeRect(i);
+			const auto visible = layer->isVisible();
+			p.setPen(QPen(visible ? Look::Text() : Look::Sub(), Px(2)));
+			p.setBrush(Qt::NoBrush);
+			auto shape = QPainterPath();
+			shape.moveTo(eye.left(), eye.center().y());
+			shape.quadTo(eye.center().x(), eye.top() - Px(2), eye.right(), eye.center().y());
+			shape.quadTo(eye.center().x(), eye.bottom() + Px(2), eye.left(), eye.center().y());
+			p.drawPath(shape);
+			if (visible) {
+				p.setBrush(Look::Text());
+				p.drawEllipse(QPointF(eye.center()), Px(2.5), Px(2.5));
+			} else {
+				p.drawLine(eye.topLeft(), eye.bottomRight());
+			}
+			p.setFont(Font(13, QFont::DemiBold));
+			p.setPen(visible ? Look::Text() : Look::Sub());
+			const auto textLeft = eye.right() + Px(12);
+			const auto info = u"%1 · %2%"_q.arg(CountItems(layer)).arg(
+				int(std::round(layer->layerOpacity() * 100)));
+			const auto infoWidth = QFontMetrics(Font(11)).horizontalAdvance(info);
+			p.drawText(
+				QRect(textLeft, rect.y(), rect.right() - textLeft - infoWidth - Px(16), rect.height()),
+				Qt::AlignLeft | Qt::AlignVCenter,
+				QFontMetrics(Font(13, QFont::DemiBold)).elidedText(
+					layer->name(),
+					Qt::ElideRight,
+					rect.right() - textLeft - infoWidth - Px(16)));
+			p.setFont(Font(11));
+			p.setPen(layer == _active ? Look::Text() : Look::Sub());
+			p.drawText(rect.marginsRemoved({ 0, 0, Px(12), 0 }), Qt::AlignRight | Qt::AlignVCenter, info);
+		}
+	}
+
+	void mouseMoveEvent(QMouseEvent *e) override {
+		const auto over = indexAt(e->pos());
+		if (over != _over) {
+			_over = over;
+			update();
+		}
+		setCursor(over >= 0 ? style::cur_pointer : style::cur_default);
+	}
+
+	void leaveEventHook(QEvent *e) override {
+		_over = -1;
+		update();
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		const auto index = indexAt(e->pos());
+		if (index < 0) {
+			return;
+		}
+		const auto layer = _layers[index];
+		if (eyeRect(index).marginsAdded({ 6, 6, 6, 6 }).contains(e->pos())) {
+			layer->setVisible(!layer->isVisible());
+			update();
+			return;
+		}
+		SetActiveLayer(layer);
+	}
+
+private:
+	[[nodiscard]] int rowHeight() const {
+		return Px(46);
+	}
+
+	[[nodiscard]] QRect rowRect(int index) const {
+		return QRect(0, index * rowHeight(), width(), rowHeight() - Px(6));
+	}
+
+	[[nodiscard]] QRect eyeRect(int index) const {
+		const auto row = rowRect(index);
+		return QRect(row.x() + Px(14), row.center().y() - Px(5), Px(18), Px(10));
+	}
+
+	[[nodiscard]] int indexAt(QPoint point) const {
+		const auto index = point.y() / rowHeight();
+		return (index >= 0 && index < int(_layers.size())) ? index : -1;
+	}
+
+	std::vector<LayerItem*> _layers;
+	LayerItem *_active = nullptr;
+	int _over = -1;
+
+};
+
 [[nodiscard]] QImage StyleSample(
 		const TextStylePreset &preset,
 		QSize size,
@@ -760,16 +895,22 @@ void Studio::showTab(bool text) {
 	raise();
 }
 
+void Studio::showLayers() {
+	setPage(Page::Layers);
+	show();
+	raise();
+}
+
 void Studio::toast(const QString &text) {
 	if (_callbacks.show) {
 		_callbacks.show->showToast(text);
 	}
 }
 
-QRect Studio::tabRect(bool text) const {
+QRect Studio::tabRect(int index) const {
 	const auto pad = Px(12);
-	const auto w = (width() - 2 * pad - Px(40)) / 2;
-	return QRect(pad + (text ? w : 0), pad, w, Px(32));
+	const auto w = (width() - 2 * pad - Px(40)) / 3;
+	return QRect(pad + index * w, pad, w, Px(32));
 }
 
 QRect Studio::closeRect() const {
@@ -790,17 +931,26 @@ void Studio::paintEvent(QPaintEvent *e) {
 	p.setPen(Qt::NoPen);
 	p.setBrush(Look::Background());
 	p.drawRoundedRect(rect(), Px(16), Px(16));
-	const auto textPage = (_page == Page::Text || _page == Page::Fonts);
-	for (const auto text : { false, true }) {
-		const auto rect = tabRect(text);
-		const auto active = (text == textPage);
+	const auto current = (_page == Page::Text || _page == Page::Fonts)
+		? 1
+		: (_page == Page::Layers)
+		? 2
+		: 0;
+	const auto names = std::array<QString, 3>{
+		u"Brushes"_q,
+		u"Text"_q,
+		u"Layers"_q,
+	};
+	for (auto i = 0; i != 3; ++i) {
+		const auto rect = tabRect(i);
+		const auto active = (i == current);
 		if (active) {
 			p.setBrush(Look::Card());
 			p.drawRoundedRect(rect, Px(10), Px(10));
 		}
 		p.setFont(Font(13, QFont::DemiBold));
 		p.setPen(active ? Look::Text() : Look::Sub());
-		p.drawText(rect, Qt::AlignCenter, text ? u"Text"_q : u"Brushes"_q);
+		p.drawText(rect, Qt::AlignCenter, names[i]);
 	}
 	const auto close = closeRect();
 	p.setPen(QPen(Look::Sub(), Px(2), Qt::SolidLine, Qt::RoundCap));
@@ -816,11 +966,13 @@ void Studio::mousePressEvent(QMouseEvent *e) {
 		if (_colorPanel) {
 			_colorPanel->hide();
 		}
-	} else if (tabRect(false).contains(e->pos())) {
+	} else if (tabRect(0).contains(e->pos())) {
 		setPage(Page::Brushes);
-	} else if (tabRect(true).contains(e->pos())) {
+	} else if (tabRect(1).contains(e->pos())) {
 		_look = SelectedTextLook().value_or(CurrentTextLook());
 		setPage(Page::Text);
+	} else if (tabRect(2).contains(e->pos())) {
+		setPage(Page::Layers);
 	}
 }
 
@@ -840,6 +992,7 @@ void Studio::rebuild() {
 	case Page::Text: fillText(raw); break;
 	case Page::Fonts: fillFonts(raw); break;
 	case Page::Catalog: fillCatalog(raw); break;
+	case Page::Layers: fillLayers(raw); break;
 	}
 	_scroll->setOwnedWidget(std::move(content));
 	raw->resizeToWidth(_scroll->width() - Px(6));
@@ -1472,6 +1625,91 @@ void Studio::showQuickBrush(QPoint global) {
 		std::clamp(local.y() - _quick->height() - margin, margin, std::max(parent->height() - _quick->height() - margin, margin)));
 	_quick->show();
 	_quick->raise();
+}
+
+void Studio::fillLayers(not_null<Ui::VerticalLayout*> content) {
+	const auto scene = ActiveScene();
+	if (!scene) {
+		content->add(object_ptr<Label>(content, u"Open the drawing first."_q, false));
+		return;
+	}
+	if (!_layersLifetime) {
+		LayersChanged() | rpl::on_next([=] {
+			if (_page == Page::Layers) {
+				crl::on_main(this, [=] { rebuild(); });
+			}
+		}, _layersLifetime);
+	}
+	const auto active = ActiveLayer(scene);
+	content->add(object_ptr<Label>(content, u"Layers"_q, true));
+	const auto list = content->add(
+		object_ptr<LayerList>(content),
+		style::margins(0, Px(6), 0, Px(6)));
+	const auto withActive = [=](Fn<void(not_null<LayerItem*>)> action) {
+		return [=] {
+			if (const auto layer = ActiveLayer(ActiveScene())) {
+				action(layer);
+			}
+		};
+	};
+	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
+		{ u"+ New layer"_q, [=] { AddLayer(ActiveScene()); }, true },
+		{ u"Up"_q, withActive([=](not_null<LayerItem*> layer) {
+			MoveLayer(ActiveScene(), layer, 1);
+		}) },
+		{ u"Down"_q, withActive([=](not_null<LayerItem*> layer) {
+			MoveLayer(ActiveScene(), layer, -1);
+		}) },
+		{ u"Merge down"_q, withActive([=](not_null<LayerItem*> layer) {
+			MergeDown(ActiveScene(), layer);
+		}) },
+		{ u"Move selected here"_q, withActive([=](not_null<LayerItem*> layer) {
+			MoveSelectionTo(ActiveScene(), layer);
+		}) },
+		{ u"Delete"_q, withActive([=](not_null<LayerItem*> layer) {
+			if (Layers(ActiveScene()).size() < 2) {
+				toast(u"There is always at least one layer."_q);
+				return;
+			}
+			RemoveLayer(ActiveScene(), layer);
+		}) },
+	}), style::margins(0, 0, 0, Px(8)));
+	if (!active) {
+		return;
+	}
+	content->add(object_ptr<Label>(content, u"Active layer"_q, true));
+	content->add(object_ptr<LineField>(
+		content,
+		active->name(),
+		u"Layer name"_q,
+		[=](QString name) {
+			if (const auto layer = ActiveLayer(ActiveScene())) {
+				layer->setName(name.trimmed().isEmpty()
+					? u"Layer"_q
+					: name.trimmed());
+				list->update();
+			}
+		}));
+	content->add(object_ptr<Slider>(content, Slider::Args{
+		.label = u"Opacity"_q,
+		.value = active->layerOpacity(),
+		.min = 0.,
+		.max = 1.,
+		.decimals = 0,
+		.suffix = u"%"_q,
+		.display = 100.,
+		.changed = [=](double value) {
+			if (const auto layer = ActiveLayer(ActiveScene())) {
+				layer->setLayerOpacity(value);
+				list->update();
+			}
+		},
+	}));
+	content->add(object_ptr<Label>(
+		content,
+		u"New strokes, text and stickers go to the active layer; the "
+			"eraser works on it only. Hidden layers are not saved."_q,
+		false), style::margins(0, Px(6), 0, 0));
 }
 
 } // namespace Xogram::EditorExt

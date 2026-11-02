@@ -34,6 +34,7 @@ public:
 	~Studio();
 
 	void showTab(bool text);
+	void showLayers();
 	void showQuickBrush(QPoint global); // right click on a brush
 	void place(QRect area); // in parent coordinates
 
@@ -49,6 +50,7 @@ private:
 		Text,
 		Fonts,
 		Catalog,
+		Layers,
 	};
 
 	void setPage(Page page);
@@ -58,6 +60,7 @@ private:
 	void fillText(not_null<Ui::VerticalLayout*> content);
 	void fillFonts(not_null<Ui::VerticalLayout*> content);
 	void fillCatalog(not_null<Ui::VerticalLayout*> content);
+	void fillLayers(not_null<Ui::VerticalLayout*> content);
 
 	void selectBrush(const std::optional<BrushPreset> &brush);
 	void editBrush(BrushPreset brush);
@@ -67,7 +70,7 @@ private:
 	void pickColor(QColor current, QPoint global, Fn<void(QColor)> done);
 	void toast(const QString &text);
 
-	[[nodiscard]] QRect tabRect(bool text) const;
+	[[nodiscard]] QRect tabRect(int index) const;
 	[[nodiscard]] QRect closeRect() const;
 
 	const Callbacks _callbacks;
@@ -81,6 +84,7 @@ private:
 	QString _fontFilter;
 	bool _catalogRequested = false;
 	rpl::lifetime _catalogLifetime;
+	rpl::lifetime _layersLifetime;
 
 };
 
