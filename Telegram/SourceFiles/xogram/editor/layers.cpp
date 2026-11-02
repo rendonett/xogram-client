@@ -4,6 +4,7 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/editor/layers.h"
 
+#include <QtGui/QPainter>
 #include <QtWidgets/QGraphicsEffect>
 #include <QtWidgets/QGraphicsScene>
 
@@ -75,7 +76,82 @@ void Adopt(not_null<LayerItem*> layer, not_null<QGraphicsItem*> item) {
 	}
 }
 
+[[nodiscard]] QPainter::CompositionMode Composition(LayerBlend blend) {
+	using Mode = QPainter::CompositionMode;
+	switch (blend) {
+	case LayerBlend::Normal: return Mode::CompositionMode_SourceOver;
+	case LayerBlend::Multiply: return Mode::CompositionMode_Multiply;
+	case LayerBlend::Screen: return Mode::CompositionMode_Screen;
+	case LayerBlend::Overlay: return Mode::CompositionMode_Overlay;
+	case LayerBlend::Darken: return Mode::CompositionMode_Darken;
+	case LayerBlend::Lighten: return Mode::CompositionMode_Lighten;
+	case LayerBlend::ColorDodge: return Mode::CompositionMode_ColorDodge;
+	case LayerBlend::ColorBurn: return Mode::CompositionMode_ColorBurn;
+	case LayerBlend::HardLight: return Mode::CompositionMode_HardLight;
+	case LayerBlend::SoftLight: return Mode::CompositionMode_SoftLight;
+	case LayerBlend::Difference: return Mode::CompositionMode_Difference;
+	case LayerBlend::Exclusion: return Mode::CompositionMode_Exclusion;
+	case LayerBlend::Add: return Mode::CompositionMode_Plus;
+	}
+	return Mode::CompositionMode_SourceOver;
+}
+
+// Paints the whole layer (all its items) into one picture, then puts it on
+// what is below with the layer's opacity and blend mode, like in Krita.
+// Overlapping strokes of a semi-transparent layer don't show through each
+// other this way.
+class LayerEffect final : public QGraphicsEffect {
+public:
+	void set(double opacity, QPainter::CompositionMode mode) {
+		_opacity = opacity;
+		_mode = mode;
+		update();
+	}
+
+protected:
+	void draw(QPainter *painter) override {
+		auto offset = QPoint();
+		const auto pixmap = sourcePixmap(
+			Qt::DeviceCoordinates,
+			&offset,
+			QGraphicsEffect::PadToEffectiveBoundingRect);
+		if (pixmap.isNull()) {
+			return;
+		}
+		painter->save();
+		painter->setWorldTransform(QTransform());
+		painter->setOpacity(painter->opacity() * _opacity);
+		painter->setCompositionMode(_mode);
+		painter->drawPixmap(offset, pixmap);
+		painter->restore();
+	}
+
+private:
+	double _opacity = 1.;
+	QPainter::CompositionMode _mode = QPainter::CompositionMode_SourceOver;
+
+};
+
 } // namespace
+
+QString LayerBlendName(LayerBlend blend) {
+	switch (blend) {
+	case LayerBlend::Normal: return u"Normal"_q;
+	case LayerBlend::Multiply: return u"Multiply"_q;
+	case LayerBlend::Screen: return u"Screen"_q;
+	case LayerBlend::Overlay: return u"Overlay"_q;
+	case LayerBlend::Darken: return u"Darken"_q;
+	case LayerBlend::Lighten: return u"Lighten"_q;
+	case LayerBlend::ColorDodge: return u"Color dodge"_q;
+	case LayerBlend::ColorBurn: return u"Color burn"_q;
+	case LayerBlend::HardLight: return u"Hard light"_q;
+	case LayerBlend::SoftLight: return u"Soft light"_q;
+	case LayerBlend::Difference: return u"Difference"_q;
+	case LayerBlend::Exclusion: return u"Exclusion"_q;
+	case LayerBlend::Add: return u"Add"_q;
+	}
+	return QString();
+}
 
 LayerItem::LayerItem(QString name)
 : _name(std::move(name)) {
@@ -96,18 +172,30 @@ double LayerItem::layerOpacity() const {
 
 void LayerItem::setLayerOpacity(double opacity) {
 	_opacity = std::clamp(opacity, 0., 1.);
-	// An effect gives true group opacity: overlapping strokes of the layer
-	// don't show through each other.
-	if (_opacity >= 1.) {
+	updateEffect();
+}
+
+LayerBlend LayerItem::blend() const {
+	return _blend;
+}
+
+void LayerItem::setBlend(LayerBlend blend) {
+	_blend = blend;
+	updateEffect();
+}
+
+void LayerItem::updateEffect() {
+	// A plain layer draws its items directly, it's cheaper.
+	if (_opacity >= 1. && _blend == LayerBlend::Normal) {
 		setGraphicsEffect(nullptr);
-	} else {
-		auto effect = dynamic_cast<QGraphicsOpacityEffect*>(graphicsEffect());
-		if (!effect) {
-			effect = new QGraphicsOpacityEffect();
-			setGraphicsEffect(effect);
-		}
-		effect->setOpacity(_opacity);
+		return;
 	}
+	auto effect = dynamic_cast<LayerEffect*>(graphicsEffect());
+	if (!effect) {
+		effect = new LayerEffect();
+		setGraphicsEffect(effect);
+	}
+	effect->set(_opacity, Composition(_blend));
 }
 
 QRectF LayerItem::boundingRect() const {

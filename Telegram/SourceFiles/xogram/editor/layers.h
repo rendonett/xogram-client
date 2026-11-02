@@ -10,6 +10,25 @@ class QGraphicsScene;
 
 namespace Xogram::EditorExt {
 
+// How a layer mixes with the layers (and the photo) below it.
+enum class LayerBlend {
+	Normal,
+	Multiply,
+	Screen,
+	Overlay,
+	Darken,
+	Lighten,
+	ColorDodge,
+	ColorBurn,
+	HardLight,
+	SoftLight,
+	Difference,
+	Exclusion,
+	Add,
+};
+inline constexpr auto kLayerBlendCount = 13;
+[[nodiscard]] QString LayerBlendName(LayerBlend blend);
+
 // A layer of the photo editor: an empty item that parents strokes, text,
 // stickers and shapes, so their stacking, visibility and opacity follow it.
 class LayerItem final : public QGraphicsItem {
@@ -22,14 +41,19 @@ public:
 	void setName(QString name);
 	[[nodiscard]] double layerOpacity() const;
 	void setLayerOpacity(double opacity);
+	[[nodiscard]] LayerBlend blend() const;
+	void setBlend(LayerBlend blend);
 
 	QRectF boundingRect() const override;
 	void paint(QPainter*, const QStyleOptionGraphicsItem*, QWidget*) override;
 	int type() const override;
 
 private:
+	void updateEffect();
+
 	QString _name;
 	double _opacity = 1.;
+	LayerBlend _blend = LayerBlend::Normal;
 
 };
 

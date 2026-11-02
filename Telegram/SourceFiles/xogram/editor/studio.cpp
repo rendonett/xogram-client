@@ -649,8 +649,11 @@ protected:
 			p.setFont(Font(13, QFont::DemiBold));
 			p.setPen(visible ? Look::Text() : Look::Sub());
 			const auto textLeft = eye.right() + Px(12);
-			const auto info = u"%1 · %2%"_q.arg(CountItems(layer)).arg(
+			auto info = u"%1 · %2%"_q.arg(CountItems(layer)).arg(
 				int(std::round(layer->layerOpacity() * 100)));
+			if (layer->blend() != LayerBlend::Normal) {
+				info = LayerBlendName(layer->blend()) + u" · "_q + info;
+			}
 			const auto infoWidth = QFontMetrics(Font(11)).horizontalAdvance(info);
 			p.drawText(
 				QRect(textLeft, rect.y(), rect.right() - textLeft - infoWidth - Px(16), rect.height()),
@@ -1843,6 +1846,11 @@ void Studio::fillLayers(not_null<Ui::VerticalLayout*> content) {
 			MoveLayer(ActiveScene(), layer, -1);
 		}) },
 		{ u"Merge down"_q, withActive([=](not_null<LayerItem*> layer) {
+			if (layer->blend() != LayerBlend::Normal) {
+				toast(u"Merged: the items keep their look only with the lower "
+					"layer's blend mode (%1 is dropped)."_q.arg(
+						LayerBlendName(layer->blend())));
+			}
 			MergeDown(ActiveScene(), layer);
 		}) },
 		{ u"Move selected here"_q, withActive([=](not_null<LayerItem*> layer) {
@@ -1887,10 +1895,31 @@ void Studio::fillLayers(not_null<Ui::VerticalLayout*> content) {
 			}
 		},
 	}));
+	content->add(object_ptr<Label>(content, u"Blend mode"_q, true));
+	auto blends = std::vector<Chips::Chip>();
+	for (auto i = 0; i != kLayerBlendCount; ++i) {
+		const auto blend = LayerBlend(i);
+		blends.push_back({
+			LayerBlendName(blend),
+			[=] {
+				if (const auto layer = ActiveLayer(ActiveScene())) {
+					layer->setBlend(blend);
+					NotifyLayersChanged();
+				}
+			},
+			active->blend() == blend,
+		});
+	}
+	content->add(
+		object_ptr<Chips>(content, std::move(blends)),
+		style::margins(0, Px(4), 0, Px(4)));
 	content->add(object_ptr<Label>(
 		content,
 		u"New strokes, text and stickers go to the active layer; the "
-			"eraser works on it only. Hidden layers are not saved."_q,
+			"eraser works on it only. Hidden layers are not saved. The blend "
+			"mode mixes the layer with everything below it, the photo too: "
+			"Multiply darkens (shadows, line art over color), Screen and Add "
+			"lighten (glow), Overlay and Soft light add contrast."_q,
 		false), style::margins(0, Px(6), 0, 0));
 }
 
