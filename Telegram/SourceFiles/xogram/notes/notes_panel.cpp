@@ -9,6 +9,7 @@
 #include "xogram/notes/notes_clip.h"
 #include "xogram/notes/notes_drawing.h"
 #include "xogram/notes/notes_graph.h"
+#include "xogram/notes/notes_export.h"
 #include "xogram/notes/notes_history.h"
 #include "xogram/notes/notes_tasks.h"
 #include "xogram/notes/notes_templates.h"
@@ -2876,6 +2877,7 @@ private:
 	base::unique_qptr<TasksView> _tasks;
 	void toggleTasks(bool shown);
 	void showVersions();
+	void exportNote(bool pdf);
 	void openToday();
 	void showNewMenu(QPoint global);
 	void insertTemplate();
@@ -4272,6 +4274,12 @@ void Panel::showMoreMenu() {
 			u"Version history…"_q,
 			crl::guard(this, [=] { showVersions(); }),
 			&st::menuIconRestore);
+		for (const auto pdf : { true, false }) {
+			_menu->addAction(
+				pdf ? u"Export as PDF…"_q : u"Export as HTML…"_q,
+				crl::guard(this, [=] { exportNote(pdf); }),
+				&st::menuIconDownload);
+		}
 	}
 	const auto graphOpen = _graph && !_graph->isHidden();
 	_menu->addAction(
@@ -4350,6 +4358,36 @@ void Panel::toggleTasks(bool shown) {
 	_tasks->show();
 	updateGeometries();
 	_tasks->setFocus();
+}
+
+void Panel::exportNote(bool pdf) {
+	if (_current.isEmpty()) {
+		return;
+	}
+	saveNow();
+	const auto rel = _current;
+	const auto title = Title(rel);
+	const auto extension = pdf ? u".pdf"_q : u".html"_q;
+	FileDialog::GetWritePath(
+		this,
+		pdf ? u"Export as PDF"_q : u"Export as HTML"_q,
+		pdf ? u"PDF (*.pdf)"_q : u"HTML (*.html)"_q,
+		QDir::home().filePath(title + extension),
+		crl::guard(this, [=](QString &&path) {
+			if (path.isEmpty()) {
+				return;
+			}
+			const auto resolve = [=](const QString &target) {
+				return resolveImage(target);
+			};
+			const auto text = textOf(rel);
+			const auto ok = pdf
+				? ExportNotePdf(path, title, text, resolve)
+				: ExportNoteHtml(path, title, text, resolve);
+			_controller->showToast(ok
+				? u"Exported to %1"_q.arg(QFileInfo(path).fileName())
+				: u"Could not export the note."_q);
+		}));
 }
 
 void Panel::showVersions() {
