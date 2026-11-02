@@ -32,6 +32,7 @@
 #include "dialogs/dialogs_main_list.h"
 #include "dialogs/dialogs_row.h"
 #include "data/data_peer.h"
+#include "data/data_forum.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "history/history.h"
@@ -457,6 +458,19 @@ int SendRequest(int account, py::bytes data, py::function callback) {
 	return requestId;
 }
 
+// A reply in a forum goes to the replied message's topic; a reply to a topic's
+// root message is a message in that topic.
+void ApplyReplyTo(not_null<PeerData*> peer, FullReplyTo &to, int64 replyTo) {
+	to.messageId = FullMsgId(peer->id, MsgId(replyTo));
+	if (const auto forum = peer->forum()) {
+		if (const auto item = peer->owner().message(peer->id, MsgId(replyTo))) {
+			to.topicRootId = item->topicRootId();
+		} else if (forum->topicFor(MsgId(replyTo))) {
+			to.topicRootId = MsgId(replyTo);
+		}
+	}
+}
+
 bool SendText(
 		int account,
 		int64 dialogId,
@@ -485,7 +499,7 @@ bool SendText(
 		QString::fromStdString(text),
 		entities);
 	if (replyTo) {
-		message.action.replyTo.messageId = FullMsgId(peer->id, MsgId(replyTo));
+		ApplyReplyTo(peer, message.action.replyTo, replyTo);
 	}
 	++S().sendingFromPlugin;
 	session->api().sendMessage(std::move(message));
@@ -529,7 +543,7 @@ bool SendFile(
 	options.silent = silent;
 	auto action = Api::SendAction(session->data().history(peer), options);
 	if (replyTo) {
-		action.replyTo.messageId = FullMsgId(peer->id, MsgId(replyTo));
+		ApplyReplyTo(peer, action.replyTo, replyTo);
 	}
 	const auto type = (asPhoto && file.type == Ui::PreparedFile::Type::Photo)
 		? SendMediaType::Photo
@@ -588,7 +602,7 @@ bool SendAlbum(
 	options.silent = silent;
 	auto action = Api::SendAction(session->data().history(peer), options);
 	if (replyTo) {
-		action.replyTo.messageId = FullMsgId(peer->id, MsgId(replyTo));
+		ApplyReplyTo(peer, action.replyTo, replyTo);
 	}
 	const auto type = asPhoto ? SendMediaType::Photo : SendMediaType::File;
 	for (auto &group : groups) {
@@ -1444,6 +1458,32 @@ QString CatalogPath(const QString &id) {
 		LogError("catalog_path", e);
 	}
 	return QString();
+}
+
+QVariantMap CatalogSubmit(const QString &path) {
+	if (!S().running) {
+		return { { u"ok"_q, false }, { u"error"_q, u"The plugin runtime is not running."_q } };
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		return ToVariant(CallHost("catalog_submit", path.toStdString())).toMap();
+	} catch (const std::exception &e) {
+		LogError("catalog_submit", e);
+		return { { u"ok"_q, false }, { u"error"_q, QString::fromUtf8(e.what()) } };
+	}
+}
+
+bool CatalogModerate(int64 messageId, bool approve) {
+	if (!S().running) {
+		return false;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		return CallHost("catalog_moderate", messageId, approve).cast<bool>();
+	} catch (const std::exception &e) {
+		LogError("catalog_moderate", e);
+	}
+	return false;
 }
 
 rpl::producer<> CatalogChanges() {

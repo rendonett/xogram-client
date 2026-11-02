@@ -387,6 +387,18 @@ def catalog_path(plugin_id: str) -> str:
     return catalog.path_of(plugin_id)
 
 
+@_safe(default={"ok": False, "error": "runtime error"})
+def catalog_submit(path: str) -> dict:
+    from .catalog import catalog
+    return catalog.submit(path)
+
+
+@_safe(default=False)
+def catalog_moderate(message_id: int, approve: bool) -> bool:
+    from .catalog import catalog
+    return catalog.moderate(int(message_id), bool(approve))
+
+
 # --- outgoing messages ---------------------------------------------------------
 
 @_safe()

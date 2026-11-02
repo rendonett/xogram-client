@@ -22,6 +22,7 @@ class Instance;
 } // namespace MTP
 
 namespace Ui {
+class Show;
 class PopupMenu;
 namespace Menu {
 struct MenuCallback;
@@ -100,5 +101,10 @@ void InstallFromFile(
 void ConfirmInstall(
 	not_null<Window::SessionController*> controller,
 	const QString &path);
+
+
+// Uploads a plugin or a brush to the catalog chat after a confirmation:
+// published at once by admins, sent for review by everyone else.
+void SubmitToCatalog(std::shared_ptr<Ui::Show> show, const QString &path);
 
 } // namespace Xogram::Plugins

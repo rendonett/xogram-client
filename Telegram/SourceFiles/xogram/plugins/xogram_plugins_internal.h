@@ -67,6 +67,10 @@ void MenuClick(const QString &itemId, const QVariantMap &context);
 [[nodiscard]] QVariantMap CatalogState();
 void CatalogRefresh();
 [[nodiscard]] QString CatalogPath(const QString &id);
+// Uploads a plugin/brush to the catalog chat: {ok, error, admin, name}.
+QVariantMap CatalogSubmit(const QString &path);
+// An admin's verdict on a submission (by its message id).
+bool CatalogModerate(int64 messageId, bool approve);
 [[nodiscard]] rpl::producer<> CatalogChanges();
 void NotifyCatalogChanged();
 [[nodiscard]] QVariantMap MessageContext(not_null<HistoryItem*> item);

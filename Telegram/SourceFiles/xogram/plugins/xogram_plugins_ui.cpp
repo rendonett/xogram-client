@@ -34,6 +34,7 @@
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 
+#include <QtCore/QFileInfo>
 #include <QtGui/QClipboard>
 #include <QtGui/QDesktopServices>
 #include <QtGui/QGuiApplication>
@@ -441,6 +442,153 @@ void CatalogEntryBox(
 	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
 }
 
+[[nodiscard]] QString ReviewLabel(const QVariantMap &item) {
+	const auto review = item[u"review"_q].toString();
+	const auto status = (review == u"rejected"_q)
+		? u"rejected"_q
+		: (review == u"approved"_q)
+		? u"approved"_q
+		: u"waiting"_q;
+	const auto uploader = item[u"uploader"_q].toString();
+	return (item[u"mine"_q].toBool() || uploader.isEmpty())
+		? status
+		: u"%1 · %2"_q.arg(status, uploader);
+}
+
+// A submission: what it is, who sent it, its code; Approve / Reject for admins.
+void ReviewBox(
+		not_null<Ui::GenericBox*> box,
+		QVariantMap item,
+		bool admin) {
+	const auto brush = (item[u"kind"_q].toString() == u"brush"_q);
+	box->setTitle(rpl::single(item[u"name"_q].toString()));
+	box->setWidth(st::boxWideWidth);
+	const auto content = box->verticalLayout();
+
+	auto about = QStringList();
+	const auto description = item[u"description"_q].toString();
+	if (!description.isEmpty() && !brush) {
+		about.push_back(description);
+		about.push_back(QString());
+	}
+	about.push_back(u"%1 %2, file %3"_q.arg(
+		brush ? u"Brush"_q : u"Plugin"_q,
+		item[u"version"_q].toString(),
+		item[u"file_name"_q].toString()));
+	const auto author = item[u"author"_q].toString();
+	if (!author.isEmpty()) {
+		about.push_back(u"Author: %1"_q.arg(author));
+	}
+	about.push_back(item[u"mine"_q].toBool()
+		? u"Uploaded by you"_q
+		: u"Uploaded by %1"_q.arg(item[u"uploader"_q].toString()));
+	const auto review = item[u"review"_q].toString();
+	about.push_back(QString());
+	about.push_back((review == u"rejected"_q)
+		? u"An admin turned this upload down."_q
+		: (review == u"approved"_q)
+		? u"Approved: it is in the catalog after the next refresh."_q
+		: admin
+		? u"Not in the catalog yet. Read the code, then approve or reject: "
+			"a reply with ✅ or ❌ goes to the file in the chat."_q
+		: u"Waiting for an admin to review it."_q);
+	Ui::AddDividerText(content, rpl::single(about.join(u"\n"_q)));
+	Ui::AddSkip(content);
+
+	// The code is what gets approved, so show it.
+	auto file = QFile(item[u"path"_q].toString());
+	if (file.open(QIODevice::ReadOnly)) {
+		constexpr auto kLimit = 48 * 1024;
+		auto code = QString::fromUtf8(file.read(kLimit));
+		if (file.size() > kLimit) {
+			code += u"\n…"_q;
+		}
+		const auto label = content->add(
+			object_ptr<Ui::FlatLabel>(content, st::boxLabel),
+			st::boxRowPadding);
+		label->setMarkedText(Ui::Text::Wrapped(
+			TextWithEntities{ code.trimmed() },
+			EntityType::Pre,
+			brush ? u"json"_q : u"python"_q));
+		label->setSelectable(true);
+		Ui::AddSkip(content);
+	}
+
+	const auto link = item[u"link"_q].toString();
+	if (!link.isEmpty()) {
+		Settings::AddButtonWithIcon(
+			content,
+			rpl::single(u"Open in chat"_q),
+			st::settingsButton,
+			{ &st::menuIconLink }
+		)->addClickHandler([=] {
+			UrlClickHandler::Open(link);
+		});
+	}
+	const auto messageId = item[u"message_id"_q].toLongLong();
+	if (admin && review == u"pending"_q) {
+		box->addButton(rpl::single(u"Approve"_q), [=] {
+			if (CatalogModerate(messageId, true)) {
+				ShowToast(u"Approved"_q);
+			}
+			box->closeBox();
+		});
+		box->addButton(rpl::single(u"Reject"_q), [=] {
+			if (CatalogModerate(messageId, false)) {
+				ShowToast(u"Rejected"_q);
+			}
+			box->closeBox();
+		});
+	}
+	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
+}
+
+} // namespace
+
+void SubmitToCatalog(std::shared_ptr<Ui::Show> show, const QString &path) {
+	const auto state = CatalogState();
+	const auto targets = state[u"targets"_q].toList();
+	if (targets.isEmpty()) {
+		ShowToast((state[u"status"_q].toString() == u"loading"_q)
+			? u"The catalog is loading, try again in a moment"_q
+			: u"Open the plugin catalog first: you need to be in the xogram "
+				"plugins chat"_q);
+		if (state[u"status"_q].toString() != u"loading"_q) {
+			CatalogRefresh();
+		}
+		return;
+	}
+	const auto admin = state[u"admin"_q].toBool();
+	const auto name = QFileInfo(path).fileName();
+	const auto title = targets.front().toMap()[u"title"_q].toString();
+	if (!show) {
+		return;
+	}
+	show->showBox(Ui::MakeConfirmBox({
+		.text = admin
+			? u"Publish %1 to the %2 catalog? As an admin you publish it right "
+				"away: everyone will see it."_q.arg(name, title)
+			: u"Send %1 to the %2 catalog? It is uploaded to the plugins chat "
+				"and appears in the catalog once an admin approves it."_q.arg(
+					name,
+					title),
+		.confirmed = [=](Fn<void()> close) {
+			const auto result = CatalogSubmit(path);
+			if (result[u"ok"_q].toBool()) {
+				ShowToast(admin
+					? u"Published: the catalog updates in a few seconds"_q
+					: u"Sent for review"_q);
+			} else {
+				ShowToast(result[u"error"_q].toString());
+			}
+			close();
+		},
+		.confirmText = admin ? u"Publish"_q : u"Send"_q,
+	}));
+}
+
+namespace {
+
 void CatalogBox(
 		not_null<Ui::GenericBox*> box,
 		not_null<Window::SessionController*> controller) {
@@ -454,6 +602,7 @@ void CatalogBox(
 		const auto state = CatalogState();
 		const auto status = state[u"status"_q].toString();
 		const auto items = state[u"items"_q].toList();
+		const auto admin = state[u"admin"_q].toBool();
 		auto notes = QStringList();
 		if (status == u"loading"_q) {
 			notes.push_back(u"Loading the catalog…"_q);
@@ -481,6 +630,28 @@ void CatalogBox(
 				controller->show(Box(CatalogEntryBox, controller, item));
 			});
 		}
+		const auto review = state[u"review"_q].toList();
+		if (!review.isEmpty()) {
+			Ui::AddSkip(list);
+			Ui::AddSubsectionTitle(
+				list,
+				rpl::single(admin
+					? u"Waiting for review"_q
+					: u"Your submissions"_q));
+			for (const auto &value : review) {
+				const auto item = value.toMap();
+				const auto brush = (item[u"kind"_q].toString() == u"brush"_q);
+				Settings::AddButtonWithLabel(
+					list,
+					rpl::single((brush ? u"🖌 "_q : QString())
+						+ item[u"name"_q].toString()),
+					rpl::single(ReviewLabel(item)),
+					st::settingsButtonNoIcon
+				)->addClickHandler([=] {
+					controller->show(Box(ReviewBox, item, admin));
+				});
+			}
+		}
 		list->resizeToWidth(content->width());
 	};
 	CatalogChanges() | rpl::on_next(rebuild, list->lifetime());
@@ -493,11 +664,38 @@ void CatalogBox(
 	}
 
 	Ui::AddSkip(content);
+	Ui::AddDivider(content);
+	Ui::AddSkip(content);
+	const auto submitLabel = rpl::single(rpl::empty) | rpl::then(
+		CatalogChanges()
+	) | rpl::map([] {
+		return CatalogState()[u"admin"_q].toBool()
+			? u"Publish a plugin or brush"_q
+			: u"Suggest a plugin or brush"_q;
+	});
+	Settings::AddButtonWithIcon(
+		content,
+		std::move(submitLabel),
+		st::settingsButton,
+		{ &st::menuIconShare }
+	)->addClickHandler([=] {
+		FileDialog::GetOpenPath(
+			box.get(),
+			u"Choose a plugin or a brush"_q,
+			u"Plugins and brushes (*.plugin *.py *.xobrush);;All files (*)"_q,
+			crl::guard(box, [=](FileDialog::OpenResult &&result) {
+				if (!result.paths.isEmpty()) {
+					SubmitToCatalog(box->uiShow(), result.paths.front());
+				}
+			}));
+	});
+	Ui::AddSkip(content);
 	Ui::AddDividerText(
 		content,
 		rpl::single(u"Plugins come from the xogram plugins chat and other "
 			"catalog sources. They run with full access to your account: "
-			"install only what you trust."_q));
+			"install only what you trust. Members' uploads are listed after "
+			"an admin reviews them."_q));
 	box->addButton(rpl::single(u"Refresh"_q), [] { CatalogRefresh(); });
 	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
 }

@@ -7,6 +7,7 @@
 #include "xogram/editor/color_panel.h"
 #include "xogram/editor/layers.h"
 
+#include "xogram/plugins/xogram_plugins.h"
 #include "xogram/plugins/xogram_plugins_internal.h"
 
 #include "core/file_utilities.h"
@@ -16,6 +17,7 @@
 #include "ui/wrap/vertical_layout.h"
 #include "styles/style_widgets.h"
 
+#include <QtCore/QDir>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSaveFile>
 #include <QtGui/QFontDatabase>
@@ -1057,7 +1059,8 @@ void Studio::fillBrushes(not_null<Ui::VerticalLayout*> content) {
 	}), style::margins(0, 0, 0, Px(10)));
 	content->add(object_ptr<Label>(
 		content,
-		u"Brushes are .xobrush files: share them in the xogram chat."_q,
+		u"Brushes are .xobrush files. Share yours in Catalog: others "
+			"get it there after a review."_q,
 		false));
 }
 
@@ -1292,6 +1295,34 @@ void Studio::exportBrush() {
 		}));
 }
 
+void Studio::shareBrush() {
+	const auto brush = ActiveBrush();
+	if (!brush) {
+		toast(u"Pick the brush to share in the library first."_q);
+		return;
+	} else if (brush->builtin) {
+		toast(u"\"%1\" is built in: everyone has it. Edit it and save "
+			"your own version to share."_q.arg(brush->name));
+		return;
+	}
+	auto name = brush->name.toLower();
+	name.replace(QRegularExpression(u"[^a-z0-9._-]+"_q), u"_"_q);
+	if (name.isEmpty() || name == u"_"_q) {
+		name = u"brush"_q;
+	}
+	const auto folder = QDir::tempPath() + u"/xogram-share"_q;
+	QDir().mkpath(folder);
+	const auto path = folder + '/' + name + u".xobrush"_q;
+	auto file = QSaveFile(path);
+	if (!file.open(QIODevice::WriteOnly)
+		|| file.write(SerializeBrush(*brush)) <= 0
+		|| !file.commit()) {
+		toast(u"Could not save the brush file."_q);
+		return;
+	}
+	Xogram::Plugins::SubmitToCatalog(_callbacks.show, path);
+}
+
 void Studio::pickColor(QColor current, QPoint global, Fn<void(QColor)> done) {
 	const auto parent = parentWidget();
 	if (!_colorPanel) {
@@ -1504,6 +1535,9 @@ void Studio::fillCatalog(not_null<Ui::VerticalLayout*> content) {
 	content->add(object_ptr<Chips>(content, std::vector<Chips::Chip>{
 		{ u"‹ Library"_q, [=] { setPage(Page::Brushes); } },
 		{ u"Refresh"_q, [=] { Plugins::CatalogRefresh(); } },
+		{ state.value(u"admin"_q).toBool()
+			? u"Publish my brush…"_q
+			: u"Share my brush…"_q, [=] { shareBrush(); } },
 	}), style::margins(0, 0, 0, Px(6)));
 	auto items = std::vector<QVariantMap>();
 	for (const auto &value : state.value(u"items"_q).toList()) {

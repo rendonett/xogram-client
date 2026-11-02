@@ -2,10 +2,15 @@
 
 Sources (``<data>/catalog/sources.json``, defaults below):
 
-* ``telegram`` — a forum topic in a Telegram chat. Every ``.plugin`` file posted there by a
-  chat admin (or anonymously, as the chat) is a catalog entry. Metadata is read from the file
-  itself, so posting a new version is just uploading the file again. Non-admin uploads are
-  ignored for now (``admins_only``); later they can be let in, e.g. after moderation.
+* ``telegram`` — a forum topic in a Telegram chat. Every ``.plugin``/``.xobrush`` file posted
+  there by a chat admin (or anonymously, as the chat) is a catalog entry. Metadata is read from
+  the file itself, so posting a new version is just uploading the file again.
+
+  Uploads by other members wait for review (``moderation``): an admin replies to the file with
+  ``✅`` (or ``/approve``) to list it, or ``❌`` (``/reject``) to turn it down; the latest admin
+  reply wins and an approval covers that one upload only. Admins see the review queue, members
+  see their own submissions. With ``admins_only`` and no ``moderation`` non-admin uploads are
+  ignored; with ``admins_only: false`` every upload is listed.
 * ``git`` — an ``index.json`` reachable by URL (raw file of a git repository). An optional
   ``token`` is sent as ``Authorization`` for private repositories::
 
@@ -32,8 +37,10 @@ from . import native, schema
 
 DEFAULT_SOURCES = [
     {"type": "telegram", "title": "xogram", "channel_id": 4403807312, "topic": 2,
-     "admins_only": True},
+     "admins_only": True, "moderation": True},
 ]
+APPROVE_RE = re.compile(r"^\s*(✅|☑️|✔️|/approve\b|#approved\b)", re.I)
+REJECT_RE = re.compile(r"^\s*(❌|⛔|🚫|/reject\b|#rejected\b)", re.I)
 PLUGIN_FILE_RE = re.compile(r"\.(plugin|py|xobrush)$", re.I)
 BRUSH_FILE_RE = re.compile(r"\.xobrush$", re.I)
 MAX_MESSAGES = 500
@@ -56,6 +63,11 @@ class Catalog:
         self._generation = 0
         self._downloads: dict[int, list] = {}   # document id -> callbacks(path)
         self._found: dict[str, dict] = {}
+        self._review_found: list[dict] = []
+        self._targets_found: list[dict] = []
+        self.review: list[dict] = []      # submissions waiting for (or failing) review
+        self.targets: list[dict] = []     # where "Submit" uploads files
+        self.account = 0
         self._meta_cache: dict | None = None
 
     # --- storage ---------------------------------------------------------------------
@@ -111,12 +123,82 @@ class Catalog:
             else:
                 action = "installed"
             items.append({**e, "installed_version": have or "", "action": action})
+        review = [{**e, "installed_version": installed.get(e["id"], "")}
+                  for e in sorted(self.review, key=lambda e: -e.get("date", 0))]
         return {"status": self.status, "errors": list(self.errors), "updated": self.updated,
-                "items": items}
+                "items": items, "review": review,
+                "targets": [{k: t[k] for k in ("title", "admin")} for t in self.targets],
+                "admin": any(t["admin"] for t in self.targets)}
 
     def path_of(self, plugin_id: str) -> str:
         e = self.entries.get(plugin_id)
         return e["path"] if e and e.get("path") and os.path.isfile(e["path"]) else ""
+
+    def review_entry(self, message_id: int) -> dict | None:
+        return next((e for e in self.review if e.get("message_id") == message_id), None)
+
+    # --- publishing ------------------------------------------------------------------
+
+    def submit(self, path: str) -> dict:
+        """Uploads a plugin or a brush to the first Telegram source: listed at once when
+        the user is an admin there, otherwise after review."""
+        import shutil
+        if not self.targets:
+            return {"ok": False, "error": "Open the catalog first: no Telegram source is "
+                                          "available (join the plugins chat)."}
+        info = self.describe_file(path)
+        if not info:
+            return {"ok": False, "error": "This is not a valid plugin or brush file."}
+        target = self.targets[0]
+        if info["kind"] == "brush":
+            name = info["id"].split(":", 1)[1] + ".xobrush"
+        else:
+            name = info["id"] + ".plugin"
+        outbox = os.path.join(self.root, "outbox")
+        os.makedirs(outbox, exist_ok=True)
+        out = os.path.join(outbox, _safe_name(name))
+        shutil.copyfile(path, out)
+        icon = "🖌" if info["kind"] == "brush" else "🧩"
+        caption = f"{icon} {info['name']} {info['version']}"
+        if info.get("description") and info["kind"] != "brush":
+            caption += f"\n{info['description'][:300]}"
+        if not target["admin"]:
+            caption += "\n\n#review"
+        ok = native.impl.send_file(self.account, target["dialog_id"], out, caption, b"",
+                                   False, target["topic"], False, False)
+        if not ok:
+            return {"ok": False, "error": "Can't send the file to the catalog chat."}
+        # The upload takes a moment; list it when it is there.
+        native.call_on_main(lambda: self.refresh(self.account), 8000)
+        return {"ok": True, "admin": target["admin"], "name": info["name"]}
+
+    def moderate(self, message_id: int, approve: bool) -> bool:
+        """An admin's verdict: a reply to the uploaded file."""
+        import random
+        entry = self.review_entry(message_id)
+        target = next((t for t in self.targets
+                       if entry and t["dialog_id"] == entry.get("dialog_id")), None)
+        if entry is None or target is None or not target["admin"]:
+            return False
+        TL = schema().by_name
+        peer = schema().parse(native.impl.input_peer(self.account, target["dialog_id"]) or b"")
+        text = (f"✅ Approved: {entry['name']} {entry['version']}" if approve
+                else f"❌ Rejected: {entry['name']} {entry['version']}")
+        req = TL["TL_messages_sendMessage"](
+            peer=peer, message=text, random_id=random.getrandbits(62),
+            reply_to=TL["TL_inputReplyToMessage"](reply_to_msg_id=message_id,
+                                                   top_msg_id=target["topic"]))
+        entry["review"] = "approved" if approve else "rejected"
+        self._changed()
+
+        def done(r, e):
+            if e:
+                native.log("warning", "catalog", f"moderation reply failed: {e.text}")
+                native.impl.toast(f"Can't send the reply: {e.text}", "error")
+            self.refresh(self.account)
+        from client_utils import send_request
+        send_request(req, done, account=self.account)
+        return True
 
     def refresh(self, account: int):
         if self.status == "loading":
@@ -125,6 +207,9 @@ class Catalog:
         self.status = "loading"
         self.errors = []
         self._found = {}
+        self._review_found = []
+        self._targets_found = []
+        self.account = account
         self._pending = 0
         gen = self._generation
         sources = self.sources()
@@ -157,6 +242,14 @@ class Catalog:
                 return
         self._found[entry["id"]] = entry
 
+    def add_review(self, gen: int, entry: dict):
+        if gen == self._generation:
+            self._review_found.append(entry)
+
+    def add_target(self, gen: int, target: dict):
+        if gen == self._generation:
+            self._targets_found.append(target)
+
     def source_done(self, gen: int, error: str = ""):
         if gen != self._generation:
             return
@@ -169,7 +262,11 @@ class Catalog:
 
     def _finish(self):
         self.entries = self._found
+        self.review = self._review_found
+        self.targets = self._targets_found
         self._found = {}
+        self._review_found = []
+        self._targets_found = []
         self.status = "error" if self.errors and not self.entries else "ready"
         self.updated = int(time.time())
         self._changed()
@@ -247,7 +344,10 @@ class TelegramSource:
         self.username = (spec.get("username") or "").lstrip("@")
         self.topic = int(spec.get("topic") or 0)
         self.admins_only = spec.get("admins_only", True)
+        self.moderation = bool(spec.get("moderation", False)) and self.admins_only
         self.peer = None
+        self.self_id = 0
+        self.users: dict[int, str] = {}
         self.admins: set[int] = set()
         self.messages: list = []
         self.waiting = 0
@@ -310,12 +410,23 @@ class TelegramSource:
                 return self.fail(f"can't read the topic: {e.text}")
             batch = list(getattr(r, "messages", None) or [])
             self.messages.extend(batch)
+            for u in getattr(r, "users", None) or []:
+                name = " ".join(x for x in (getattr(u, "first_name", "") or "",
+                                            getattr(u, "last_name", "") or "") if x)
+                username = getattr(u, "username", "") or ""
+                self.users[int(u.id)] = name or (f"@{username}" if username else str(u.id))
             if len(batch) == PAGE and len(self.messages) < MAX_MESSAGES:
                 return self.load_messages(min(m.id for m in batch))
             self.collect()
         self.request(TL["TL_messages_getReplies"](
             peer=self.peer, msg_id=self.topic, offset_id=offset_id, offset_date=0, add_offset=0,
             limit=PAGE, max_id=0, min_id=0, hash=0), got)
+
+    def sender_id(self, message) -> int:
+        sender = getattr(message, "from_id", None)
+        if sender is None or type(sender).__name__ == "TL_peerChannel":
+            return 0
+        return int(getattr(sender, "user_id", 0) or 0)
 
     def trusted(self, message) -> bool:
         if not self.admins_only:
@@ -327,9 +438,30 @@ class TelegramSource:
             return int(sender.channel_id) == self.channel_id
         return int(getattr(sender, "user_id", 0) or 0) in self.admins
 
+    def decisions(self) -> dict[int, str]:
+        """message id -> approved/rejected, from admins' replies (the latest one wins)."""
+        result = {}
+        for m in sorted(self.messages, key=lambda m: m.id):
+            reply = getattr(m, "reply_to", None)
+            target = int(getattr(reply, "reply_to_msg_id", 0) or 0) if reply else 0
+            text = getattr(m, "message", "") or ""
+            if not target or target == self.topic or not text or not self.trusted(m):
+                continue
+            if APPROVE_RE.match(text):
+                result[target] = "approved"
+            elif REJECT_RE.match(text):
+                result[target] = "rejected"
+        return result
+
     def collect(self):
+        me = native.impl.self_user(self.account) or {}
+        self.self_id = int(me.get("id") or 0)
+        admin = (not self.admins_only) or self.self_id in self.admins
+        self.catalog.add_target(self.gen, {"title": self.title, "dialog_id": self.dialog_id,
+                                           "topic": self.topic, "admin": admin})
         meta = self.catalog._meta()
-        seen = set()
+        decisions = self.decisions() if self.moderation else {}
+        seen, seen_review = set(), set()
         for m in sorted(self.messages, key=lambda m: -m.id):
             doc = getattr(getattr(m, "media", None), "document", None)
             if doc is None or type(doc).__name__ != "TL_document":
@@ -338,17 +470,37 @@ class TelegramSource:
                          if type(a).__name__ == "TL_documentAttributeFilename"), "")
             if not PLUGIN_FILE_RE.search(name) or doc.size > MAX_FILE_SIZE:
                 continue
-            if not self.trusted(m) or name.lower() in seen:
+            sender = self.sender_id(m)
+            if self.trusted(m):
+                review = "trusted"
+            elif not self.moderation:
                 continue
-            seen.add(name.lower())   # only the newest upload of each file name
+            else:
+                review = decisions.get(int(m.id), "pending")
+            public = review in ("trusted", "approved")
+            if public:
+                if name.lower() in seen:
+                    continue
+                seen.add(name.lower())   # only the newest listed upload of each file name
+            else:
+                # The queue: admins review everything, members follow their own uploads.
+                if not admin and sender != self.self_id:
+                    continue
+                if review == "rejected" and sender != self.self_id:
+                    continue
+                if (sender, name.lower()) in seen_review:
+                    continue
+                seen_review.add((sender, name.lower()))
             base = {"source": self.title, "date": int(m.date), "message_id": int(m.id),
                     "link": f"https://t.me/c/{self.channel_id}/{self.topic}/{m.id}",
-                    "file_name": name}
+                    "file_name": name, "review": review, "dialog_id": self.dialog_id,
+                    "uploader": self.users.get(sender, "") if sender else self.title,
+                    "mine": bool(sender) and sender == self.self_id}
             key = str(doc.id)
             cached = meta.get(key)
             path = os.path.join(self.catalog.files_dir, f"{doc.id}_{_safe_name(name)}")
             if cached and os.path.isfile(path):
-                self.catalog.add(self.gen, {**cached, **base, "path": path})
+                self.publish({**cached, **base, "path": path})
                 continue
             self.waiting += 1
             self.catalog.download(self.account, doc, self.dialog_id, m.id,
@@ -356,6 +508,12 @@ class TelegramSource:
                                       key, p, path, base))
         if not self.waiting:
             self.catalog.source_done(self.gen)
+
+    def publish(self, entry: dict):
+        if entry["review"] in ("trusted", "approved"):
+            self.catalog.add(self.gen, entry)
+        else:
+            self.catalog.add_review(self.gen, entry)
 
     def loaded(self, key: str, downloaded: str, path: str, base: dict):
         import shutil
@@ -367,7 +525,7 @@ class TelegramSource:
                 if info:
                     self.catalog._meta()[key] = info
                     self.catalog._save_meta()
-                    self.catalog.add(self.gen, {**info, **base, "path": path})
+                    self.publish({**info, **base, "path": path})
         except OSError as e:
             native.log("warning", "catalog", f"{base['file_name']}: {e}")
         self.waiting -= 1

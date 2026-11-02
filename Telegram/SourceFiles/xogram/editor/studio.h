@@ -66,6 +66,7 @@ private:
 	void editBrush(BrushPreset brush);
 	void importBrush();
 	void exportBrush();
+	void shareBrush();
 	void applyLook();
 	void pickColor(QColor current, QPoint global, Fn<void(QColor)> done);
 	void toast(const QString &text);
