@@ -113,6 +113,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/ayu_settings.h"
 #include "ayu/features/streamer_mode/streamer_mode.h"
 #include "xogram/plugins/xogram_plugins.h"
+#include "xogram/net/ws_bridge.h"
 
 
 namespace Core {
@@ -442,6 +443,7 @@ void Application::run() {
 	DEBUG_LOG(("Application Info: window created..."));
 
 	Xogram::Plugins::Start();
+	Xogram::WsBridge::Start();
 	startDomain();
 	Xogram::Plugins::LoadPlugins();
 	startTray();

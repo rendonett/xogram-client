@@ -197,8 +197,16 @@ void CardList::layout(int width) {
 				? entry.card.descriptionLines
 				: st::xoCardDescriptionLines;
 			// A line that nearly fits may still wrap when drawn.
+			const auto wrapped = QFontMetrics(
+				st::xoCardDescriptionStyle.font->f
+			).boundingRect(
+				QRect(0, 0, textWidth - st::xoCardGap, line * (most + 1) * 4),
+				Qt::TextWordWrap,
+				entry.card.description).height();
 			const auto lines = std::clamp(
-				entry.description.countHeight(textWidth - st::xoCardGap) / line,
+				(wrapped + line / 2) / std::max(
+					QFontMetrics(st::xoCardDescriptionStyle.font->f).lineSpacing(),
+					1),
 				1,
 				most);
 			textHeight += st::xoCardDescriptionTop + line * lines;

@@ -134,6 +134,10 @@ set(xogram_files
         xogram/editor/text_look.h
         xogram/studio/studio_adjust.cpp
         xogram/studio/studio_adjust.h
+        xogram/net/ws_bridge.cpp
+        xogram/net/ws_bridge.h
+        xogram/net/ws_bridge_box.cpp
+        xogram/net/ws_bridge_box.h
         xogram/ui/xogram_cards.cpp
         xogram/ui/xogram_cards.h
         xogram/studio/studio_canvas.cpp

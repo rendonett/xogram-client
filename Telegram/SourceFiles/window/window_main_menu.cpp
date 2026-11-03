@@ -88,6 +88,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang_auto.h"
 #include "ayu/ui/settings/settings_main.h"
 #include "styles/style_info.h"
+#include "xogram/net/ws_bridge_box.h"
 #include "xogram/plugins/xogram_plugins.h"
 #include "xogram/studio/studio_window.h"
 
@@ -852,6 +853,12 @@ void MainMenu::setupMenu() {
 		{ &st::menuIconCustomize }
 	)->setClickedCallback([=] {
 		Xogram::Plugins::ShowPluginsBox(controller);
+	});
+	addAction(
+		rpl::single(u"Bypass blocking"_q),
+		{ &st::menuIconNetwork }
+	)->setClickedCallback([=] {
+		Xogram::WsBridge::ShowBox(controller);
 	});
 	addAction(
 		rpl::single(u"xogram Studio"_q),
