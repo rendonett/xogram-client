@@ -26,12 +26,17 @@
 #include "window/window_session_controller.h"
 #include "xogram/notes/notes_ai.h"
 #include "xogram/notes/notes_ai_panel.h"
+#include "xogram/ui/xogram_cards.h"
+#include "ui/wrap/vertical_layout.h"
 #include "styles/style_boxes.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
 #include <QtCore/QLocale>
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
@@ -394,6 +399,137 @@ void ShowTranscript(
 	crl::on_main(check);
 }
 
+void Find(
+		not_null<Window::SessionController*> controller,
+		not_null<Data::Thread*> thread) {
+	const auto history = thread->owningHistory();
+	const auto topic = dynamic_cast<Data::ForumTopic*>(thread.get());
+	const auto rootId = topic ? topic->rootId() : MsgId();
+	// The loaded messages with their ids, so the answer can point at them.
+	auto lines = QStringList();
+	auto texts = base::flat_map<int64, std::pair<QString, QString>>();
+	for (const auto &block : history->blocks) {
+		for (const auto &view : block->messages) {
+			const auto item = view->data();
+			if (item->isService()
+				|| !item->isRegular()
+				|| (rootId && item->topicRootId() != rootId)) {
+				continue;
+			}
+			const auto line = Line(item);
+			lines.push_back(u"#%1 %2"_q.arg(item->id.bare).arg(line));
+			texts.emplace(
+				item->id.bare,
+				std::make_pair(
+					line.section(':', 0, 0).section(']', 1).trimmed()
+						+ u" · "_q + line.section(']', 0, 0).mid(1),
+					line.section(": "_q, 1)));
+		}
+	}
+	if (lines.size() > kMaxMessages) {
+		lines = lines.mid(lines.size() - kMaxMessages);
+	}
+	auto size = 0;
+	auto from = int(lines.size());
+	while (from > 0 && size + lines[from - 1].size() < kMaxChars) {
+		size += lines[--from].size() + 1;
+	}
+	lines = lines.mid(from);
+	if (lines.isEmpty()) {
+		controller->showToast(u"No messages are loaded in this chat yet."_q);
+		return;
+	}
+	const auto weak = base::make_weak(controller);
+	const auto peer = history->peer;
+	const auto corpus = lines.join('\n');
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(u"Find in this chat"_q));
+		box->setWidth(st::boxWideWidth);
+		const auto field = box->addRow(object_ptr<Ui::InputField>(
+			box,
+			st::defaultInputField,
+			rpl::single(u"What are you looking for, in your words"_q)));
+		const auto status = box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			u"Searches the %1 loaded messages by meaning."_q.arg(lines.size()),
+			st::boxDividerLabel));
+		const auto results = box->verticalLayout()->add(
+			object_ptr<Cards::CardList>(box->verticalLayout()));
+		const auto engine = box->lifetime().make_state<std::unique_ptr<Ai::Engine>>();
+		const auto search = [=] {
+			const auto query = field->getLastText().trimmed();
+			if (query.isEmpty() || (*engine && (*engine)->busy())) {
+				return;
+			}
+			status->setText(u"Looking…"_q);
+			*engine = std::make_unique<Ai::Engine>(
+				std::vector<Ai::ToolSpec>(),
+				Ai::Engine::Callbacks{
+					.finished = crl::guard(box, [=] {
+						auto answer = QString();
+						for (const auto &m : (*engine)->messages()) {
+							if (m.role == Ai::Message::Role::Assistant) {
+								answer = m.text;
+							}
+						}
+						const auto a = answer.indexOf('[');
+						const auto b = answer.lastIndexOf(']');
+						const auto array = (a >= 0 && b > a)
+							? QJsonDocument::fromJson(
+								answer.mid(a, b - a + 1).toUtf8()).array()
+							: QJsonArray();
+						auto cards = std::vector<Cards::Card>();
+						for (const auto &value : array) {
+							const auto object = value.toObject();
+							const auto id = int64(object.value(u"id"_q).toDouble());
+							const auto i = texts.find(id);
+							if (i == texts.end()) {
+								continue;
+							}
+							cards.push_back({
+								.id = QString::number(id),
+								.title = i->second.first,
+								.subtitle = object.value(u"why"_q).toString(),
+								.description = i->second.second,
+							});
+						}
+						status->setText(cards.empty()
+							? (answer.isEmpty()
+								? u"No answer from the AI."_q
+								: u"Nothing like that in the loaded messages."_q)
+							: u"Click a message to go to it."_q);
+						results->setCards(std::move(cards));
+					}),
+					.system = [=] {
+						return u"You find messages in a Telegram chat by meaning. "
+							"Each line is #id [date] author: text. Reply with only "
+							"a JSON array of up to 8 objects {\"id\": number, "
+							"\"why\": a few words in %1}, the best match first; "
+							"an empty array if nothing fits."_q.arg(MyLanguage());
+					},
+				});
+			(*engine)->send(u"Messages:\n%1\n\nFind: %2"_q.arg(corpus, query));
+		};
+		field->submits() | rpl::on_next(search, field->lifetime());
+		results->clicks() | rpl::on_next([=](QString id) {
+			if (const auto strong = weak.get()) {
+				box->closeBox();
+				strong->showPeerHistory(
+					peer,
+					Window::SectionShow::Way::Forward,
+					MsgId(id.toLongLong()));
+			}
+		}, results->lifetime());
+		box->setFocusCallback([=] { field->setFocusFast(); });
+		box->addButton(rpl::single(u"Find"_q), search);
+		box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
+		if (!Ai::Ready()) {
+			status->setText(u"AI is not set up yet: open the AI settings in "
+				"the notes and paste a key."_q);
+		}
+	}));
+}
+
 [[nodiscard]] QString Rewrite(const QString &how, const QString &text) {
 	return u"%1\n\nMessage:\n%2"_q.arg(how, text);
 }
@@ -414,6 +550,13 @@ void AddPeerActions(
 			}
 		}
 	}, &st::menuIconFaq);
+	addAction(u"AI: find in this chat"_q, [=] {
+		if (const auto strong = weak.get()) {
+			if (const auto thread = weakThread.get()) {
+				Find(strong, thread);
+			}
+		}
+	}, &st::menuIconSearch);
 	addAction(u"AI: ask about this chat"_q, [=] {
 		if (const auto strong = weak.get()) {
 			if (const auto thread = weakThread.get()) {
