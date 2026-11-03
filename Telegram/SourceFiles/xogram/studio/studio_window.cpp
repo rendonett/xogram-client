@@ -25,6 +25,11 @@
 #include "styles/style_basic.h"
 #include "styles/style_widgets.h"
 
+#include <QtGui/QDesktopServices>
+#include <QtGui/QImageReader>
+#include <QtWidgets/QLineEdit>
+#include <QtWidgets/QFileDialog>
+#include <QtWidgets/QComboBox>
 #include <QtCore/QDir>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
@@ -258,6 +263,197 @@ struct NewCanvas {
 	return field->toPlainText();
 }
 
+
+[[nodiscard]] QImage Watermarked(QImage image, const QString &text) {
+	if (text.trimmed().isEmpty()) {
+		return image;
+	}
+	auto font = QFont();
+	font.setPixelSize(std::max(
+		int(std::min(image.width(), image.height()) * 0.045),
+		12));
+	font.setBold(true);
+	const auto metrics = QFontMetrics(font);
+	const auto margin = font.pixelSize();
+	const auto at = QPoint(
+		image.width() - metrics.horizontalAdvance(text) - margin,
+		image.height() - margin - metrics.descent());
+	auto p = QPainter(&image);
+	p.setRenderHint(QPainter::TextAntialiasing);
+	p.setFont(font);
+	p.setOpacity(0.75);
+	p.setPen(QColor(0, 0, 0, 160));
+	p.drawText(at + QPoint(1, 2), text);
+	p.setPen(QColor(255, 255, 255));
+	p.drawText(at, text);
+	return image;
+}
+
+void ShowBatch(QWidget *parent) {
+	auto dialog = QDialog(parent);
+	dialog.setWindowTitle(u"Process many pictures"_q);
+	dialog.setStyleSheet(DialogStyle());
+	dialog.setMinimumWidth(460);
+	auto layout = new QVBoxLayout(&dialog);
+	auto paths = std::make_shared<QStringList>();
+	auto folder = std::make_shared<QString>();
+	auto filesRow = new QHBoxLayout();
+	auto filesLabel = new QLabel(u"No pictures chosen"_q);
+	auto choose = new QPushButton(u"Choose pictures…"_q);
+	filesRow->addWidget(filesLabel, 1);
+	filesRow->addWidget(choose);
+	layout->addLayout(filesRow);
+	const auto combo = [&](const QString &label, QStringList items) {
+		auto row = new QHBoxLayout();
+		row->addWidget(new QLabel(label), 1);
+		auto box = new QComboBox();
+		box->addItems(items);
+		row->addWidget(box);
+		layout->addLayout(row);
+		return box;
+	};
+	const auto sizes = std::vector<int>{ 0, 2560, 1920, 1280, 1080, 512 };
+	auto size = combo(u"Longest side"_q, {
+		u"Keep"_q, u"2560 px"_q, u"1920 px"_q, u"1280 px"_q, u"1080 px"_q,
+		u"512 px"_q });
+	auto looks = QStringList{ u"None"_q };
+	looks.append(PresetNames());
+	auto look = combo(u"Look"_q, looks);
+	auto format = combo(u"Save as"_q, {
+		u"Same format"_q, u"JPEG"_q, u"PNG"_q, u"WebP"_q });
+	auto markRow = new QHBoxLayout();
+	markRow->addWidget(new QLabel(u"Watermark"_q), 1);
+	auto mark = new QLineEdit();
+	mark->setPlaceholderText(u"none, or text like @me"_q);
+	markRow->addWidget(mark);
+	layout->addLayout(markRow);
+	auto outRow = new QHBoxLayout();
+	auto outLabel = new QLabel(u"Into: next to the pictures, folder xogram"_q);
+	auto outChoose = new QPushButton(u"Folder…"_q);
+	outRow->addWidget(outLabel, 1);
+	outRow->addWidget(outChoose);
+	layout->addLayout(outRow);
+	auto status = new QLabel(QString());
+	layout->addWidget(status);
+	auto buttons = new QHBoxLayout();
+	buttons->addStretch();
+	auto close = new QPushButton(u"Close"_q);
+	auto run = new QPushButton(u"Process"_q);
+	run->setObjectName(u"accent"_q);
+	buttons->addWidget(close);
+	buttons->addWidget(run);
+	layout->addLayout(buttons);
+	QObject::connect(close, &QPushButton::clicked, &dialog, &QDialog::reject);
+	QObject::connect(choose, &QPushButton::clicked, [&] {
+		const auto chosen = QFileDialog::getOpenFileNames(
+			&dialog,
+			u"Pictures"_q,
+			QString(),
+			u"Pictures (*.png *.jpg *.jpeg *.webp *.bmp)"_q);
+		if (!chosen.isEmpty()) {
+			*paths = chosen;
+			filesLabel->setText(u"%1 pictures"_q.arg(chosen.size()));
+		}
+	});
+	QObject::connect(outChoose, &QPushButton::clicked, [&] {
+		const auto chosen = QFileDialog::getExistingDirectory(
+			&dialog,
+			u"Save into"_q);
+		if (!chosen.isEmpty()) {
+			*folder = chosen;
+			outLabel->setText(u"Into: "_q + chosen);
+		}
+	});
+	const auto guard = std::make_shared<bool>(true);
+	QObject::connect(run, &QPushButton::clicked, [&] {
+		if (paths->isEmpty()) {
+			status->setText(u"Choose the pictures first."_q);
+			return;
+		}
+		const auto list = *paths;
+		const auto target = folder->isEmpty()
+			? QDir(QFileInfo(list.front()).absolutePath()).filePath(u"xogram"_q)
+			: *folder;
+		const auto side = sizes[size->currentIndex()];
+		const auto preset = (look->currentIndex() > 0)
+			? look->currentText()
+			: QString();
+		const auto kind = format->currentIndex();
+		const auto text = mark->text().trimmed();
+		const auto weakStatus = QPointer<QLabel>(status);
+		const auto weakRun = QPointer<QPushButton>(run);
+		run->setEnabled(false);
+		status->setText(u"Working…"_q);
+		crl::async([=] {
+			QDir().mkpath(target);
+			auto done = 0;
+			for (const auto &path : list) {
+				auto reader = QImageReader(path);
+				reader.setAutoTransform(true);
+				auto image = reader.read().convertToFormat(
+					QImage::Format_ARGB32_Premultiplied);
+				if (image.isNull()) {
+					continue;
+				}
+				if (!preset.isEmpty()) {
+					image = ApplyAdjustments(
+						image,
+						PresetAdjustments(preset, image));
+				}
+				if (side && std::max(image.width(), image.height()) > side) {
+					image = image.scaled(
+						side,
+						side,
+						Qt::KeepAspectRatio,
+						Qt::SmoothTransformation);
+				}
+				image = Watermarked(std::move(image), text);
+				const auto source = QFileInfo(path);
+				const auto extension = (kind == 1)
+					? u"jpg"_q
+					: (kind == 2)
+					? u"png"_q
+					: (kind == 3)
+					? u"webp"_q
+					: source.suffix().toLower();
+				if (extension == u"jpg"_q || extension == u"jpeg"_q) {
+					auto opaque = QImage(image.size(), QImage::Format_RGB32);
+					opaque.fill(Qt::white);
+					auto p = QPainter(&opaque);
+					p.drawImage(0, 0, image);
+					p.end();
+					image = std::move(opaque);
+				}
+				auto out = QDir(target).filePath(
+					source.completeBaseName() + u"."_q + extension);
+				for (auto i = 2; QFile::exists(out); ++i) {
+					out = QDir(target).filePath(u"%1 (%2).%3"_q.arg(
+						source.completeBaseName()).arg(i).arg(extension));
+				}
+				if (image.save(out, nullptr, 90)) {
+					++done;
+				}
+				crl::on_main([=] {
+					if (weakStatus) {
+						weakStatus->setText(u"%1 of %2…"_q.arg(done).arg(list.size()));
+					}
+				});
+			}
+			crl::on_main([=] {
+				if (weakStatus) {
+					weakStatus->setText(u"Done: %1 of %2 pictures in %3"_q
+						.arg(done).arg(list.size()).arg(target));
+				}
+				if (weakRun) {
+					weakRun->setEnabled(true);
+				}
+				QDesktopServices::openUrl(QUrl::fromLocalFile(target));
+			});
+		});
+	});
+	dialog.exec();
+}
+
 class Window final : public Ui::RpWidget {
 public:
 	explicit Window(OpenArgs args);
@@ -302,6 +498,8 @@ private:
 	void canvasSize();
 	void imageSize();
 	void flip(bool horizontal);
+	void readyFor(int kind);
+	void addWatermark();
 	void turn(bool clockwise);
 	void addText(QPoint at);
 	void setPrimary(QColor color);
@@ -768,6 +966,7 @@ void Window::showMenu(int index, QPoint at) {
 		add(u"Open…"_q, u"Ctrl+O"_q, [=] { openFile(); });
 		add(u"Save project (.ora)…"_q, u"Ctrl+S"_q, [=] { saveProject(); });
 		add(u"Export picture…"_q, u"Ctrl+Shift+E"_q, [=] { exportPicture(); });
+		add(u"Process many pictures…"_q, QString(), [=] { ShowBatch(this); });
 		add(u"Copy the picture"_q, u"Ctrl+Shift+C"_q, [=] {
 			QGuiApplication::clipboard()->setImage(_document->flatten());
 		});
@@ -845,6 +1044,11 @@ void Window::showMenu(int index, QPoint at) {
 		add(u"Flip vertically"_q, QString(), [=] { flip(false); });
 		add(u"Turn right 90°"_q, QString(), [=] { turn(true); });
 		add(u"Turn left 90°"_q, QString(), [=] { turn(false); });
+		_menu->addSeparator();
+		add(u"Ready for: avatar (square)"_q, QString(), [=] { readyFor(0); });
+		add(u"Ready for: sticker (512 px)"_q, QString(), [=] { readyFor(1); });
+		add(u"Ready for: story (1080×1920)"_q, QString(), [=] { readyFor(2); });
+		add(u"Watermark…"_q, QString(), [=] { addWatermark(); });
 		break;
 	case 5:
 		add(u"Adjust: light, color, curve…"_q, QString(), [=] { showTab(2); });
@@ -1309,6 +1513,83 @@ void Window::imageSize() {
 		return image.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 	});
 	_canvas->setDocument(_document.get());
+}
+
+void Window::readyFor(int kind) {
+	const auto old = _document->size();
+	if (kind == 0) {
+		const auto side = std::min(old.width(), old.height());
+		const auto out = std::min(side, 1024);
+		const auto crop = QRect(
+			(old.width() - side) / 2,
+			(old.height() - side) / 2,
+			side,
+			side);
+		_document->transformImage(u"Avatar"_q, QSize(out, out), [=](
+				const QImage &image) {
+			return image.copy(crop).scaled(
+				out,
+				out,
+				Qt::IgnoreAspectRatio,
+				Qt::SmoothTransformation);
+		});
+	} else if (kind == 1) {
+		const auto size = old.scaled(512, 512, Qt::KeepAspectRatio);
+		_document->transformImage(u"Sticker size"_q, size, [=](
+				const QImage &image) {
+			return image.scaled(
+				size,
+				Qt::IgnoreAspectRatio,
+				Qt::SmoothTransformation);
+		});
+	} else {
+		const auto story = QSize(1080, 1920);
+		const auto fitted = old.scaled(story, Qt::KeepAspectRatio);
+		const auto at = QPoint(
+			(story.width() - fitted.width()) / 2,
+			(story.height() - fitted.height()) / 2);
+		_document->transformImage(u"Story size"_q, story, [=](
+				const QImage &image) {
+			auto result = QImage(story, QImage::Format_ARGB32_Premultiplied);
+			result.fill(Qt::transparent);
+			auto p = QPainter(&result);
+			p.setRenderHint(QPainter::SmoothPixmapTransform);
+			p.drawImage(QRect(at, fitted), image);
+			return result;
+		});
+	}
+	_canvas->setDocument(_document.get());
+	_canvas->fit();
+}
+
+void Window::addWatermark() {
+	const auto text = AskText(this, u"@"_q);
+	if (!text || text->trimmed().isEmpty()) {
+		return;
+	}
+	const auto size = _document->size();
+	auto spec = TextSpec{
+		.text = text->trimmed(),
+		.size = std::max(std::min(size.width(), size.height()) * 0.045, 12.),
+		.bold = true,
+	};
+	// Dark or light, whichever the corner is not.
+	const auto corner = _document->flatten().copy(
+		size.width() * 3 / 4,
+		size.height() * 3 / 4,
+		size.width() / 4,
+		size.height() / 4).scaled(1, 1, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+	const auto light = corner.isNull() || qGray(corner.pixel(0, 0)) < 128;
+	spec.color = light ? QColor(255, 255, 255) : QColor(24, 24, 28);
+	const auto local = TextLocalRect(spec);
+	spec.transform = QTransform::fromTranslate(
+		size.width() - local.width() - spec.size,
+		size.height() - local.height() - spec.size * 0.6);
+	const auto id = _document->addTextLayer(spec);
+	_document->setLayerProperty(
+		_document->indexOf(id),
+		u"Watermark"_q,
+		[](Layer &layer) { layer.opacity = 0.7; });
 }
 
 void Window::flip(bool horizontal) {

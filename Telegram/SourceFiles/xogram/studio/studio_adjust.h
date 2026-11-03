@@ -45,6 +45,11 @@ struct Adjustments {
 [[nodiscard]] std::array<int, 256> Histogram(const QImage &image);
 // Blacks / whites that stretch the tones to the full range.
 [[nodiscard]] Adjustments AutoTone(const QImage &image);
+// The looks of the Adjust panel: Auto, B&W, Vivid, Warm, Cool, Fade, Film.
+[[nodiscard]] QStringList PresetNames();
+[[nodiscard]] Adjustments PresetAdjustments(
+	const QString &name,
+	const QImage &image);
 
 enum class Filter {
 	Grayscale,

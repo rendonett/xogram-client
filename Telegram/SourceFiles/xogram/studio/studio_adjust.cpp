@@ -260,6 +260,50 @@ std::array<int, 256> Histogram(const QImage &image) {
 	return result;
 }
 
+QStringList PresetNames() {
+	return {
+		u"Auto"_q,
+		u"B&W"_q,
+		u"Vivid"_q,
+		u"Warm"_q,
+		u"Cool"_q,
+		u"Fade"_q,
+		u"Film"_q,
+	};
+}
+
+Adjustments PresetAdjustments(const QString &name, const QImage &image) {
+	auto a = Adjustments();
+	if (name == u"Auto"_q) {
+		const auto tone = AutoTone(image);
+		a.blacks = tone.blacks;
+		a.whites = tone.whites;
+		a.vibrance = 10.;
+	} else if (name == u"B&W"_q) {
+		a.saturation = -100.;
+		a.contrast = 15.;
+	} else if (name == u"Vivid"_q) {
+		a.vibrance = 45.;
+		a.contrast = 12.;
+		a.sharpen = 15.;
+	} else if (name == u"Warm"_q) {
+		a.temperature = 35.;
+		a.vibrance = 10.;
+	} else if (name == u"Cool"_q) {
+		a.temperature = -35.;
+		a.tint = 5.;
+	} else if (name == u"Fade"_q) {
+		a.curve = { { 0., 0.12 }, { 0.5, 0.52 }, { 1., 0.92 } };
+		a.saturation = -20.;
+	} else if (name == u"Film"_q) {
+		a.curve = { { 0., 0.06 }, { 0.25, 0.2 }, { 0.75, 0.82 }, { 1., 0.96 } };
+		a.temperature = 12.;
+		a.noise = 18.;
+		a.vignette = -25.;
+	}
+	return a;
+}
+
 Adjustments AutoTone(const QImage &image) {
 	const auto histogram = Histogram(image);
 	auto total = 0;
@@ -396,53 +440,11 @@ public:
 	, _values(values)
 	, _changed(std::move(changed)) {
 		setMouseTracking(true);
-		const auto presets = std::vector<std::pair<QString, Fn<void(Adjustments&)>>>{
-			{ u"Auto"_q, [=](Adjustments &a) {
-				const auto tone = AutoTone(_image);
-				a = Adjustments();
-				a.blacks = tone.blacks;
-				a.whites = tone.whites;
-				a.vibrance = 10.;
-			} },
-			{ u"B&W"_q, [](Adjustments &a) {
-				a = Adjustments();
-				a.saturation = -100.;
-				a.contrast = 15.;
-			} },
-			{ u"Vivid"_q, [](Adjustments &a) {
-				a = Adjustments();
-				a.vibrance = 45.;
-				a.contrast = 12.;
-				a.sharpen = 15.;
-			} },
-			{ u"Warm"_q, [](Adjustments &a) {
-				a = Adjustments();
-				a.temperature = 35.;
-				a.vibrance = 10.;
-			} },
-			{ u"Cool"_q, [](Adjustments &a) {
-				a = Adjustments();
-				a.temperature = -35.;
-				a.tint = 5.;
-			} },
-			{ u"Fade"_q, [](Adjustments &a) {
-				a = Adjustments();
-				a.curve = { { 0., 0.12 }, { 0.5, 0.52 }, { 1., 0.92 } };
-				a.saturation = -20.;
-			} },
-			{ u"Film"_q, [](Adjustments &a) {
-				a = Adjustments();
-				a.curve = { { 0., 0.06 }, { 0.25, 0.2 }, { 0.75, 0.82 }, { 1., 0.96 } };
-				a.temperature = 12.;
-				a.noise = 18.;
-				a.vignette = -25.;
-			} },
-		};
 		_presets = Ui::CreateChild<FlowRow>(this, Px(4));
-		for (const auto &[name, preset] : presets) {
+		for (const auto &name : PresetNames()) {
 			const auto button = Ui::CreateChild<TextButton>(_presets, name);
-			button->setClickedCallback([=, preset = preset](QPoint) {
-				preset(*_values);
+			button->setClickedCallback([=](QPoint) {
+				*_values = PresetAdjustments(name, _image);
 				sync();
 				_changed();
 			});
