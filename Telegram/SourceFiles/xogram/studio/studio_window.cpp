@@ -4,6 +4,8 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/studio/studio_window.h"
 
+#include "xogram/studio/studio_select.h"
+
 #include "core/application.h"
 #include "core/file_utilities.h"
 #include "ui/painter.h"
@@ -1003,14 +1005,12 @@ void Window::applyFilter(Filter filter) {
 	auto result = ApplyFilter(before, filter);
 	const auto &selection = _document->selection();
 	if (!selection.isEmpty()) {
-		auto limited = before;
-		auto p = QPainter(&limited);
-		p.setRenderHint(QPainter::Antialiasing);
-		p.setClipPath(selection);
-		p.setCompositionMode(QPainter::CompositionMode_Source);
-		p.drawImage(0, 0, result);
-		p.end();
-		result = limited;
+		result = result.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+		LimitToSelection(
+			result,
+			result.rect(),
+			before,
+			_document->selectionCoverage());
 	}
 	*image = result;
 	_document->pushPixels(target, _document->rect(), before, FilterName(filter));

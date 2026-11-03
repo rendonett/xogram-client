@@ -47,6 +47,86 @@ constexpr auto kMaxZoom = 64.;
 	return QColor(gray, gray, gray, color.alpha());
 }
 
+// The part of a linked mask that goes with the moved pixels.
+[[nodiscard]] QImage TakeMask(
+		const QImage &mask,
+		QRect bounds,
+		const QImage *cutout) {
+	auto result = mask.copy(bounds);
+	if (cutout) {
+		auto p = QPainter(&result);
+		p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+		p.drawImage(-bounds.topLeft(), *cutout);
+	}
+	return result;
+}
+
+// Where the pixels were the mask shows (white), then it gets them back.
+void ClearMaskUnder(
+		QPainter &p,
+		QRect all,
+		const QImage *cutout,
+		QColor fill = QColor(255, 255, 255)) {
+	if (cutout) {
+		p.drawImage(0, 0, *cutout);
+	} else {
+		p.fillRect(all, fill);
+	}
+}
+
+// A moved mask goes on as its edges were: no seam where it ends.
+[[nodiscard]] QImage ShiftClamped(const QImage &mask, QPoint offset) {
+	auto result = QImage(mask.size(), QImage::Format_ARGB32_Premultiplied);
+	const auto w = mask.width();
+	const auto h = mask.height();
+	for (auto y = 0; y != h; ++y) {
+		const auto from = reinterpret_cast<const uint32*>(
+			mask.constScanLine(std::clamp(y - offset.y(), 0, h - 1)));
+		auto to = reinterpret_cast<uint32*>(result.scanLine(y));
+		for (auto x = 0; x != w; ++x) {
+			to[x] = from[std::clamp(x - offset.x(), 0, w - 1)];
+		}
+	}
+	return result;
+}
+
+[[nodiscard]] QImage PadReplicated(const QImage &mask, int pad) {
+	const auto w = mask.width();
+	const auto h = mask.height();
+	auto result = QImage(
+		w + pad * 2,
+		h + pad * 2,
+		QImage::Format_ARGB32_Premultiplied);
+	for (auto y = 0; y != result.height(); ++y) {
+		const auto from = reinterpret_cast<const uint32*>(
+			mask.constScanLine(std::clamp(y - pad, 0, h - 1)));
+		auto to = reinterpret_cast<uint32*>(result.scanLine(y));
+		for (auto x = 0; x != result.width(); ++x) {
+			to[x] = from[std::clamp(x - pad, 0, w - 1)];
+		}
+	}
+	return result;
+}
+
+[[nodiscard]] QColor BorderAverage(const QImage &mask) {
+	auto sum = 0.;
+	auto count = 0;
+	const auto add = [&](int x, int y) {
+		sum += qGreen(mask.pixel(x, y));
+		++count;
+	};
+	for (auto x = 0; x < mask.width(); x += 4) {
+		add(x, 0);
+		add(x, mask.height() - 1);
+	}
+	for (auto y = 0; y < mask.height(); y += 4) {
+		add(0, y);
+		add(mask.width() - 1, y);
+	}
+	const auto gray = count ? int(std::round(sum / count)) : 255;
+	return QColor(gray, gray, gray);
+}
+
 [[nodiscard]] QImage SelectionMask(const QPainterPath &path, QSize size) {
 	auto result = Blank(size);
 	auto p = QPainter(&result);
@@ -349,7 +429,49 @@ void Canvas::paintEvent(QPaintEvent *e) {
 	}
 	if (!_dirty.isEmpty()) {
 		_document->composite(_composite, _dirty, _overlayOn ? &_overlay : nullptr);
+		_mipDirty = _mipDirty.united(_dirty);
 		_dirty = QRect();
+	}
+	// Far away the picture is shown from a copy shrunk smoothly beforehand:
+	// the painter alone skips pixels and thin lines fall apart.
+	const auto level = (_zoom < 0.5)
+		? std::min(int(std::floor(std::log2(1. / _zoom))), 5)
+		: 0;
+	if (level > 0) {
+		const auto factor = 1 << level;
+		const auto docSize = _document->size();
+		const auto mipSize = QSize(
+			(docSize.width() + factor - 1) / factor,
+			(docSize.height() + factor - 1) / factor);
+		if (_mipLevel != level || _mip.size() != mipSize) {
+			_mip = QImage(mipSize, QImage::Format_ARGB32_Premultiplied);
+			_mip.fill(Qt::transparent);
+			_mipLevel = level;
+			_mipDirty = _document->rect();
+		}
+		if (!_mipDirty.isEmpty()) {
+			const auto from = QPoint(
+				(_mipDirty.left() / factor) * factor,
+				(_mipDirty.top() / factor) * factor);
+			const auto till = QPoint(
+				std::min((_mipDirty.right() / factor + 1) * factor, docSize.width()),
+				std::min((_mipDirty.bottom() / factor + 1) * factor, docSize.height()));
+			const auto source = QRect(from, QSize(till.x() - from.x(), till.y() - from.y()));
+			const auto target = QSize(
+				(source.width() + factor - 1) / factor,
+				(source.height() + factor - 1) / factor);
+			auto piece = _composite.copy(source).scaled(
+				target,
+				Qt::IgnoreAspectRatio,
+				Qt::SmoothTransformation);
+			auto q = QPainter(&_mip);
+			q.setCompositionMode(QPainter::CompositionMode_Source);
+			q.drawImage(QPoint(from.x() / factor, from.y() / factor), piece);
+			_mipDirty = QRect();
+		}
+	} else {
+		_mipLevel = 0;
+		_mipDirty = QRect();
 	}
 	const auto transform = view();
 	const auto area = transform.map(QPolygonF(QRectF(_document->rect())));
@@ -365,12 +487,23 @@ void Canvas::paintEvent(QPaintEvent *e) {
 	paintChecker(p, area);
 	p.save();
 	p.setTransform(transform);
-	p.setRenderHint(QPainter::SmoothPixmapTransform, _zoom < 2.);
+	p.setRenderHint(
+		QPainter::SmoothPixmapTransform,
+		(_zoom < 2.) || (_angle != 0.));
 	const auto visible = transform.inverted().mapRect(QRectF(e->rect()))
 		.toAlignedRect()
 		.adjusted(-1, -1, 1, 1)
 		.intersected(_document->rect());
-	if (!visible.isEmpty()) {
+	if (!visible.isEmpty() && _mipLevel > 0) {
+		const auto factor = 1 << _mipLevel;
+		p.scale(factor, factor);
+		const auto part = QRect(
+			QPoint(visible.left() / factor, visible.top() / factor),
+			QPoint(
+				visible.right() / factor + 1,
+				visible.bottom() / factor + 1)).intersected(_mip.rect());
+		p.drawImage(part.topLeft(), _mip, part);
+	} else if (!visible.isEmpty()) {
 		p.drawImage(visible.topLeft(), _composite, visible);
 	}
 	p.restore();
@@ -884,10 +1017,6 @@ void Canvas::finishPaint() {
 	{
 		auto p = QPainter(image);
 		p.setRenderHint(QPainter::SmoothPixmapTransform);
-		if (!_document->selection().isEmpty()) {
-			p.setRenderHint(QPainter::Antialiasing);
-			p.setClipPath(_document->selection());
-		}
 		auto mode = _eraser
 			? QPainter::CompositionMode_DestinationOut
 			: EditorExt::CompositionFor(_strokeBrush.blend);
@@ -907,6 +1036,9 @@ void Canvas::finishPaint() {
 			p.drawImage(source.topLeft(), piece);
 			p.restore();
 		}
+	}
+	if (!_document->selection().isEmpty()) {
+		LimitToSelection(*image, area, before, _document->selectionCoverage());
 	}
 	{
 		auto q = QPainter(&_stroke);
@@ -934,28 +1066,24 @@ void Canvas::fill(QPointF doc) {
 	const auto source = _settings->fillAllLayers
 		? _document->flatten()
 		: *image;
-	auto result = EditorExt::FloodFill(
+	const auto region = WandMask(
 		source,
 		doc.toPoint(),
-		color(_settings->primary),
 		_settings->fillTolerance,
-		_settings->fillGrow);
-	if (result.image.isNull()) {
+		true);
+	const auto original = *image; // shared until the fill writes
+	const auto area = FillRegion(
+		*image,
+		region,
+		_settings->fillGrow,
+		color(_settings->primary),
+		layer->alphaLocked && !target.mask);
+	if (area.isEmpty()) {
 		return;
 	}
-	const auto area = QRect(result.offset, result.image.size())
-		.intersected(_document->rect());
-	const auto before = image->copy(area);
-	{
-		auto p = QPainter(image);
-		if (!_document->selection().isEmpty()) {
-			p.setRenderHint(QPainter::Antialiasing);
-			p.setClipPath(_document->selection());
-		}
-		if (layer->alphaLocked && !target.mask) {
-			p.setCompositionMode(QPainter::CompositionMode_SourceAtop);
-		}
-		p.drawImage(result.offset, result.image);
+	const auto before = original.copy(area);
+	if (!_document->selection().isEmpty()) {
+		LimitToSelection(*image, area, before, _document->selectionCoverage());
 	}
 	_document->pushPixels(target, area, before, u"Fill"_q);
 	markDirty(area);
@@ -999,9 +1127,6 @@ void Canvas::commitGradient(QPointF from, QPointF to) {
 	{
 		auto p = QPainter(image);
 		p.setRenderHint(QPainter::Antialiasing);
-		if (!selection.isEmpty()) {
-			p.setClipPath(selection);
-		}
 		if (layer->alphaLocked && !target.mask) {
 			p.setCompositionMode(QPainter::CompositionMode_SourceAtop);
 		}
@@ -1016,6 +1141,9 @@ void Canvas::commitGradient(QPointF from, QPointF to) {
 			brush.setColorAt(1., end);
 			p.fillRect(area, brush);
 		}
+	}
+	if (!_document->selection().isEmpty()) {
+		LimitToSelection(*image, area, before, _document->selectionCoverage());
 	}
 	_document->pushPixels(target, area, before, u"Gradient"_q);
 	markDirty(area);
@@ -1078,9 +1206,6 @@ void Canvas::commitShape(QPointF from, QPointF to, Qt::KeyboardModifiers mods) {
 	{
 		auto p = QPainter(image);
 		p.setRenderHint(QPainter::Antialiasing);
-		if (!_document->selection().isEmpty()) {
-			p.setClipPath(_document->selection());
-		}
 		if (layer->alphaLocked && !target.mask) {
 			p.setCompositionMode(QPainter::CompositionMode_SourceAtop);
 		}
@@ -1095,6 +1220,9 @@ void Canvas::commitShape(QPointF from, QPointF to, Qt::KeyboardModifiers mods) {
 			p.setBrush(Qt::NoBrush);
 		}
 		p.drawPath(path);
+	}
+	if (!_document->selection().isEmpty()) {
+		LimitToSelection(*image, area, before, _document->selectionCoverage());
 	}
 	_document->pushPixels(target, area, before, u"Shape"_q);
 	markDirty(area);
@@ -1158,7 +1286,9 @@ void Canvas::wand(QPointF doc) {
 			}
 		}
 	}
-	_document->setSelection(MaskToPath(mask), u"Magic wand"_q);
+	_document->setSelection(
+		MaskToPath(mask, _settings->wandSmooth),
+		u"Magic wand"_q);
 }
 
 void Canvas::beginMove() {
@@ -1169,10 +1299,18 @@ void Canvas::beginMove() {
 	}
 	const auto &selection = _document->selection();
 	_floatingWhole = selection.isEmpty();
+	const auto layer = _document->active();
+	const auto linked = !_document->activeTarget().mask
+		&& !layer->mask.isNull()
+		&& layer->maskLinked;
+	_floatingMask = QImage();
 	if (_floatingWhole) {
 		_floating = *image;
 		_floatingFrom = QPoint();
 		_cutout = QImage();
+		if (linked) {
+			_floatingMask = layer->mask;
+		}
 	} else {
 		const auto bounds = selection.boundingRect().toAlignedRect()
 			.intersected(_document->rect());
@@ -1183,6 +1321,9 @@ void Canvas::beginMove() {
 		p.drawImage(-bounds.topLeft(), _cutout);
 		p.end();
 		_floatingFrom = bounds.topLeft();
+		if (linked) {
+			_floatingMask = TakeMask(layer->mask, bounds, &_cutout);
+		}
 	}
 	_floatingAt = _floatingFrom;
 	_overlay = Overlay{
@@ -1190,6 +1331,7 @@ void Canvas::beginMove() {
 		.floatingAt = _floatingAt,
 		.hideActive = _floatingWhole,
 		.cutout = _floatingWhole ? nullptr : &_cutout,
+		.maskFloating = _floatingMask.isNull() ? nullptr : &_floatingMask,
 	};
 	_overlayOn = true;
 	_dirty = _document->rect();
@@ -1225,16 +1367,29 @@ void Canvas::commitMove() {
 		}
 		p.drawImage(_floatingAt, _floating);
 	}
+	auto changes = std::vector<PixelsChange>{ { target, area, before } };
+	const auto mask = _floatingMask.isNull()
+		? nullptr
+		: _document->pixels(PixelsTarget(target.layerId, true));
+	if (mask) {
+		changes.push_back({ PixelsTarget(target.layerId, true), area, mask->copy(area) });
+		if (_floatingWhole) {
+			*mask = ShiftClamped(_floatingMask, _floatingAt);
+		} else {
+			auto p = QPainter(mask);
+			ClearMaskUnder(p, docRect, &_cutout);
+			p.drawImage(_floatingAt, _floatingMask);
+		}
+	}
 	const auto &selection = _document->selection();
 	_document->pushPixels(
-		target,
-		area,
-		before,
+		std::move(changes),
 		u"Move"_q,
 		(selection.isEmpty()
 			? std::nullopt
 			: std::make_optional(selection.translated(offset))));
 	_floating = QImage();
+	_floatingMask = QImage();
 	_cutout = QImage();
 	_dirty = docRect;
 	update();
@@ -1280,6 +1435,7 @@ void Canvas::beginTransform() {
 	auto t = Transforming();
 	t.layerId = layer->id;
 	t.mask = _document->activeTarget().mask;
+	const auto linked = !t.mask && !layer->mask.isNull() && layer->maskLinked;
 	t.whole = selection.isEmpty();
 	if (t.whole) {
 		t.source = OpaqueBounds(*image);
@@ -1287,6 +1443,13 @@ void Canvas::beginTransform() {
 			return;
 		}
 		t.floating = image->copy(t.source);
+		if (linked) {
+			// All of it: the edges of the content and the mask stay together.
+			constexpr auto kPad = 4;
+			t.floatingMask = PadReplicated(layer->mask, kPad);
+			t.maskShift = -t.source.topLeft() - QPoint(kPad, kPad);
+			t.maskFill = BorderAverage(layer->mask);
+		}
 	} else {
 		t.source = selection.boundingRect().toAlignedRect()
 			.intersected(_document->rect());
@@ -1298,6 +1461,10 @@ void Canvas::beginTransform() {
 		auto p = QPainter(&t.floating);
 		p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
 		p.drawImage(-t.source.topLeft(), t.cutout);
+		p.end();
+		if (linked) {
+			t.floatingMask = TakeMask(layer->mask, t.source, &t.cutout);
+		}
 	}
 	const auto r = QRectF(t.source);
 	t.quad = { r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft() };
@@ -1310,6 +1477,11 @@ void Canvas::beginTransform() {
 		.floatingTransform = quadMatrix(
 			_transform.quad,
 			_transform.floating.size()),
+		.maskFloating = (_transform.floatingMask.isNull()
+			? nullptr
+			: &_transform.floatingMask),
+		.maskShift = _transform.maskShift,
+		.maskFill = _transform.maskFill,
 	};
 	_overlayOn = true;
 	_dirty = _document->rect();
@@ -1431,8 +1603,14 @@ void Canvas::commitTransform() {
 	const auto image = _document->pixels(pixelsTarget);
 	const auto matrix = quadMatrix(t.quad, t.floating.size());
 	const auto r = QRectF(t.source);
-	const auto unchanged = (t.quad == std::array<QPointF, 4>{
-		r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft() });
+	const auto initial = std::array<QPointF, 4>{
+		r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft() };
+	auto unchanged = true;
+	for (auto i = 0; i != 4; ++i) {
+		if (Length(t.quad[i] - initial[i]) > 0.01) {
+			unchanged = false;
+		}
+	}
 	if (!image || !matrix || unchanged) {
 		_dirty = _document->rect();
 		update();
@@ -1463,11 +1641,22 @@ void Canvas::commitTransform() {
 		p.setTransform(*matrix);
 		p.drawImage(0, 0, t.floating);
 	}
+	auto changes = std::vector<PixelsChange>{ { pixelsTarget, area, before } };
+	const auto mask = t.floatingMask.isNull()
+		? nullptr
+		: _document->pixels(PixelsTarget(t.layerId, true));
+	if (mask) {
+		changes.push_back({ PixelsTarget(t.layerId, true), area, mask->copy(area) });
+		auto p = QPainter(mask);
+		ClearMaskUnder(p, docRect, t.whole ? nullptr : &t.cutout, t.maskFill);
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setTransform(*matrix);
+		p.drawImage(t.maskShift, t.floatingMask);
+	}
 	const auto &selection = _document->selection();
 	_document->pushPixels(
-		pixelsTarget,
-		area,
-		before,
+		std::move(changes),
 		u"Transform"_q,
 		(selection.isEmpty()
 			? std::nullopt

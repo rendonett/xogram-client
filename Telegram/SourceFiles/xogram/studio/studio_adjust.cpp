@@ -4,6 +4,8 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/studio/studio_adjust.h"
 
+#include "xogram/studio/studio_select.h"
+
 #include "base/timer.h"
 #include "ui/painter.h"
 #include "ui/widgets/scroll_area.h"
@@ -749,14 +751,12 @@ void AdjustDock::compute() {
 	crl::async([=] {
 		auto result = ApplyAdjustments(source, values);
 		if (!selection.isEmpty()) {
-			auto limited = source.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-			auto p = QPainter(&limited);
-			p.setRenderHint(QPainter::Antialiasing);
-			p.setClipPath(selection);
-			p.setCompositionMode(QPainter::CompositionMode_Source);
-			p.drawImage(0, 0, result);
-			p.end();
-			result = std::move(limited);
+			result = result.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+			LimitToSelection(
+				result,
+				result.rect(),
+				source.convertToFormat(QImage::Format_ARGB32_Premultiplied),
+				PathMask(selection, result.size(), true));
 		}
 		crl::on_main(weak, [=, result = std::move(result)] {
 			if (generation == _generation && _active) {
@@ -782,14 +782,12 @@ void AdjustDock::apply() {
 	auto result = ApplyAdjustments(_source, _values);
 	const auto &selection = document->selection();
 	if (!selection.isEmpty()) {
-		auto limited = _source.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-		auto p = QPainter(&limited);
-		p.setRenderHint(QPainter::Antialiasing);
-		p.setClipPath(selection);
-		p.setCompositionMode(QPainter::CompositionMode_Source);
-		p.drawImage(0, 0, result);
-		p.end();
-		result = std::move(limited);
+		result = result.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+		LimitToSelection(
+			result,
+			result.rect(),
+			_source.convertToFormat(QImage::Format_ARGB32_Premultiplied),
+			document->selectionCoverage());
 	}
 	const auto before = layer.image;
 	layer.image = result;

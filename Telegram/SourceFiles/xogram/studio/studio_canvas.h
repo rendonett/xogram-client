@@ -33,6 +33,7 @@ struct ToolSettings {
 	int wandTolerance = 32;
 	bool wandContiguous = true;
 	bool wandAllLayers = true;
+	bool wandSmooth = true;
 
 	bool gradientRadial = false;
 	bool gradientToTransparent = true;
@@ -144,6 +145,9 @@ private:
 		int layerId = 0;
 		bool mask = false;
 		QImage floating;
+		QImage floatingMask; // linked to the layer
+		QPoint maskShift;
+		QColor maskFill = QColor(255, 255, 255);
 		QImage cutout;
 		QRect source;
 		bool whole = false;
@@ -201,6 +205,9 @@ private:
 
 	QImage _composite;
 	QRect _dirty;
+	QImage _mip;
+	QRect _mipDirty;
+	int _mipLevel = 0;
 
 	QPointF _center; // document point in the middle of the widget
 	double _zoom = 1.;
@@ -239,6 +246,7 @@ private:
 
 	// Moving.
 	QImage _floating;
+	QImage _floatingMask;
 	QImage _cutout;
 	QPoint _floatingFrom;
 	QPoint _floatingAt;

@@ -830,22 +830,38 @@ double StrokeRenderer::margin() const {
 	return _size * (b.sizeScale * 0.75 + b.scatter + b.glow * 1.5) + 4.;
 }
 
-const QImage &StrokeRenderer::coloredTip(QColor color) {
+const QImage &StrokeRenderer::coloredTip(QColor color, double pixels) {
 	color.setAlpha(255);
 	const auto key = color.rgb();
-	if (const auto i = _colored.find(key); i != _colored.end()) {
-		return i->second;
+	auto i = _colored.find(key);
+	if (i == _colored.end()) {
+		if (_colored.size() >= kMaxColoredTips) {
+			_colored.clear();
+		}
+		auto image = QImage(_tip.size(), QImage::Format_ARGB32_Premultiplied);
+		image.fill(color);
+		auto p = QPainter(&image);
+		p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+		p.drawImage(0, 0, _tip);
+		p.end();
+		auto mips = std::vector<QImage>{ std::move(image) };
+		while (mips.back().width() > 4) {
+			const auto &last = mips.back();
+			mips.push_back(last.scaled(
+				std::max(last.width() / 2, 1),
+				std::max(last.height() / 2, 1),
+				Qt::IgnoreAspectRatio,
+				Qt::SmoothTransformation));
+		}
+		i = _colored.emplace(key, std::move(mips)).first;
 	}
-	if (_colored.size() >= kMaxColoredTips) {
-		_colored.clear();
+	const auto &mips = i->second;
+	auto level = 0;
+	while (level + 1 < int(mips.size())
+		&& mips[level + 1].width() >= pixels) {
+		++level;
 	}
-	auto image = QImage(_tip.size(), QImage::Format_ARGB32_Premultiplied);
-	image.fill(color);
-	auto p = QPainter(&image);
-	p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
-	p.drawImage(0, 0, _tip);
-	p.end();
-	return _colored.emplace(key, std::move(image)).first->second;
+	return mips[level];
 }
 
 void StrokeRenderer::begin(
@@ -870,6 +886,12 @@ void StrokeRenderer::begin(
 	_pressure = CurrentPressure();
 	_colored.clear();
 	_placed = false;
+	_wash = brush.tipImage.isNull()
+		&& brush.count <= 1
+		&& brush.hueJitter <= 0.
+		&& brush.saturationJitter <= 0.
+		&& brush.valueJitter <= 0.
+		&& brush.rainbow <= 0.;
 }
 
 QRectF StrokeRenderer::finishSingle() {
@@ -993,7 +1015,50 @@ QRectF StrokeRenderer::dab(QPointF position, double direction, double speed) {
 		_p->translate(center);
 		_p->rotate(angle);
 		_p->scale(1., b.roundness);
-		_p->drawImage(QRectF(-size / 2., -size / 2., size, size), coloredTip(color));
+		const auto world = _p->transform();
+		const auto device = world.map(QLineF(0., 0., size, 0.)).length();
+		const auto local = QRectF(-size / 2., -size / 2., size, size);
+		const auto target = _wash
+			? dynamic_cast<QImage*>(_p->device())
+			: nullptr;
+		if (target
+			&& target->format() == QImage::Format_ARGB32_Premultiplied
+			&& !_p->hasClipping()) {
+			const auto bounds = world.mapRect(local).toAlignedRect()
+				.adjusted(-1, -1, 1, 1)
+				.intersected(target->rect());
+			if (!bounds.isEmpty()) {
+				if (_scratch.width() < bounds.width()
+					|| _scratch.height() < bounds.height()) {
+					_scratch = QImage(
+						bounds.size().expandedTo(_scratch.size()),
+						QImage::Format_ARGB32_Premultiplied);
+				}
+				auto q = QPainter(&_scratch);
+				q.setCompositionMode(QPainter::CompositionMode_Source);
+				q.fillRect(QRect(QPoint(), bounds.size()), Qt::transparent);
+				q.setCompositionMode(QPainter::CompositionMode_SourceOver);
+				q.setRenderHint(QPainter::SmoothPixmapTransform);
+				q.setOpacity(alpha);
+				q.setTransform(world
+					* QTransform::fromTranslate(-bounds.x(), -bounds.y()));
+				q.drawImage(local, coloredTip(color, device));
+				q.end();
+				for (auto y = 0; y != bounds.height(); ++y) {
+					auto to = reinterpret_cast<uint32*>(
+						target->scanLine(bounds.y() + y)) + bounds.x();
+					const auto from = reinterpret_cast<const uint32*>(
+						_scratch.constScanLine(y));
+					for (auto x = 0; x != bounds.width(); ++x) {
+						if ((from[x] >> 24) > (to[x] >> 24)) {
+							to[x] = from[x];
+						}
+					}
+				}
+			}
+		} else {
+			_p->drawImage(local, coloredTip(color, device));
+		}
 		_p->restore();
 		const auto half = size * 0.75;
 		result |= QRectF(center.x() - half, center.y() - half, 2 * half, 2 * half);

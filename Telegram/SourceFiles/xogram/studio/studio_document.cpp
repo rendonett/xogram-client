@@ -5,6 +5,7 @@
 #include "xogram/studio/studio_document.h"
 
 #include "base/zlib_help.h"
+#include "xogram/studio/studio_select.h"
 
 #include <QtCore/QBuffer>
 #include <QtCore/QFile>
@@ -526,6 +527,7 @@ void Document::setLayerProperty(
 		layer.locked = state.locked;
 		layer.alphaLocked = state.alphaLocked;
 		layer.maskEnabled = state.maskEnabled;
+		layer.maskLinked = state.maskLinked;
 		structureChanged();
 	};
 	structureChanged();
@@ -658,6 +660,14 @@ QImage Document::OraPicture(const QString &path) {
 	return result;
 }
 
+const QImage &Document::selectionCoverage() const {
+	if (_coverage.size() != _size || _coverageOf != _selection) {
+		_coverage = PathMask(_selection, _size, true);
+		_coverageOf = _selection;
+	}
+	return _coverage;
+}
+
 void Document::setSelection(QPainterPath path, const QString &what) {
 	const auto before = _selection;
 	const auto apply = [=](const QPainterPath &value) {
@@ -679,24 +689,58 @@ void Document::pushPixels(
 		QImage before,
 		const QString &what,
 		std::optional<QPainterPath> selection) {
-	const auto image = pixels(target);
-	rect = rect.intersected(this->rect());
-	if (!image || rect.isEmpty()) {
+	pushPixels(
+		{ PixelsChange{ target, rect, std::move(before) } },
+		what,
+		std::move(selection));
+}
+
+void Document::pushPixels(
+		std::vector<PixelsChange> changes,
+		const QString &what,
+		std::optional<QPainterPath> selection) {
+	struct Applied {
+		PixelsTarget target;
+		QRect rect;
+		QImage before;
+		QImage after;
+	};
+	auto list = std::vector<Applied>();
+	auto bytes = qint64(0);
+	auto bounds = QRect();
+	for (auto &change : changes) {
+		const auto image = pixels(change.target);
+		const auto rect = change.rect.intersected(this->rect());
+		if (!image || rect.isEmpty()) {
+			continue;
+		}
+		auto after = image->copy(rect);
+		bytes += change.before.sizeInBytes() + after.sizeInBytes();
+		bounds = bounds.united(rect);
+		list.push_back({
+			change.target,
+			rect,
+			std::move(change.before),
+			std::move(after),
+		});
+	}
+	if (list.empty()) {
 		return;
 	}
-	const auto after = image->copy(rect);
 	const auto selectionBefore = _selection;
-	const auto apply = [=](const QImage &value, const QPainterPath &path) {
-		if (const auto image = pixels(target)) {
-			Blit(*image, rect.topLeft(), value);
-			if (selection) {
-				_selection = path;
-				_repaints.fire(QRect());
-			} else {
-				_repaints.fire_copy(rect);
+	const auto apply = [=](bool undo, const QPainterPath &path) {
+		for (const auto &entry : list) {
+			if (const auto image = pixels(entry.target)) {
+				Blit(*image, entry.rect.topLeft(), undo ? entry.before : entry.after);
 			}
-			_layersChanged.fire({});
 		}
+		if (selection) {
+			_selection = path;
+			_repaints.fire(QRect());
+		} else {
+			_repaints.fire_copy(bounds);
+		}
+		_layersChanged.fire({});
 	};
 	if (selection) {
 		_selection = *selection;
@@ -705,9 +749,9 @@ void Document::pushPixels(
 	const auto selectionAfter = selection.value_or(QPainterPath());
 	push({
 		.name = what,
-		.undo = [=] { apply(before, selectionBefore); },
-		.redo = [=] { apply(after, selectionAfter); },
-		.bytes = before.sizeInBytes() + after.sizeInBytes(),
+		.undo = [=] { apply(true, selectionBefore); },
+		.redo = [=] { apply(false, selectionAfter); },
+		.bytes = bytes,
 	});
 }
 
@@ -751,9 +795,8 @@ void Document::composite(
 				q.drawImage(0, 0, *overlay->cutout);
 			}
 			if (overlay->stroke) {
-				if (!_selection.isEmpty()) {
-					q.setClipPath(_selection);
-				}
+				const auto limited = !_selection.isEmpty();
+				const auto unpainted = limited ? temp.copy() : QImage();
 				auto mode = overlay->mode;
 				if (layer.alphaLocked
 					&& !editMask
@@ -770,7 +813,17 @@ void Document::composite(
 					q.drawImage(0, 0, *overlay->stroke);
 					q.restore();
 				}
-				q.setClipping(false);
+				if (limited) {
+					q.end();
+					LimitToSelection(
+						temp,
+						temp.rect(),
+						unpainted,
+						selectionCoverage(),
+						rect.topLeft());
+					q.begin(&temp);
+					q.translate(-rect.topLeft());
+				}
 			}
 			if (overlay->floating) {
 				q.setOpacity(1.);
@@ -786,12 +839,39 @@ void Document::composite(
 			}
 			return temp;
 		};
+		// A linked mask: emptied where its pixels were taken, shown moved.
+		const auto movedMask = [&](const QImage &base) {
+			auto temp = QImage(rect.size(), QImage::Format_ARGB32_Premultiplied);
+			temp.fill(overlay->maskFill);
+			auto q = QPainter(&temp);
+			q.translate(-rect.topLeft());
+			if (!overlay->hideActive) {
+				q.drawImage(rect.topLeft(), base, rect);
+				if (overlay->cutout) {
+					q.drawImage(0, 0, *overlay->cutout);
+				}
+			}
+			if (overlay->floatingTransform) {
+				q.setRenderHint(QPainter::SmoothPixmapTransform);
+				q.setRenderHint(QPainter::Antialiasing);
+				q.setTransform(*overlay->floatingTransform, true);
+				q.drawImage(overlay->maskShift, *overlay->maskFloating);
+			} else {
+				q.drawImage(
+					overlay->floatingAt + overlay->maskShift,
+					*overlay->maskFloating);
+			}
+			q.end();
+			return temp;
+		};
 		auto temp = (special && !editMask)
 			? overlaid(layer.image, true)
 			: layer.image.copy(rect);
 		if (masked) {
 			if (editMask) {
 				MultiplyByMask(temp, QPoint(), overlaid(layer.mask, false));
+			} else if (special && overlay->maskFloating) {
+				MultiplyByMask(temp, QPoint(), movedMask(layer.mask));
 			} else {
 				MultiplyByMask(temp, rect.topLeft(), layer.mask);
 			}
@@ -955,6 +1035,9 @@ bool Document::saveOra(const QString &path) const {
 				xml.writeAttribute(
 					u"xogram-mask-enabled"_q,
 					layer.maskEnabled ? u"true"_q : u"false"_q);
+				xml.writeAttribute(
+					u"xogram-mask-linked"_q,
+					layer.maskLinked ? u"true"_q : u"false"_q);
 			}
 			xml.writeEndElement();
 		}
@@ -1021,6 +1104,7 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 		QString content;
 		QString mask;
 		bool maskEnabled = true;
+		bool maskLinked = true;
 	};
 	auto entries = std::vector<Entry>();
 	auto size = QSize();
@@ -1051,6 +1135,8 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 				.content = attributes.value(u"xogram-content"_q).toString(),
 				.mask = attributes.value(u"xogram-mask"_q).toString(),
 				.maskEnabled = (attributes.value(u"xogram-mask-enabled"_q)
+					!= u"false"_q),
+				.maskLinked = (attributes.value(u"xogram-mask-linked"_q)
 					!= u"false"_q),
 			});
 		}
@@ -1096,6 +1182,7 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 		if (masked) {
 			layer.mask = place(mask, Qt::white);
 			layer.maskEnabled = entry.maskEnabled;
+			layer.maskLinked = entry.maskLinked;
 		}
 		layer.opacity = std::clamp(entry.opacity, 0., 1.);
 		layer.visible = entry.visible;

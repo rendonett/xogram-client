@@ -462,8 +462,29 @@ protected:
 			paintThumb(thumb, false);
 			auto last = thumb;
 			if (hasMask) {
-				last = thumb.translated(thumb.width() + Px(5), 0);
+				last = thumb.translated(thumb.width() + Px(12), 0);
 				paintThumb(last, true);
+				// The chain between them: the mask moves with the layer.
+				const auto c = QPointF(
+					(thumb.right() + last.left()) / 2. + 0.5,
+					thumb.center().y() + 0.5);
+				const auto color = layer.maskLinked
+					? theme.fg
+					: Mix(theme.sub, theme.window, 0.5);
+				p.setPen(QPen(color, 1.4));
+				p.setBrush(Qt::NoBrush);
+				const auto link = QSizeF(Px(5), Px(7));
+				p.drawRoundedRect(
+					QRectF(c - QPointF(link.width() / 2., link.height() - Px(1)), link),
+					Px(2.5),
+					Px(2.5));
+				p.drawRoundedRect(
+					QRectF(c - QPointF(link.width() / 2., -Px(1)), link),
+					Px(2.5),
+					Px(2.5));
+				if (layer.maskLinked) {
+					p.drawLine(c - QPointF(0, Px(2)), c + QPointF(0, Px(2)));
+				}
 			}
 			// Name and details.
 			const auto left = last.right() + Px(10);
@@ -525,9 +546,14 @@ protected:
 			const auto &layer = document->layers()[index];
 			if (!layer.mask.isNull()) {
 				const auto thumb = row() - Px(10);
-				const auto maskLeft = Px(38) + thumb + Px(5);
+				const auto maskLeft = Px(38) + thumb + Px(12);
 				const auto onMask = (x >= maskLeft && x < maskLeft + thumb);
-				if (onMask && (e->modifiers() & Qt::ShiftModifier)) {
+				const auto onChain = (x >= Px(38) + thumb && x < maskLeft);
+				if (onChain) {
+					document->setLayerProperty(index, u"Link mask"_q, [](Layer &l) {
+						l.maskLinked = !l.maskLinked;
+					});
+				} else if (onMask && (e->modifiers() & Qt::ShiftModifier)) {
 					document->setLayerProperty(index, u"Turn mask on / off"_q, [](Layer &l) {
 						l.maskEnabled = !l.maskEnabled;
 					});
@@ -1213,6 +1239,9 @@ void OptionsBar::rebuild() {
 		});
 		button(u"All layers"_q, s.wandAllLayers, [=] {
 			_settings->wandAllLayers = !_settings->wandAllLayers;
+		});
+		button(u"Smooth edges"_q, s.wandSmooth, [=] {
+			_settings->wandSmooth = !_settings->wandSmooth;
 		});
 		using Mode = ToolSettings::SelectMode;
 		button(u"New"_q, s.selectMode == Mode::Replace, [=] {

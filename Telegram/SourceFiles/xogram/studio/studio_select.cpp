@@ -90,17 +90,55 @@ QImage WandMask(
 	return result;
 }
 
-QImage PathMask(const QPainterPath &path, QSize size) {
+QImage PathMask(const QPainterPath &path, QSize size, bool smooth) {
 	auto result = QImage(size, QImage::Format_Grayscale8);
 	result.fill(0);
 	if (!path.isEmpty()) {
 		auto p = QPainter(&result);
+		p.setRenderHint(QPainter::Antialiasing, smooth);
 		p.fillPath(path, Qt::white);
 	}
 	return result;
 }
 
-QPainterPath MaskToPath(const QImage &mask) {
+void LimitToSelection(
+		QImage &image,
+		QRect area,
+		const QImage &before,
+		const QImage &mask,
+		QPoint maskOrigin) {
+	area = area.intersected(image.rect());
+	for (auto y = area.top(); y <= area.bottom(); ++y) {
+		const auto my = y + maskOrigin.y();
+		auto line = reinterpret_cast<uint32*>(image.scanLine(y));
+		const auto old = reinterpret_cast<const uint32*>(
+			before.constScanLine(y - area.top()));
+		const auto m = (my >= 0 && my < mask.height())
+			? mask.constScanLine(my)
+			: nullptr;
+		for (auto x = area.left(); x <= area.right(); ++x) {
+			const auto mx = x + maskOrigin.x();
+			const auto k = (m && mx >= 0 && mx < mask.width()) ? int(m[mx]) : 0;
+			const auto b = old[x - area.left()];
+			if (k == 255) {
+				continue;
+			} else if (!k) {
+				line[x] = b;
+				continue;
+			}
+			const auto a = line[x];
+			auto result = uint32(0);
+			for (auto shift = 0; shift != 32; shift += 8) {
+				const auto from = int((b >> shift) & 0xFF);
+				const auto to = int((a >> shift) & 0xFF);
+				result |= uint32(from + ((to - from) * k + 127) / 255) << shift;
+			}
+			line[x] = result;
+		}
+	}
+}
+
+QPainterPath MaskToPath(const QImage &mask, bool smooth) {
 	const auto w = mask.width();
 	const auto h = mask.height();
 	const auto bits = mask.constBits();
@@ -184,12 +222,137 @@ QPainterPath MaskToPath(const QImage &mask) {
 			}
 			index = next(edges[index].to);
 		}
+		if (smooth && polygon.size() > 2) {
+			auto cut = QPolygonF();
+			cut.reserve(polygon.size() * 2);
+			const auto count = int(polygon.size());
+			for (auto k = 0; k != count; ++k) {
+				const auto a = polygon[k];
+				const auto b = polygon[(k + 1) % count];
+				const auto length = std::hypot(b.x() - a.x(), b.y() - a.y());
+				const auto t = std::min(0.5, length / 2.) / length;
+				cut.push_back(a + (b - a) * t);
+				if (t < 0.5) {
+					cut.push_back(b - (b - a) * t);
+				}
+			}
+			polygon = std::move(cut);
+		}
 		if (polygon.size() > 2) {
 			result.addPolygon(polygon);
 			result.closeSubpath();
 		}
 	}
 	return result;
+}
+
+QRect FillRegion(
+		QImage &image,
+		const QImage &region,
+		int grow,
+		QColor color,
+		bool alphaLocked) {
+	const auto w = image.width();
+	const auto h = image.height();
+	// 0: no, 1: the ring, 2: the region.
+	auto marks = std::vector<uchar>(size_t(w) * h, 0);
+	auto left = w, top = h, right = -1, bottom = -1;
+	for (auto y = 0; y != h; ++y) {
+		const auto line = region.constScanLine(y);
+		for (auto x = 0; x != w; ++x) {
+			if (line[x] >= 128) {
+				marks[size_t(y) * w + x] = 2;
+				left = std::min(left, x);
+				right = std::max(right, x);
+				top = std::min(top, y);
+				bottom = std::max(bottom, y);
+			}
+		}
+	}
+	if (right < 0) {
+		return QRect();
+	}
+	if (grow > 0) {
+		// Separable growth: rows, then columns.
+		auto rows = marks;
+		for (auto y = top; y <= bottom; ++y) {
+			auto last = -1000000;
+			for (auto x = 0; x != w; ++x) {
+				if (marks[size_t(y) * w + x] == 2) {
+					last = x;
+				} else if (x - last <= grow) {
+					rows[size_t(y) * w + x] = 1;
+				}
+			}
+			last = 1000000;
+			for (auto x = w - 1; x >= 0; --x) {
+				if (marks[size_t(y) * w + x] == 2) {
+					last = x;
+				} else if (last - x <= grow) {
+					rows[size_t(y) * w + x] = 1;
+				}
+			}
+		}
+		left = std::max(left - grow, 0);
+		right = std::min(right + grow, w - 1);
+		auto result = rows;
+		for (auto x = left; x <= right; ++x) {
+			auto last = -1000000;
+			for (auto y = 0; y != h; ++y) {
+				if (rows[size_t(y) * w + x]) {
+					last = y;
+				} else if (y - last <= grow) {
+					result[size_t(y) * w + x] = 1;
+				}
+			}
+			last = 1000000;
+			for (auto y = h - 1; y >= 0; --y) {
+				if (rows[size_t(y) * w + x]) {
+					last = y;
+				} else if (last - y <= grow) {
+					result[size_t(y) * w + x] = 1;
+				}
+			}
+		}
+		top = std::max(top - grow, 0);
+		bottom = std::min(bottom + grow, h - 1);
+		marks = std::move(result);
+	}
+	const auto c = qPremultiply(color.rgba());
+	const auto ca = qAlpha(c);
+	const auto scale = [](uint32 value, int k) {
+		auto result = uint32(0);
+		for (auto shift = 0; shift != 32; shift += 8) {
+			result |= ((((value >> shift) & 0xFF) * k + 127) / 255) << shift;
+		}
+		return result;
+	};
+	const auto add = [](uint32 a, uint32 b) {
+		auto result = uint32(0);
+		for (auto shift = 0; shift != 32; shift += 8) {
+			result |= std::min(((a >> shift) & 0xFF) + ((b >> shift) & 0xFF), 255u) << shift;
+		}
+		return result;
+	};
+	for (auto y = top; y <= bottom; ++y) {
+		auto line = reinterpret_cast<uint32*>(image.scanLine(y));
+		for (auto x = left; x <= right; ++x) {
+			const auto mark = marks[size_t(y) * w + x];
+			if (!mark) {
+				continue;
+			}
+			const auto d = line[x];
+			const auto da = int(qAlpha(d));
+			if (mark == 2) {
+				line[x] = alphaLocked
+					? add(scale(c, da), scale(d, 255 - ca))
+					: add(c, scale(d, 255 - ca));
+			} else if (!alphaLocked) {
+				line[x] = add(d, scale(c, 255 - da));
+			}
+		}
+	}
+	return QRect(left, top, right - left + 1, bottom - top + 1);
 }
 
 QRect OpaqueBounds(const QImage &image) {

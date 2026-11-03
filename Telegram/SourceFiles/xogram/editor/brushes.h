@@ -118,7 +118,9 @@ private:
 	QRectF dab(QPointF position, double direction, double speed);
 	double _pressure = 1.;
 	[[nodiscard]] double random();
-	[[nodiscard]] const QImage &coloredTip(QColor color);
+	// The tip of the color, scaled down close to `pixels` beforehand:
+	// a big tip shrunk at once by the painter has ragged edges.
+	[[nodiscard]] const QImage &coloredTip(QColor color, double pixels);
 
 	QPainter *_p = nullptr;
 	std::optional<BrushPreset> _brush;
@@ -133,7 +135,11 @@ private:
 	double _direction = 0.;
 	uint32 _seed = 1;
 	bool _placed = false;
-	base::flat_map<QRgb, QImage> _colored;
+	// Round one-color tips: a pixel keeps the strongest dab over it
+	// instead of summing all of them, so the edges stay smooth.
+	bool _wash = false;
+	QImage _scratch;
+	base::flat_map<QRgb, std::vector<QImage>> _colored;
 
 };
 

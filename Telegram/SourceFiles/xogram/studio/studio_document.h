@@ -39,6 +39,7 @@ struct Layer {
 	bool alphaLocked = false; // paint only where there is paint
 	QImage mask; // gray, white shows the layer; null if there is none
 	bool maskEnabled = true;
+	bool maskLinked = true; // moves and transforms with the layer
 };
 
 // The pixels a tool changes: of a layer or of its mask.
@@ -63,6 +64,15 @@ struct Overlay {
 	const QImage *cutout = nullptr; // where the floating pixels came from
 	const QImage *replacement = nullptr; // the active layer, adjusted
 	std::optional<QTransform> floatingTransform; // instead of floatingAt
+	const QImage *maskFloating = nullptr; // the linked mask moves along
+	QPoint maskShift; // where maskFloating is, from the floating pixels
+	QColor maskFill = QColor(255, 255, 255); // the mask where nothing came
+};
+
+struct PixelsChange {
+	PixelsTarget target;
+	QRect rect;
+	QImage before;
 };
 
 class Document final {
@@ -123,7 +133,14 @@ public:
 		return _selection;
 	}
 	void setSelection(QPainterPath path, const QString &what);
+	// How much each pixel is selected, smooth on the edge (Grayscale8).
+	[[nodiscard]] const QImage &selectionCoverage() const;
 
+	// Several pixel changes as one step.
+	void pushPixels(
+		std::vector<PixelsChange> changes,
+		const QString &what,
+		std::optional<QPainterPath> selection = std::nullopt);
 	// Pixels of a layer changed in `rect`: `before` is what was there.
 	void pushPixels(
 		PixelsTarget target,
@@ -179,6 +196,8 @@ private:
 	int _nextId = 1;
 	bool _editMask = false;
 	QPainterPath _selection;
+	mutable QImage _coverage;
+	mutable QPainterPath _coverageOf;
 
 	std::vector<Step> _steps;
 	int _position = 0; // steps before it are done
