@@ -108,6 +108,37 @@ struct ActionSpec {
 	};
 }
 
+struct IdeaSpec {
+	QString label;
+	QString about;
+	QString prompt;
+};
+
+[[nodiscard]] std::vector<IdeaSpec> PluginIdeas() {
+	return {
+		{ u"Away auto-reply"_q, u"answers private chats while you are away"_q,
+			u"A plugin that answers private messages with a text from its "
+			"settings while a switch \"Away\" is on, once per chat per "
+			"hour."_q },
+		{ u"Hide by keywords"_q, u"a spam filter for incoming messages"_q,
+			u"A plugin that hides incoming messages containing words from a "
+			"list in its settings."_q },
+		{ u"Keyword alert"_q, u"a toast when someone mentions your words"_q,
+			u"A plugin that shows a toast and logs the chat when an incoming "
+			"message mentions words from its settings."_q },
+		{ u"Text shortcuts"_q, u".addr becomes your address, and so on"_q,
+			u"A plugin that replaces .name in outgoing messages with a text "
+			"from its settings; the pairs are set as name=text lines."_q },
+		{ u"Quick translate"_q, u"a menu item that translates a message"_q,
+			u"A plugin with a message menu item \"Translate to English\" that "
+			"sends the translation of the message to the same chat using a "
+			"free translation service."_q },
+		{ u"Note from a message"_q, u"a message goes to your daily note"_q,
+			u"A plugin with a message menu item that appends the message text "
+			"with a link to it to my daily note."_q },
+	};
+}
+
 [[nodiscard]] std::vector<Ai::ToolSpec> PluginTools() {
 	const auto schema = [](
 			std::vector<std::pair<QString, QString>> fields,
@@ -747,6 +778,16 @@ void AiPanel::render() {
 				"account, install only what you understand."_q
 			: u"**Plugin workshop**\n\nOpen the [AI settings](xo:settings) "
 				"and paste an API key first."_q;
+		if (Ai::Ready()) {
+			markdown += u"\n\n**Ideas to start from**"_q;
+			const auto ideas = PluginIdeas();
+			for (auto i = 0; i != int(ideas.size()); ++i) {
+				markdown += u"\n\n- [%1](xo:idea:%2) — %3"_q.arg(
+					ideas[i].label,
+					QString::number(i),
+					ideas[i].about);
+			}
+		}
 	} else if (messages.empty()) {
 		const auto &provider = Ai::FindProvider(Ai::CurrentConfig().provider);
 		markdown = Ai::Ready()
@@ -819,6 +860,14 @@ void AiPanel::linkClicked(const QUrl &url) {
 		return;
 	} else if (command == u"pcode"_q) {
 		showDraftCode(parts.value(1));
+		return;
+	} else if (command == u"idea"_q) {
+		const auto ideas = PluginIdeas();
+		const auto index = parts.value(1).toInt();
+		if (index >= 0 && index < int(ideas.size()) && !engine().busy()) {
+			send(ideas[index].prompt
+				+ u" Write it, check it and save the draft."_q);
+		}
 		return;
 	}
 	const auto index = parts.value(1).toInt();
