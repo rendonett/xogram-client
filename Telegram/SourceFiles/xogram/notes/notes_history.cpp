@@ -4,6 +4,9 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/notes/notes_history.h"
 
+#include "xogram/ui/xogram_cards.h"
+#include "styles/style_xogram_cards.h"
+
 #include "settings/settings_common.h"
 #include "ui/layers/generic_box.h"
 #include "ui/text/text_utilities.h"
@@ -211,24 +214,65 @@ void VersionsBox(
 			: u"Click a version to see it and restore it. Restoring can be "
 				"undone with Ctrl+Z."_q));
 	const auto weak = base::make_weak(box.get());
-	for (const auto &version : versions) {
-		::Settings::AddButtonWithLabel(
-			content,
-			rpl::single(Ago(version.when)),
-			rpl::single(Difference(ReadNoteVersion(version), current)),
-			st::settingsButtonNoIcon
-		)->addClickHandler([=] {
-			box->uiShow()->showBox(Box(
-				PreviewBox,
-				version,
-				restore,
-				[=] {
-					if (const auto strong = weak.get()) {
-						strong->closeBox();
-					}
-				}));
+	auto cards = std::vector<Xogram::Cards::Card>();
+	for (auto i = 0; i != int(versions.size()); ++i) {
+		const auto &version = versions[i];
+		const auto text = ReadNoteVersion(version);
+		// What tells this version apart from the note: its own lines, or
+		// the lines it has not yet.
+		const auto mine = text.split('\n');
+		const auto now = current.split('\n');
+		const auto collect = [](const QStringList &from, const QStringList &other) {
+			auto result = QStringList();
+			for (const auto &line : from) {
+				const auto trimmed = line.trimmed();
+				if (trimmed.isEmpty()
+					|| trimmed == u"---"_q
+					|| other.contains(line)) {
+					continue;
+				}
+				result.push_back(trimmed);
+				if (result.size() == 2) {
+					break;
+				}
+			}
+			return result;
+		};
+		auto preview = collect(mine, now).join(u" · "_q);
+		if (preview.isEmpty()) {
+			const auto missing = collect(now, mine);
+			if (!missing.isEmpty()) {
+				preview = u"Without: "_q + missing.join(u" · "_q);
+			}
+		}
+		if (preview.isEmpty()) {
+			preview = collect(mine, {}).join(u" · "_q);
+		}
+		cards.push_back({
+			.id = QString::number(i),
+			.title = Ago(version.when),
+			.subtitle = Difference(text, current),
+			.description = preview,
+			.preview = Xogram::Cards::LetterTile(
+				version.when.toString(Qt::ISODate),
+				u"⟲"_q,
+				st::xoCardAvatar),
 		});
 	}
+	const auto list = content->add(object_ptr<Xogram::Cards::CardList>(content));
+	list->setCards(std::move(cards));
+	list->clicks() | rpl::on_next([=](QString id) {
+		const auto version = versions[id.toInt()];
+		box->uiShow()->showBox(Box(
+			PreviewBox,
+			version,
+			restore,
+			[=] {
+				if (const auto strong = weak.get()) {
+					strong->closeBox();
+				}
+			}));
+	}, list->lifetime());
 	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
 }
 
