@@ -48,11 +48,18 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/qt/qt_common_adapters.h"
 
 // AyuGram includes
+#include "base/call_delayed.h"
 #include "boxes/about_box.h"
+#include "mtproto/facade.h"
+#include "mtproto/mtp_instance.h"
+#include "xogram/net/ws_bridge.h"
+#include "xogram/net/ws_bridge_box.h"
 
 
 namespace Intro {
 namespace {
+
+constexpr auto kBypassSuggestDelay = crl::time(12000);
 
 using namespace ::Intro::details;
 
@@ -101,6 +108,7 @@ Widget::Widget(
 		account,
 		rpl::single(true))) {
 	_settings->entity()->setTextTransform(Ui::RoundButtonTextTransform::ToUpper);
+	setupBypassButton();
 	controller->setDefaultFloatPlayerDelegate(floatPlayerDelegate());
 
 	getData()->country = ComputeNewAccountCountry();
@@ -180,6 +188,36 @@ Widget::Widget(
 	}
 
 	_footer->setText(QString("xogram v%1").arg(currentVersionText()));
+}
+
+void Widget::setupBypassButton() {
+	_bypass.create(
+		this,
+		object_ptr<Ui::RoundButton>(
+			this,
+			rpl::single(u"Bypass blocking"_q),
+			st::defaultBoxButton));
+	_bypass->entity()->setTextTransform(
+		Ui::RoundButtonTextTransform::ToUpper);
+	const auto show = [=](bool stuck) {
+		Xogram::WsBridge::ShowBox(
+			getData()->controller->uiShow(),
+			stuck);
+	};
+	_bypass->entity()->setClickedCallback([=] { show(false); });
+	_settings->shownValue() | rpl::on_next([=](bool shown) {
+		_bypass->toggle(shown, anim::type::normal);
+		_bypass->raise();
+	}, _bypass->lifetime());
+	// WHY: a new user behind a block sees only "Connecting" forever, so the
+	// way around it is offered by itself when the first connection does
+	// not come up.
+	base::call_delayed(kBypassSuggestDelay, this, [=] {
+		if (!Xogram::WsBridge::Current().enabled
+			&& _account->mtp().dcstate() != MTP::ConnectedState) {
+			show(true);
+		}
+	});
 }
 
 rpl::producer<> Widget::showSettingsRequested() const {
@@ -847,6 +885,14 @@ void Widget::updateControlsGeometry() {
 	if (_update) {
 		_update->moveToRight(
 			skip + _settings->width() + skip,
+			_settings->y());
+	}
+	if (_bypass) {
+		const auto taken = (_update && !_update->isHidden())
+			? (_update->width() + skip)
+			: 0;
+		_bypass->moveToRight(
+			skip + _settings->width() + skip + taken,
 			_settings->y());
 	}
 	_back->moveToLeft(0, controlsTop);

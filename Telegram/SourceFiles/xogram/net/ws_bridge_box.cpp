@@ -10,6 +10,7 @@
 #include "ui/vertical_list.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/wrap/vertical_layout.h"
+#include "ui/layers/show.h"
 #include "window/window_session_controller.h"
 #include "styles/style_boxes.h"
 #include "styles/style_layers.h"
@@ -78,10 +79,21 @@ namespace {
 } // namespace
 
 void ShowBox(not_null<Window::SessionController*> controller) {
-	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+	ShowBox(controller->uiShow());
+}
+
+void ShowBox(std::shared_ptr<Ui::Show> show, bool stuck) {
+	show->showBox(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(rpl::single(u"Bypass blocking"_q));
 		box->setWidth(st::boxWideWidth);
 		const auto content = box->verticalLayout();
+		if (stuck && !Current().enabled) {
+			Ui::AddDividerText(
+				content,
+				rpl::single(u"Telegram does not answer. If it is blocked "
+					"where you are, turn this on: no VPN or other programs "
+					"needed."_q));
+		}
 		const auto cards = content->add(object_ptr<Cards::CardList>(content));
 		cards->setCards(StatusCards());
 		StatsChanges() | rpl::on_next([=] {
