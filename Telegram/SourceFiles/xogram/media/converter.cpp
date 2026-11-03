@@ -4,13 +4,25 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/media/converter.h"
 
+#include "core/file_utilities.h"
+#include "data/data_document.h"
+#include "data/data_file_origin.h"
+#include "data/data_media_types.h"
+#include "data/data_session.h"
+#include "history/history_item.h"
+#include "main/main_session.h"
+#include "mainwindow.h"
 #include "media/media_video_encode.h"
 #include "settings.h"
+#include "ui/widgets/popup_menu.h"
+#include "window/window_session_controller.h"
+#include "styles/style_menu_icons.h"
 
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
 #include <QtCore/QMimeDatabase>
+#include <QtCore/QStandardPaths>
 #include <QtGui/QImageReader>
 #include <QtGui/QImageWriter>
 
@@ -138,7 +150,10 @@ void CleanOld() {
 } // namespace
 
 std::vector<Option> OptionsFor(const QString &path) {
-	const auto mime = QMimeDatabase().mimeTypeForFile(path).name();
+	return OptionsForMime(QMimeDatabase().mimeTypeForFile(path).name());
+}
+
+std::vector<Option> OptionsForMime(const QString &mime) {
 	const auto mp3 = Media::Encode::CanEncodeMp3();
 	auto result = std::vector<Option>();
 	if (mime == u"image/gif"_q) {
@@ -239,6 +254,109 @@ void Run(
 				: QString());
 		});
 	});
+}
+
+void FillMessageMenu(
+		not_null<Ui::PopupMenu*> menu,
+		not_null<HistoryItem*> item,
+		not_null<Window::SessionController*> controller) {
+	const auto media = item->media();
+	const auto document = media ? media->document() : nullptr;
+	if (!document || document->isNull()) {
+		return;
+	}
+	auto mime = document->mimeString();
+	if (document->isVoiceMessage() || document->isVideoMessage()) {
+		mime = document->isVoiceMessage() ? u"audio/ogg"_q : u"video/mp4"_q;
+	} else if (document->isAnimation()) {
+		mime = u"video/mp4"_q;
+	}
+	const auto options = OptionsForMime(mime);
+	if (options.empty()) {
+		return;
+	}
+	const auto weak = base::make_weak(controller.get());
+	const auto itemId = item->fullId();
+	const auto convert = [=](Kind kind) {
+		const auto save = [=](QString result) {
+			const auto strong = weak.get();
+			if (!strong) {
+				return;
+			}
+			const auto name = QFileInfo(result).fileName();
+			FileDialog::GetWritePath(
+				strong->widget().get(),
+				u"Save the converted file"_q,
+				QString(),
+				QDir(QStandardPaths::writableLocation(
+					QStandardPaths::DownloadLocation)).filePath(name),
+				[=](QString &&path) {
+					if (path.isEmpty()) {
+						return;
+					}
+					QFile::remove(path);
+					const auto ok = QFile::copy(result, path);
+					if (const auto strong = weak.get()) {
+						strong->showToast(ok
+							? u"Saved: %1"_q.arg(QFileInfo(path).fileName())
+							: u"Could not save the file."_q);
+					}
+				});
+		};
+		const auto run = [=](QString source) {
+			if (const auto strong = weak.get()) {
+				strong->showToast(u"Converting…"_q);
+			}
+			Run(kind, source, [=](QString result, QString error) {
+				if (!error.isEmpty()) {
+					if (const auto strong = weak.get()) {
+						strong->showToast(error);
+					}
+					return;
+				}
+				save(result);
+			});
+		};
+		const auto local = document->filepath(true);
+		if (!local.isEmpty()) {
+			run(local);
+			return;
+		}
+		// Not downloaded yet: into a file of ours, then converted.
+		auto name = document->filename();
+		if (name.isEmpty()) {
+			name = document->isVoiceMessage()
+				? u"voice.ogg"_q
+				: document->isVideoMessage()
+				? u"video.mp4"_q
+				: u"file"_q;
+		}
+		const auto path = QDir(OutputDir()).filePath(
+			u"source-%1-%2"_q.arg(document->id).arg(name));
+		QFile::remove(path);
+		if (const auto strong = weak.get()) {
+			strong->showToast(u"Downloading…"_q);
+		}
+		document->save(Data::FileOriginMessage(itemId), path);
+		const auto lifetime = std::make_shared<rpl::lifetime>();
+		const auto check = [=] {
+			if (document->loading()
+				|| QFileInfo(path).size() != document->size) {
+				return;
+			}
+			lifetime->destroy();
+			run(path);
+		};
+		document->session().downloaderTaskFinished(
+		) | rpl::on_next(check, *lifetime);
+		crl::on_main(check);
+	};
+	auto submenu = std::make_unique<Ui::PopupMenu>(menu, menu->st());
+	for (const auto &option : options) {
+		const auto kind = option.kind;
+		submenu->addAction(option.title, [=] { convert(kind); });
+	}
+	menu->addAction(u"Convert"_q, std::move(submenu), &st::menuIconReplace);
 }
 
 } // namespace Xogram::Convert
