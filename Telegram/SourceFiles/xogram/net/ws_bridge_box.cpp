@@ -54,6 +54,13 @@ namespace {
 		.toggle = options.enabled,
 		.descriptionLines = 4,
 	} };
+	result.push_back({
+		.id = u"auto"_q,
+		.title = u"Turn on by itself"_q,
+		.subtitle = u"when Telegram does not answer for half a minute"_q,
+		.preview = Cards::LetterTile(u"ws-auto"_q, u"A"_q, st::xoCardAvatar),
+		.toggle = options.autoEnable,
+	});
 	if (!options.enabled) {
 		return result;
 	}
@@ -129,6 +136,12 @@ void ShowBox(std::shared_ptr<Ui::Show> show, bool stuck) {
 			cards->setCards(StatusCards());
 		};
 		cards->toggles() | rpl::on_next([=](std::pair<QString, bool> toggle) {
+			if (toggle.first == u"auto"_q) {
+				auto options = Current();
+				options.autoEnable = toggle.second;
+				Apply(options);
+				return;
+			}
 			crl::on_main(cards, [=] { apply(toggle.second); });
 		}, cards->lifetime());
 

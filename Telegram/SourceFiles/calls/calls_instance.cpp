@@ -46,6 +46,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <tgcalls/VideoCaptureInterface.h>
 #include <tgcalls/StaticThreads.h>
 
+// AyuGram includes
+#include "xogram/net/ws_bridge.h"
+#include "window/window_controller.h"
+
+
 namespace Calls {
 namespace {
 
@@ -215,6 +220,13 @@ void Instance::startOutgoingCall(
 			lt_user,
 			user->name())));
 		return;
+	}
+	if (Xogram::WsBridge::Current().enabled) {
+		if (const auto window = Core::App().activePrimaryWindow()) {
+			window->showToast(u"The bypass of blocking does not carry calls: "
+				"if this call does not connect, Telegram calls are blocked "
+				"where you are."_q);
+		}
 	}
 	requestPermissionsOrFail(crl::guard(this, [=] {
 		if (activateCurrentCall()

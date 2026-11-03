@@ -13,6 +13,7 @@ namespace Xogram::WsBridge {
 
 struct Options {
 	bool enabled = false;
+	bool autoEnable = false; // turns itself on when Telegram stays silent
 	QString dcIps = u"2:149.154.167.220, 4:149.154.167.220"_q;
 	int port = 0; // chosen once, kept so that the proxy entry stays
 	QString secret; // 32 hex characters, chosen once

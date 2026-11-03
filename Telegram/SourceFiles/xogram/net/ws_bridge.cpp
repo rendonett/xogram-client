@@ -6,8 +6,13 @@
 
 #include "base/openssl_help.h"
 #include "base/random.h"
+#include "base/timer.h"
 #include "core/application.h"
 #include "core/core_settings.h"
+#include "main/main_account.h"
+#include "mtproto/facade.h"
+#include "mtproto/mtp_instance.h"
+#include "window/window_controller.h"
 #include "mtproto/mtproto_auth_key.h"
 #include "mtproto/mtproto_proxy_data.h"
 #include "settings.h"
@@ -31,6 +36,8 @@ constexpr auto kInitSize = 64;
 constexpr auto kMaxPacket = 16 * 1024 * 1024;
 constexpr auto kConnectTimeout = crl::time(8000);
 constexpr auto kTagAbridged = 0xEFEFEFEFU;
+constexpr auto kSilentCheckEach = crl::time(10000);
+constexpr auto kSilentChecks = 3;
 constexpr auto kTagIntermediate = 0xEEEEEEEEU;
 constexpr auto kTagPadded = 0xDDDDDDDDU;
 
@@ -133,6 +140,19 @@ struct Ctr {
 		&& init[7] == bytes::type(0));
 }
 
+// Which way worked for a DC lately: a DC whose WebSocket failed goes
+// straight first for a while, instead of waiting for the timeout again.
+struct RouteMemory {
+	std::map<int, crl::time> webSocketFailedAt;
+};
+
+[[nodiscard]] RouteMemory &Memory() {
+	static auto result = RouteMemory();
+	return result;
+}
+
+constexpr auto kRememberFailure = crl::time(5 * 60 * 1000);
+
 struct Shared {
 	QMutex mutex;
 	Stats stats;
@@ -175,6 +195,9 @@ private:
 	bool handshake();
 	void connectWebSocket();
 	void connectDirect();
+	[[nodiscard]] int memoryKey() const {
+		return (_media ? -1 : 1) * (_test ? (_dc + 10000) : _dc);
+	}
 	void upstreamRead();
 	void parseWebSocket();
 	void fromClient(QByteArray plain);
@@ -204,6 +227,8 @@ private:
 	int _dc = 0;
 	bool _test = false;
 	bool _media = false;
+	bool _triedDirect = false;
+	bool _triedWebSocket = false;
 	QStringList _domains;
 	QByteArray _relayInit;
 	Ctr _clientDecrypt;
@@ -234,7 +259,9 @@ Link::Link(
 			socket->abort();
 			socket->deleteLater();
 			_upstream = nullptr;
-			if (direct) {
+			if (direct && !_triedWebSocket) {
+				connectWebSocket();
+			} else if (direct) {
 				finish(u"timeout"_q);
 			} else {
 				Update([](Stats &s) { s.lastError = u"WebSocket: timeout"_q; });
@@ -333,13 +360,24 @@ bool Link::handshake() {
 		reinterpret_cast<const char*>(relay.data()),
 		56) + encrypted.mid(56);
 
-	connectWebSocket();
+	const auto failedAt = Memory().webSocketFailedAt[memoryKey()];
+	if (failedAt && crl::now() - failedAt < kRememberFailure) {
+		connectDirect();
+	} else {
+		connectWebSocket();
+	}
 	return true;
 }
 
 void Link::connectWebSocket() {
+	_triedWebSocket = true;
 	if (_domains.isEmpty()) {
-		connectDirect();
+		Memory().webSocketFailedAt[memoryKey()] = crl::now();
+		if (_triedDirect) {
+			finish(u"no way to DC %1"_q.arg(_dc));
+		} else {
+			connectDirect();
+		}
 		return;
 	}
 	const auto domain = _domains.takeFirst();
@@ -405,6 +443,7 @@ void Link::connectWebSocket() {
 }
 
 void Link::connectDirect() {
+	_triedDirect = true;
 	const auto ips = DefaultDcIps(_test);
 	const auto i = ips.find(_dc == 203 ? 2 : _dc);
 	if (i == end(ips)) {
@@ -431,6 +470,13 @@ void Link::connectDirect() {
 		}
 	});
 	connect(socket, &QTcpSocket::errorOccurred, this, [=] {
+		if (_route == Route::None && !_triedWebSocket && _upstream == socket) {
+			socket->disconnect(this);
+			socket->deleteLater();
+			_upstream = nullptr;
+			connectWebSocket();
+			return;
+		}
 		finish(u"DC %1: "_q.arg(_dc) + socket->errorString());
 	});
 	connect(socket, &QTcpSocket::disconnected, this, [=] { finish(); });
@@ -460,6 +506,7 @@ void Link::upstreamRead() {
 		}
 		_timeout.stop();
 		_route = Route::WebSocket;
+		Memory().webSocketFailedAt.erase(memoryKey());
 		Update([](Stats &s) { ++s.viaWebSocket; });
 		sendFrame(0x2, _relayInit);
 		for (auto &packet : base::take(_pending)) {
@@ -714,6 +761,7 @@ void Load() {
 	if (file.open(QIODevice::ReadOnly)) {
 		const auto object = QJsonDocument::fromJson(file.readAll()).object();
 		s.options.enabled = object.value(u"enabled"_q).toBool();
+		s.options.autoEnable = object.value(u"auto"_q).toBool();
 		if (object.contains(u"dc_ips"_q)) {
 			s.options.dcIps = object.value(u"dc_ips"_q).toString();
 		}
@@ -748,6 +796,7 @@ void Save() {
 	const auto &s = S();
 	auto object = QJsonObject{
 		{ u"enabled"_q, s.options.enabled },
+		{ u"auto"_q, s.options.autoEnable },
 		{ u"dc_ips"_q, s.options.dcIps },
 		{ u"port"_q, s.options.port },
 		{ u"secret"_q, s.options.secret },
@@ -877,6 +926,30 @@ void Start() {
 		StartBridge();
 	}
 	ApplyProxy();
+
+	// Turns itself on when Telegram stays silent, if allowed to.
+	static auto silent = 0;
+	static const auto watch = new base::Timer([] {
+		const auto &options = Current();
+		if (options.enabled || !options.autoEnable) {
+			silent = 0;
+			return;
+		}
+		const auto connected = Core::App().activeAccount().mtp().dcstate()
+			== MTP::ConnectedState;
+		silent = connected ? 0 : (silent + 1);
+		if (silent >= kSilentChecks) {
+			silent = 0;
+			auto changed = options;
+			changed.enabled = true;
+			Apply(changed);
+			if (const auto window = Core::App().activePrimaryWindow()) {
+				window->showToast(u"Telegram did not answer, so xogram "
+					"turned on the bypass of blocking."_q);
+			}
+		}
+	});
+	watch->callEach(kSilentCheckEach);
 }
 
 Stats CurrentStats() {
