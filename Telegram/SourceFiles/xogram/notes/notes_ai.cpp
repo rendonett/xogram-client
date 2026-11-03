@@ -9,6 +9,7 @@
 #include <QtCore/QSaveFile>
 #include <QtCore/QUrl>
 #include <QtNetwork/QNetworkAccessManager>
+#include <QtNetwork/QHttpMultiPart>
 #include <QtNetwork/QNetworkProxy>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
@@ -83,6 +84,35 @@ void Load() {
 			proxy.password()));
 	}
 	return result;
+}
+
+struct SpeechEndpoint {
+	QString provider;
+	QString model;
+};
+
+[[nodiscard]] std::optional<SpeechEndpoint> FindSpeechEndpoint() {
+	const auto modelFor = [](const QString &id) -> QString {
+		if (id == u"groq"_q) {
+			return u"whisper-large-v3-turbo"_q;
+		} else if (id == u"openai"_q || id == u"custom"_q) {
+			return u"whisper-1"_q;
+		} else if (id == u"mistral"_q) {
+			return u"voxtral-mini-latest"_q;
+		}
+		return QString();
+	};
+	const auto usable = [&](const QString &id) {
+		return !modelFor(id).isEmpty()
+			&& (!KeyFor(id).isEmpty() || id == u"custom"_q);
+	};
+	const auto current = CurrentConfig().provider;
+	for (const auto &id : { current, u"groq"_q, u"openai"_q, u"mistral"_q }) {
+		if (usable(id)) {
+			return SpeechEndpoint{ id, modelFor(id) };
+		}
+	}
+	return std::nullopt;
 }
 
 [[nodiscard]] QNetworkRequest MakeRequest(
@@ -356,6 +386,65 @@ void Engine::send(const QString &text) {
 		return;
 	}
 	request();
+}
+
+bool CanTranscribe() {
+	return FindSpeechEndpoint().has_value();
+}
+
+void Transcribe(
+		QByteArray audio,
+		QString fileName,
+		Fn<void(QString text, QString error)> done) {
+	const auto endpoint = FindSpeechEndpoint();
+	if (!endpoint) {
+		done(QString(), u"Transcription needs a key of Groq (free), OpenAI "
+			"or Mistral, or your own Whisper server, in the AI settings."_q);
+		return;
+	}
+	const auto &provider = FindProvider(endpoint->provider);
+	auto request = MakeRequest(provider, u"/audio/transcriptions"_q);
+	request.setHeader(QNetworkRequest::ContentTypeHeader, QVariant());
+	const auto multipart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+	auto model = QHttpPart();
+	model.setHeader(
+		QNetworkRequest::ContentDispositionHeader,
+		u"form-data; name=\"model\""_q);
+	model.setBody(endpoint->model.toUtf8());
+	multipart->append(model);
+	auto file = QHttpPart();
+	file.setHeader(
+		QNetworkRequest::ContentDispositionHeader,
+		u"form-data; name=\"file\"; filename=\"%1\""_q.arg(fileName));
+	file.setHeader(
+		QNetworkRequest::ContentTypeHeader,
+		u"application/octet-stream"_q);
+	file.setBody(audio);
+	multipart->append(file);
+	const auto manager = CreateManager().release();
+	const auto reply = manager->post(request, multipart);
+	multipart->setParent(reply);
+	QObject::connect(reply, &QNetworkReply::finished, [=] {
+		const auto body = reply->readAll();
+		const auto status = reply->attribute(
+			QNetworkRequest::HttpStatusCodeAttribute).toInt();
+		const auto object = QJsonDocument::fromJson(body).object();
+		reply->deleteLater();
+		manager->deleteLater();
+		const auto text = object.value(u"text"_q).toString().trimmed();
+		if (status == 200 && !text.isEmpty()) {
+			done(text, QString());
+			return;
+		}
+		auto error = object.value(u"error"_q).toObject()
+			.value(u"message"_q).toString();
+		if (error.isEmpty()) {
+			error = (status == 200)
+				? u"Nothing was heard."_q
+				: u"%1 answered %2."_q.arg(provider.title).arg(status);
+		}
+		done(QString(), error);
+	});
 }
 
 void Engine::stop() {

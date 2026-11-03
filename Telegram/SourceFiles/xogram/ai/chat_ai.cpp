@@ -6,6 +6,7 @@
 
 #include "base/unixtime.h"
 #include "data/data_document.h"
+#include "data/data_file_origin.h"
 #include "data/data_forum_topic.h"
 #include "data/data_media_types.h"
 #include "data/data_peer.h"
@@ -29,6 +30,8 @@
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 
+#include <QtCore/QDir>
+#include <QtCore/QFileInfo>
 #include <QtCore/QLocale>
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
@@ -332,6 +335,65 @@ void Ask(
 	});
 }
 
+void ShowTranscript(
+		not_null<Window::SessionController*> controller,
+		not_null<DocumentData*> document,
+		FullMsgId itemId) {
+	const auto status = std::make_shared<rpl::variable<QString>>(
+		u"Getting the sound…"_q);
+	const auto result = std::make_shared<QString>();
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(u"Transcript"_q));
+		box->setWidth(st::boxWideWidth);
+		const auto label = box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			status->value(),
+			st::boxLabel));
+		label->setSelectable(true);
+		box->addButton(rpl::single(u"Copy"_q), [=] {
+			QGuiApplication::clipboard()->setText(*result);
+			box->uiShow()->showToast(u"Copied."_q);
+		});
+		box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
+	}));
+	const auto name = document->filename().isEmpty()
+		? (document->isVideoMessage() ? u"round.mp4"_q : u"voice.ogg"_q)
+		: document->filename();
+	const auto send = [=](QString path) {
+		auto file = QFile(path);
+		if (!file.open(QIODevice::ReadOnly)) {
+			*status = u"Could not read the file."_q;
+			return;
+		}
+		*status = u"Listening…"_q;
+		Ai::Transcribe(file.readAll(), name, [=](QString text, QString error) {
+			*result = text;
+			*status = error.isEmpty() ? text : error;
+		});
+	};
+	const auto local = document->filepath(true);
+	if (!local.isEmpty()) {
+		send(local);
+		return;
+	}
+	const auto path = QDir::temp().filePath(
+		u"xogram-transcribe-%1-%2"_q.arg(document->id).arg(name));
+	QFile::remove(path);
+	document->save(Data::FileOriginMessage(itemId), path);
+	const auto lifetime = std::make_shared<rpl::lifetime>();
+	const auto check = [=] {
+		if (document->loading()
+			|| QFileInfo(path).size() != document->size) {
+			return;
+		}
+		lifetime->destroy();
+		send(path);
+	};
+	document->session().downloaderTaskFinished(
+	) | rpl::on_next(check, *lifetime);
+	crl::on_main(check);
+}
+
 [[nodiscard]] QString Rewrite(const QString &how, const QString &text) {
 	return u"%1\n\nMessage:\n%2"_q.arg(how, text);
 }
@@ -372,6 +434,20 @@ void FillMessageMenu(
 	const auto weak = base::make_weak(controller.get());
 	const auto id = item->fullId();
 	const auto session = &item->history()->session();
+	const auto media = item->media();
+	const auto document = media ? media->document() : nullptr;
+	if (document
+		&& (document->isVoiceMessage()
+			|| document->isVideoMessage()
+			|| document->isAudioFile()
+			|| document->isVideoFile())
+		&& document->size < 25 * 1024 * 1024) {
+		menu->addAction(u"AI: transcribe"_q, [=] {
+			if (const auto strong = weak.get()) {
+				ShowTranscript(strong, document, id);
+			}
+		}, &st::menuIconTranslate);
+	}
 	if (!text.trimmed().isEmpty()) {
 		menu->addAction(u"AI: translate and explain"_q, [=] {
 			if (const auto strong = weak.get()) {

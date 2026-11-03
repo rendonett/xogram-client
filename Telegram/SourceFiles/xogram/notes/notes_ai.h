@@ -49,6 +49,15 @@ void SaveConfig();
 [[nodiscard]] QString BaseUrlFor(const QString &provider);
 [[nodiscard]] bool Ready(); // the selected provider can be used
 
+// Speech to text through a Whisper-like endpoint: the chosen provider if
+// it has one (Groq, OpenAI, Mistral, your own server), else a saved Groq
+// or OpenAI key.
+[[nodiscard]] bool CanTranscribe();
+void Transcribe(
+	QByteArray audio,
+	QString fileName,
+	Fn<void(QString text, QString error)> done);
+
 struct ToolCall {
 	QString id;
 	QString name;
