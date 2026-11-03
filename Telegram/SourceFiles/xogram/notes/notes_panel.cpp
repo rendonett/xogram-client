@@ -2101,7 +2101,9 @@ private:
 
 };
 
-void SettingsBox(not_null<Ui::GenericBox*> box) {
+void SettingsBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller) {
 	box->setTitle(rpl::single(u"Notes settings"_q));
 	box->setWidth(st::boxWideWidth);
 	const auto content = box->verticalLayout();
@@ -2198,6 +2200,26 @@ void SettingsBox(not_null<Ui::GenericBox*> box) {
 	Ui::AddSkip(content);
 	const auto folder = content->lifetime().make_state<rpl::variable<QString>>(
 		Folder());
+	Ui::AddSubsectionTitle(content, rpl::single(u"Sync"_q));
+	{
+		const auto sync = ::Settings::AddButtonWithIcon(
+			content,
+			rpl::single(u"The same notes on all computers"_q),
+			st::settingsButtonNoIcon);
+		sync->toggleOn(rpl::single(SyncEnabled()));
+		sync->toggledChanges() | rpl::on_next([=](bool enabled) {
+			SetSyncEnabled(controller, enabled);
+		}, sync->lifetime());
+		Ui::AddSkip(content);
+		Ui::AddDividerText(
+			content,
+			rpl::single(u"Through Saved Messages: after changes a fresh pack "
+				"of the notes goes there (the older one is removed), and a "
+				"newer pack from another computer is merged in, the newer "
+				"copy of a file winning; replaced ones are kept in "
+				".xogram/replaced. Turn it on on each computer."_q));
+		Ui::AddSkip(content);
+	}
 	Ui::AddSubsectionTitle(content, rpl::single(u"Folder"_q));
 	::Settings::AddButtonWithLabel(
 		content,
@@ -3453,7 +3475,7 @@ Panel::Panel(
 	_suggest.create(this);
 	_suggest->chosen = [=](QString title) { insertSuggestion(title); };
 	_settings->setClickedCallback([=] {
-		_controller->show(Box(SettingsBox));
+		_controller->show(Box(SettingsBox, _controller));
 	});
 	_close->setClickedCallback([] { SetShown(false); });
 
@@ -3622,6 +3644,7 @@ Panel::Panel(
 		_ai->showPlugins(plugins);
 	}, lifetime());
 	Xogram::Tour::MaybeShow(_controller);
+	StartSync(_controller);
 
 
 

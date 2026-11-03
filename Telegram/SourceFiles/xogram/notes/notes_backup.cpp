@@ -10,6 +10,12 @@
 #include "api/api_common.h"
 #include "apiwrap.h"
 #include "base/unixtime.h"
+#include "settings.h"
+#include "data/data_user.h"
+#include "data/data_histories.h"
+#include "base/timer.h"
+#include "base/random.h"
+#include "base/call_delayed.h"
 #include "base/zlib_help.h"
 #include "data/data_document.h"
 #include "data/data_file_origin.h"
@@ -35,6 +41,8 @@
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 
+#include <QtCore/QCryptographicHash>
+#include <QtCore/QSysInfo>
 #include <QtCore/QDir>
 #include <QtCore/QDirIterator>
 #include <QtCore/QFileInfo>
@@ -448,6 +456,327 @@ void Download(
 
 } // namespace
 
+
+
+namespace {
+
+constexpr auto kSyncTag = "#xogram_notes_sync";
+constexpr auto kSyncEach = crl::time(2 * 60 * 1000);
+constexpr auto kSyncFirst = crl::time(20 * 1000);
+constexpr auto kSyncCleanupDelay = crl::time(60 * 1000);
+
+struct SyncState {
+	bool loaded = false;
+	bool enabled = false;
+	QString device;
+	TimeId applied = 0; // the newest pack already in the folder
+	QString fingerprint; // the folder when last packed or merged
+	bool busy = false;
+	base::weak_ptr<Window::SessionController> controller;
+	std::unique_ptr<base::Timer> timer;
+};
+
+[[nodiscard]] QString SyncPath() {
+	return cWorkingDir() + u"xogram/notes_sync.json"_q;
+}
+
+[[nodiscard]] SyncState &Sync() {
+	static auto result = SyncState();
+	if (!result.loaded) {
+		result.loaded = true;
+		auto file = QFile(SyncPath());
+		if (file.open(QIODevice::ReadOnly)) {
+			const auto o = QJsonDocument::fromJson(file.readAll()).object();
+			result.enabled = o.value(u"enabled"_q).toBool();
+			result.device = o.value(u"device"_q).toString();
+			result.applied = TimeId(o.value(u"applied"_q).toDouble());
+			result.fingerprint = o.value(u"fingerprint"_q).toString();
+		}
+		if (result.device.isEmpty()) {
+			result.device = QString::number(
+				base::RandomValue<uint32>(),
+				16);
+		}
+	}
+	return result;
+}
+
+void SaveSync() {
+	const auto &s = Sync();
+	QDir().mkpath(cWorkingDir() + u"xogram"_q);
+	auto file = QSaveFile(SyncPath());
+	if (file.open(QIODevice::WriteOnly)) {
+		file.write(QJsonDocument(QJsonObject{
+			{ u"enabled"_q, s.enabled },
+			{ u"device"_q, s.device },
+			{ u"applied"_q, double(s.applied) },
+			{ u"fingerprint"_q, s.fingerprint },
+		}).toJson());
+		file.commit();
+	}
+}
+
+// Sizes and times of the notes, to see that something changed.
+[[nodiscard]] QString Fingerprint(const QString &root) {
+	auto hash = QCryptographicHash(QCryptographicHash::Sha1);
+	const auto base = QDir(root);
+	auto it = QDirIterator(
+		root,
+		QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot,
+		QDirIterator::Subdirectories);
+	auto entries = QStringList();
+	while (it.hasNext()) {
+		const auto path = it.next();
+		const auto rel = base.relativeFilePath(path);
+		if (rel.startsWith(u".xogram/"_q)
+			|| rel.startsWith(u".git/"_q)
+			|| rel.startsWith(u".trash/"_q)) {
+			continue;
+		}
+		const auto info = QFileInfo(path);
+		entries.push_back(u"%1|%2|%3"_q.arg(rel).arg(info.size()).arg(
+			info.lastModified().toSecsSinceEpoch()));
+	}
+	entries.sort();
+	hash.addData(entries.join('\n').toUtf8());
+	return QString::fromLatin1(hash.result().toHex());
+}
+
+struct SyncPack {
+	FullMsgId id;
+	TimeId date = 0;
+	QString device;
+	DocumentData *document = nullptr;
+};
+
+void FindPacks(
+		not_null<Main::Session*> session,
+		Fn<void(std::vector<SyncPack>)> done) {
+	const auto peer = session->user();
+	using Flag = MTPmessages_Search::Flag;
+	session->api().request(MTPmessages_Search(
+		MTP_flags(Flag()),
+		peer->input(),
+		MTP_string(QString::fromLatin1(kSyncTag)),
+		MTP_inputPeerEmpty(),
+		MTP_inputPeerEmpty(),
+		MTPVector<MTPReaction>(),
+		MTP_int(0), // top_msg_id
+		MTP_inputMessagesFilterDocument(),
+		MTP_int(0), // min_date
+		MTP_int(0), // max_date
+		MTP_int(0), // offset_id
+		MTP_int(0), // add_offset
+		MTP_int(20),
+		MTP_int(0), // max_id
+		MTP_int(0), // min_id
+		MTP_long(0) // hash
+	)).done([=](const MTPmessages_Messages &result) {
+		auto packs = std::vector<SyncPack>();
+		const auto take = [&](const auto &data) {
+			session->data().processUsers(data.vusers());
+			session->data().processChats(data.vchats());
+			for (const auto &message : data.vmessages().v) {
+				const auto item = session->data().addNewMessage(
+					message,
+					MessageFlags(),
+					NewMessageType::Existing);
+				const auto media = item ? item->media() : nullptr;
+				const auto document = media ? media->document() : nullptr;
+				const auto text = item ? item->originalText().text : QString();
+				if (!document || !text.contains(
+						QString::fromLatin1(kSyncTag))) {
+					continue;
+				}
+				packs.push_back({
+					.id = item->fullId(),
+					.date = item->date(),
+					.device = text.section(u"device:"_q, 1).section(' ', 0, 0)
+						.trimmed(),
+					.document = document,
+				});
+			}
+		};
+		result.match([&](const MTPDmessages_messagesNotModified &) {
+		}, [&](const auto &data) {
+			take(data);
+		});
+		ranges::sort(packs, ranges::greater(), &SyncPack::date);
+		done(std::move(packs));
+	}).fail([=] {
+		done({});
+	}).send();
+}
+
+void SyncTick();
+
+void MergePack(const SyncPack &pack) {
+	auto &s = Sync();
+	const auto controller = s.controller.get();
+	if (!controller) {
+		s.busy = false;
+		return;
+	}
+	const auto document = pack.document;
+	const auto path = QDir(TmpDir()).filePath(u"sync-"_q
+		+ QString::number(document->id));
+	QFile::remove(path);
+	document->save(Data::FileOriginMessage(pack.id), path);
+	const auto lifetime = std::make_shared<rpl::lifetime>();
+	const auto date = pack.date;
+	const auto check = [=] {
+		if (document->loading()
+			|| QFileInfo(path).size() != document->size) {
+			return;
+		}
+		lifetime->destroy();
+		auto file = QFile(path);
+		const auto data = file.open(QIODevice::ReadOnly)
+			? file.readAll()
+			: QByteArray();
+		file.close();
+		QFile::remove(path);
+		const auto root = Folder();
+		crl::async([=] {
+			const auto result = RestoreZip(data, root);
+			const auto fingerprint = Fingerprint(root);
+			crl::on_main([=] {
+				auto &s = Sync();
+				s.busy = false;
+				if (!result.error.isEmpty()) {
+					return;
+				}
+				s.applied = date;
+				s.fingerprint = fingerprint;
+				SaveSync();
+				NotifyFolderChanged();
+				if (result.added || result.updated) {
+					if (const auto strong = s.controller.get()) {
+						strong->showToast(u"Notes synced: %1 new, %2 updated."_q
+							.arg(result.added)
+							.arg(result.updated));
+					}
+				}
+			});
+		});
+	};
+	document->session().downloaderTaskFinished(
+	) | rpl::on_next(check, *lifetime);
+	crl::on_main(check);
+}
+
+void CleanupPacks(not_null<Main::Session*> session) {
+	FindPacks(session, [=](std::vector<SyncPack> packs) {
+		if (packs.size() < 2) {
+			return;
+		}
+		auto old = MessageIdsList();
+		for (auto i = 1; i < int(packs.size()); ++i) {
+			old.push_back(packs[i].id);
+		}
+		session->data().histories().deleteMessages(old, true);
+	});
+}
+
+void UploadPack(const QString &fingerprint) {
+	auto &s = Sync();
+	const auto root = Folder();
+	const auto device = s.device;
+	crl::async([=] {
+		auto built = BuildZip(root, false);
+		crl::on_main([=, data = std::move(built.data), files = built.files] {
+			auto &s = Sync();
+			const auto controller = s.controller.get();
+			if (!controller || data.isEmpty()) {
+				s.busy = false;
+				return;
+			}
+			const auto path = QDir(TmpDir()).filePath(u"xogram-notes-sync.zip"_q);
+			auto file = QSaveFile(path);
+			if (!file.open(QIODevice::WriteOnly)
+				|| file.write(data) != data.size()
+				|| !file.commit()) {
+				s.busy = false;
+				return;
+			}
+			Send(controller, path, u"📓 xogram notes sync · %1 · %2 files\n%3 "
+				"device:%4"_q.arg(
+					QSysInfo::machineHostName(),
+					QString::number(files),
+					QString::fromLatin1(kSyncTag),
+					device));
+			s.fingerprint = fingerprint;
+			s.applied = base::unixtime::now();
+			s.busy = false;
+			SaveSync();
+			const auto session = &controller->session();
+			base::call_delayed(kSyncCleanupDelay, controller, [=] {
+				CleanupPacks(session);
+			});
+		});
+	});
+}
+
+void SyncTick() {
+	auto &s = Sync();
+	const auto controller = s.controller.get();
+	if (!s.enabled || s.busy || !controller) {
+		return;
+	}
+	s.busy = true;
+	FindPacks(&controller->session(), [=](std::vector<SyncPack> packs) {
+		auto &s = Sync();
+		if (!packs.empty()
+			&& packs.front().date > s.applied
+			&& packs.front().device != s.device) {
+			MergePack(packs.front());
+			return;
+		}
+		const auto root = Folder();
+		crl::async([=] {
+			const auto fingerprint = Fingerprint(root);
+			crl::on_main([=] {
+				auto &s = Sync();
+				if (fingerprint != s.fingerprint) {
+					UploadPack(fingerprint);
+				} else {
+					s.busy = false;
+				}
+			});
+		});
+	});
+}
+
+} // namespace
+
+bool SyncEnabled() {
+	return Sync().enabled;
+}
+
+void SetSyncEnabled(
+		not_null<Window::SessionController*> controller,
+		bool enabled) {
+	auto &s = Sync();
+	s.enabled = enabled;
+	if (enabled) {
+		s.fingerprint = QString(); // the first pass sends the folder
+	}
+	SaveSync();
+	StartSync(controller);
+	if (enabled) {
+		SyncTick();
+	}
+}
+
+void StartSync(not_null<Window::SessionController*> controller) {
+	auto &s = Sync();
+	s.controller = base::make_weak(controller);
+	if (!s.timer) {
+		s.timer = std::make_unique<base::Timer>([] { SyncTick(); });
+		s.timer->callEach(kSyncEach);
+		base::call_delayed(kSyncFirst, controller, [] { SyncTick(); });
+	}
+}
 
 void ShowBackupBox(not_null<Window::SessionController*> controller) {
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {

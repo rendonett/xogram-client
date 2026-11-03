@@ -20,6 +20,15 @@ namespace Xogram::Notes {
 // "xogram-notes-<date>.zip", or ".xonotes" when sealed with a password.
 void ShowBackupBox(not_null<Window::SessionController*> controller);
 
+// The same notes on every computer through Saved Messages: after changes
+// a fresh pack goes there (older packs are removed), a newer pack from
+// another computer is merged in, the newer copy of a file winning.
+[[nodiscard]] bool SyncEnabled();
+void SetSyncEnabled(
+	not_null<Window::SessionController*> controller,
+	bool enabled);
+void StartSync(not_null<Window::SessionController*> controller);
+
 // "Restore notes from this backup" on such a file: new files are added,
 // changed ones replaced if the backup's copy is newer (the replaced ones
 // are kept in .xogram/replaced), newer local files stay.
