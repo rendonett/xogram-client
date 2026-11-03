@@ -112,6 +112,8 @@ set(xogram_files
         xogram/tour.h
         xogram/xogram_branding.cpp
         xogram/xogram_branding.h
+        xogram/ai/ai_translator.cpp
+        xogram/ai/ai_translator.h
         xogram/ai/chat_ai.cpp
         xogram/ai/chat_ai.h
         xogram/editor/animation.cpp

@@ -17,6 +17,7 @@
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QString>
 #include <QtNetwork/QNetworkReply>
+#include "xogram/ai/ai_translator.h"
 
 // todo: expose available languages from current translator and use in `ChooseTranslateToBox`
 
@@ -29,6 +30,8 @@ BaseTranslator *translatorForProvider(TranslationProvider provider) {
 		return &YandexTranslator::instance();
 	case TranslationProvider::Google:
 		return &GoogleTranslator::instance();
+	case TranslationProvider::Ai:
+		return &Xogram::ChatAi::AiTranslator::instance();
 	case TranslationProvider::Telegram:
 	case TranslationProvider::Native:
 		return nullptr;
