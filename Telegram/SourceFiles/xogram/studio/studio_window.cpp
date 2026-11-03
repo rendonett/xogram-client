@@ -5,6 +5,8 @@
 #include "xogram/studio/studio_window.h"
 
 #include "xogram/studio/studio_select.h"
+#include "xogram/studio/studio_timeline.h"
+#include "media/media_video_encode.h"
 
 #include "core/application.h"
 #include "core/file_utilities.h"
@@ -274,6 +276,8 @@ private:
 	void selectTool(Tool tool);
 	void settingsChanged();
 	void applyStyle();
+	void setAnimationMode(bool on);
+	void exportAnimation();
 	void syncStyle();
 	void refreshPanels();
 	void showTab(int index);
@@ -317,6 +321,7 @@ private:
 	Toolbox *_toolbox = nullptr;
 	Canvas *_canvas = nullptr;
 	ColorDock *_color = nullptr;
+	Timeline *_timeline = nullptr;
 	int _styleOf = 0; // the text layer the options show
 	std::vector<TextButton*> _tabs;
 	LayersDock *_layers = nullptr;
@@ -372,6 +377,11 @@ Window::Window(OpenArgs args)
 			_toolbox->refresh();
 		});
 	_canvas = Ui::CreateChild<Canvas>(this, &_settings);
+	_timeline = Ui::CreateChild<Timeline>(
+		this,
+		[=] { return _document.get(); },
+		[=] { exportAnimation(); });
+	_timeline->hide();
 	_options->setStyleCallback([=] { applyStyle(); });
 	_options->setTransformCallback([=](TransformAction action) {
 		_canvas->transformAction(action);
@@ -519,6 +529,7 @@ void Window::setDocument(std::unique_ptr<Document> document) {
 	}, _documentLifetime);
 	refreshPanels();
 	updateTitle();
+	layout();
 }
 
 void Window::updateTitle() {
@@ -534,6 +545,8 @@ void Window::updateTitle() {
 }
 
 void Window::refreshPanels() {
+	_timeline->stop();
+	_timeline->refresh();
 	_layers->refresh();
 	_history->refresh();
 	if (_tab == 2) {
@@ -665,9 +678,13 @@ void Window::layout() {
 	_options->setVisible(!_panelsHidden);
 	const auto top = menu + (_panelsHidden ? 0 : options);
 	const auto bottom = height() - status;
+	const auto animation = _document && _document->animation().on;
+	const auto strip = animation ? Px(124) : 0;
 	_toolbox->setGeometry(0, top, tools, bottom - top);
 	_toolbox->setVisible(!_panelsHidden);
-	_canvas->setGeometry(tools, top, width() - tools - dock, bottom - top);
+	_canvas->setGeometry(tools, top, width() - tools - dock, bottom - top - strip);
+	_timeline->setGeometry(tools, bottom - strip, width() - tools - dock, strip);
+	_timeline->setVisible(animation);
 	const auto dockX = width() - dock;
 	const auto colorHeight = _color->heightForWidth(dock);
 	_color->setGeometry(dockX, top, dock, colorHeight);
@@ -851,6 +868,14 @@ void Window::showMenu(int index, QPoint at) {
 			showTab(_tab);
 			update();
 		});
+		_menu->addSeparator();
+		const auto animation = _document->animation().on;
+		add(animation ? u"Leave the animation"_q : u"Animation, frame by frame"_q, QString(), [=] {
+			setAnimationMode(!animation);
+		});
+		if (animation) {
+			add(u"Export the animation…"_q, QString(), [=] { exportAnimation(); });
+		}
 		break;
 	}
 	(void)document;
@@ -963,6 +988,72 @@ void Window::exportPicture() {
 			if (!image.save(path, nullptr, 95)) {
 				QMessageBox::warning(this, u"xogram Studio"_q, u"Could not export the picture."_q);
 			}
+		}));
+}
+
+void Window::setAnimationMode(bool on) {
+	auto value = _document->animation();
+	value.on = on;
+	_document->setAnimation(value);
+	if (on && _document->layers().size() < 2) {
+		_document->addLayer(QString());
+	}
+	_timeline->refresh();
+	layout();
+	update();
+}
+
+void Window::exportAnimation() {
+	const auto frames = _document->frames();
+	if (frames.empty()) {
+		return;
+	}
+	FileDialog::GetWritePath(
+		this,
+		u"Export the animation"_q,
+		u"WebM video, with transparency (*.webm);;PNG frames (*.png)"_q,
+		QDir::home().filePath((_args.title.isEmpty() ? u"animation"_q : _args.title) + u".webm"_q),
+		crl::guard(this, [=](QString &&path) {
+			if (path.isEmpty()) {
+				return;
+			}
+			auto images = std::vector<QImage>();
+			for (const auto index : frames) {
+				images.push_back(_document->frameImage(index));
+			}
+			if (path.toLower().endsWith(u".png"_q)) {
+				const auto base = path.left(path.size() - 4);
+				for (auto i = 0; i != int(images.size()); ++i) {
+					images[i].save(u"%1_%2.png"_q.arg(base).arg(i + 1, 3, 10, QChar('0')));
+				}
+				return;
+			}
+			if (!path.toLower().endsWith(u".webm"_q)) {
+				path += u".webm"_q;
+			}
+			const auto fps = double(_document->animation().fps);
+			setCursor(Qt::BusyCursor);
+			crl::async([=, images = std::move(images)] {
+				const auto result = Media::Encode::RunFramesWebmSticker(
+					images,
+					fps,
+					std::numeric_limits<int64>::max());
+				auto saved = false;
+				if (!result.empty()) {
+					auto file = QFile(path);
+					saved = file.open(QIODevice::WriteOnly)
+						&& (file.write(result.bytes) == result.bytes.size());
+				}
+				crl::on_main(this, [=] {
+					unsetCursor();
+					if (!saved) {
+						QMessageBox::warning(
+							this,
+							u"xogram Studio"_q,
+							u"Could not export the animation."_q);
+					}
+				});
+			});
 		}));
 }
 
@@ -1211,6 +1302,23 @@ bool Window::handleKey(QKeyEvent *e, bool press) {
 		case Qt::Key_Enter:
 			if (_canvas->transforming()) {
 				_canvas->transformAction(TransformAction::Apply);
+				return true;
+			} else if (_document->animation().on) {
+				_timeline->togglePlay();
+				return true;
+			}
+			return false;
+		case Qt::Key_Comma:
+		case Qt::Key_Period:
+			if (_document->animation().on) {
+				const auto frames = _document->frames();
+				const auto i = ranges::find(frames, _document->activeIndex());
+				if (i != end(frames)) {
+					const auto at = int(i - begin(frames))
+						+ ((key == Qt::Key_Period) ? 1 : -1);
+					const auto count = int(frames.size());
+					_document->setActive(frames[(at + count) % count]);
+				}
 				return true;
 			}
 			return false;

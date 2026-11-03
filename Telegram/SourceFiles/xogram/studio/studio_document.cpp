@@ -1128,10 +1128,57 @@ void Document::pushPixels(
 	});
 }
 
+void Document::setAnimation(Animation value) {
+	if (_animation == value) {
+		return;
+	}
+	_animation = value;
+	if (!value.on) {
+		_shownFrame = std::nullopt;
+	}
+	_repaints.fire(QRect());
+}
+
+void Document::setShownFrame(std::optional<int> layerIndex) {
+	if (_shownFrame != layerIndex) {
+		_shownFrame = layerIndex;
+		_repaints.fire(QRect());
+	}
+}
+
+std::vector<int> Document::frames() const {
+	auto result = std::vector<int>();
+	const auto from = (_animation.background && _layers.size() > 1) ? 1 : 0;
+	for (auto i = from; i < int(_layers.size()); ++i) {
+		result.push_back(i);
+	}
+	return result;
+}
+
+QImage Document::frameImage(int layerIndex) const {
+	auto result = Blank(_size);
+	compositeFrame(result, rect(), nullptr, layerIndex, false);
+	return result;
+}
+
 void Document::composite(
 		QImage &target,
 		QRect rect,
 		const Overlay *overlay) const {
+	compositeFrame(
+		target,
+		rect,
+		overlay,
+		_animation.on ? _shownFrame.value_or(_active) : std::optional<int>(),
+		_animation.on && _animation.onion && !_shownFrame);
+}
+
+void Document::compositeFrame(
+		QImage &target,
+		QRect rect,
+		const Overlay *overlay,
+		std::optional<int> frame,
+		bool onion) const {
 	rect = rect.intersected(this->rect());
 	if (rect.isEmpty()) {
 		return;
@@ -1139,10 +1186,43 @@ void Document::composite(
 	auto p = QPainter(&target);
 	p.setCompositionMode(QPainter::CompositionMode_Source);
 	p.fillRect(rect, Qt::transparent);
+	const auto order = frame ? frames() : std::vector<int>();
+	const auto position = [&](int index) {
+		const auto i = ranges::find(order, index);
+		return (i == end(order)) ? -1 : int(i - begin(order));
+	};
+	const auto current = frame ? position(*frame) : -1;
 	for (auto i = 0; i != int(_layers.size()); ++i) {
 		const auto &layer = _layers[i];
 		if (!layer.visible || layer.opacity <= 0.) {
 			continue;
+		}
+		if (frame && i != *frame) {
+			const auto at = position(i);
+			if (at < 0) {
+				// The background.
+			} else if (!onion || current < 0) {
+				continue;
+			} else {
+				const auto distance = at - current;
+				if (distance < -2 || distance > 1 || !distance) {
+					continue;
+				}
+				// The neighbours: earlier red, later green.
+				auto temp = layer.image.copy(rect);
+				{
+					auto q = QPainter(&temp);
+					q.setCompositionMode(QPainter::CompositionMode_SourceAtop);
+					q.setOpacity(0.5);
+					q.fillRect(temp.rect(), (distance < 0)
+						? QColor(230, 60, 60)
+						: QColor(40, 170, 90));
+				}
+				p.setOpacity((distance == -1 || distance == 1) ? 0.3 : 0.14);
+				p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+				p.drawImage(rect.topLeft(), temp);
+				continue;
+			}
 		}
 		const auto special = overlay && (i == _active);
 		const auto masked = !layer.mask.isNull()
@@ -1379,6 +1459,13 @@ bool Document::saveOra(const QString &path) const {
 		xml.writeAttribute(u"version"_q, u"0.0.3"_q);
 		xml.writeAttribute(u"w"_q, QString::number(_size.width()));
 		xml.writeAttribute(u"h"_q, QString::number(_size.height()));
+		if (_animation.on) {
+			xml.writeAttribute(
+				u"xogram-animation"_q,
+				u"%1,%2,%3"_q.arg(_animation.fps).arg(
+					_animation.onion ? 1 : 0).arg(
+					_animation.background ? 1 : 0));
+		}
 		xml.writeStartElement(u"stack"_q);
 		for (auto i = int(_layers.size()) - 1; i >= 0; --i) {
 			const auto &layer = _layers[i];
@@ -1489,6 +1576,7 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 	};
 	auto entries = std::vector<Entry>();
 	auto size = QSize();
+	auto animation = Animation();
 	auto xml = QXmlStreamReader(stack);
 	while (!xml.atEnd()) {
 		if (!xml.readNextStartElement()) {
@@ -1499,6 +1587,16 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 			size = QSize(
 				attributes.value(u"w"_q).toInt(),
 				attributes.value(u"h"_q).toInt());
+			const auto parts = attributes.value(
+				u"xogram-animation"_q).toString().split(',');
+			if (parts.size() == 3) {
+				animation = Animation{
+					.on = true,
+					.fps = std::clamp(parts[0].toInt(), 1, 60),
+					.onion = (parts[1] == u"1"_q),
+					.background = (parts[2] == u"1"_q),
+				};
+			}
 		} else if (xml.name() == u"layer"_q) {
 			entries.push_back({
 				.name = attributes.value(u"name"_q).toString(),
@@ -1580,6 +1678,7 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 		result->_layers.push_back(std::move(layer));
 	}
 	result->_active = int(result->_layers.size()) - 1;
+	result->_animation = animation;
 	result->markSaved();
 	return result;
 }

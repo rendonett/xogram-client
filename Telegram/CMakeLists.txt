@@ -143,6 +143,8 @@ set(xogram_files
         xogram/studio/studio_panels.h
         xogram/studio/studio_select.cpp
         xogram/studio/studio_select.h
+        xogram/studio/studio_timeline.cpp
+        xogram/studio/studio_timeline.h
         xogram/studio/studio_window.cpp
         xogram/studio/studio_window.h
         xogram/studio/studio_document.h

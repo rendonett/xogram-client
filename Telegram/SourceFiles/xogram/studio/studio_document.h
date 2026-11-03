@@ -137,6 +137,19 @@ struct PixelsChange {
 	QImage before;
 };
 
+// Frame by frame: every layer is a frame, the first one may stay under
+// all of them as the background.
+struct Animation {
+	bool on = false;
+	int fps = 12;
+	bool onion = true; // the neighbours show through, tinted
+	bool background = true;
+
+	friend inline bool operator==(
+		const Animation &,
+		const Animation &) = default;
+};
+
 class Document final {
 public:
 	Document(QSize size, QColor background);
@@ -235,6 +248,17 @@ public:
 
 	// Paints `rect` of the picture into `target` (document sized, cleared).
 	void composite(QImage &target, QRect rect, const Overlay *overlay) const;
+
+	[[nodiscard]] const Animation &animation() const {
+		return _animation;
+	}
+	void setAnimation(Animation value);
+	void setShownFrame(std::optional<int> layerIndex); // while playing
+	[[nodiscard]] std::optional<int> shownFrame() const {
+		return _shownFrame;
+	}
+	[[nodiscard]] std::vector<int> frames() const; // layer indices
+	[[nodiscard]] QImage frameImage(int layerIndex) const; // flattened
 	[[nodiscard]] QImage flatten() const;
 	[[nodiscard]] QImage thumbnail(
 		int layerIndex,
@@ -271,6 +295,12 @@ private:
 	};
 
 	void push(Step step);
+	void compositeFrame(
+		QImage &target,
+		QRect rect,
+		const Overlay *overlay,
+		std::optional<int> frame,
+		bool onion) const;
 	void applyVector(int layerId, const VectorState &state);
 	int addVectorLayer(QString name, VectorState state, const QString &what);
 	void structureChanged();
@@ -282,6 +312,8 @@ private:
 	int _nextId = 1;
 	bool _editMask = false;
 	int _lastVectorLayer = 0;
+	Animation _animation;
+	std::optional<int> _shownFrame;
 	QPainterPath _selection;
 	mutable QImage _coverage;
 	mutable QPainterPath _coverageOf;
