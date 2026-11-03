@@ -223,18 +223,22 @@ struct NewCanvas {
 	return QSize(width->value(), height->value());
 }
 
-[[nodiscard]] std::optional<QString> AskText(QWidget *parent) {
+[[nodiscard]] std::optional<QString> AskText(
+		QWidget *parent,
+		const QString &initial = QString()) {
 	auto dialog = QDialog(parent);
 	dialog.setWindowTitle(u"Text"_q);
 	dialog.setStyleSheet(DialogStyle());
 	auto layout = new QVBoxLayout(&dialog);
 	auto field = new QPlainTextEdit();
 	field->setMinimumSize(360, 120);
+	field->setPlainText(initial);
+	field->selectAll();
 	layout->addWidget(field);
 	auto buttons = new QHBoxLayout();
 	buttons->addStretch();
 	auto cancel = new QPushButton(u"Cancel"_q);
-	auto ok = new QPushButton(u"Add"_q);
+	auto ok = new QPushButton(initial.isEmpty() ? u"Add"_q : u"Save"_q);
 	ok->setObjectName(u"accent"_q);
 	buttons->addWidget(cancel);
 	buttons->addWidget(ok);
@@ -269,6 +273,8 @@ private:
 	void layout();
 	void selectTool(Tool tool);
 	void settingsChanged();
+	void applyTextStyle();
+	void syncTextStyle();
 	void refreshPanels();
 	void showTab(int index);
 	void showMenu(int index, QPoint at);
@@ -311,6 +317,7 @@ private:
 	Toolbox *_toolbox = nullptr;
 	Canvas *_canvas = nullptr;
 	ColorDock *_color = nullptr;
+	int _textStyleOf = 0; // the text layer the options show
 	std::vector<TextButton*> _tabs;
 	LayersDock *_layers = nullptr;
 	BrushesDock *_brushes = nullptr;
@@ -365,12 +372,14 @@ Window::Window(OpenArgs args)
 			_toolbox->refresh();
 		});
 	_canvas = Ui::CreateChild<Canvas>(this, &_settings);
+	_options->setTextStyleCallback([=] { applyTextStyle(); });
 	_options->setTransformCallback([=](TransformAction action) {
 		_canvas->transformAction(action);
 	});
 	_color = Ui::CreateChild<ColorDock>(this, [=](QColor color) {
 		_settings.primary = color;
 		_toolbox->refresh();
+		applyTextStyle();
 	});
 	_color->setColor(_settings.primary);
 	const auto tabs = std::array<QString, 4>{
@@ -506,6 +515,7 @@ void Window::setDocument(std::unique_ptr<Document> document) {
 	_canvas->setDocument(_document.get());
 	_document->layersChanged() | rpl::on_next([=] {
 		refreshPanels();
+		syncTextStyle();
 	}, _documentLifetime);
 	refreshPanels();
 	updateTitle();
@@ -535,6 +545,8 @@ void Window::refreshPanels() {
 
 void Window::selectTool(Tool tool) {
 	_settings.tool = tool;
+	_textStyleOf = 0;
+	syncTextStyle();
 	_options->rebuild();
 	_toolbox->refresh();
 	_canvas->toolChanged();
@@ -542,6 +554,7 @@ void Window::selectTool(Tool tool) {
 }
 
 void Window::settingsChanged() {
+	applyTextStyle();
 	_options->rebuild();
 	_toolbox->refresh();
 	_brushes->refresh();
@@ -553,6 +566,46 @@ void Window::setPrimary(QColor color) {
 	_color->setColor(color);
 	_color->remember(color);
 	_toolbox->refresh();
+	applyTextStyle();
+}
+
+void Window::applyTextStyle() {
+	const auto layer = _document ? _document->active() : nullptr;
+	if (_settings.tool != Tool::Text || !layer || !layer->text) {
+		return;
+	}
+	auto spec = *layer->text;
+	spec.family = _settings.textFamily;
+	spec.size = _settings.textSize;
+	spec.bold = _settings.textBold;
+	spec.italic = _settings.textItalic;
+	spec.align = _settings.textAlign;
+	spec.color = _settings.primary;
+	_document->setText(layer->id, spec, u"Text style"_q);
+}
+
+void Window::syncTextStyle() {
+	const auto layer = _document ? _document->active() : nullptr;
+	if (_settings.tool != Tool::Text
+		|| !layer
+		|| !layer->text
+		|| layer->id == _textStyleOf) {
+		return;
+	}
+	// The options show the chosen text, to change it.
+	_textStyleOf = layer->id;
+	const auto &spec = *layer->text;
+	_settings.textFamily = spec.family;
+	_settings.textSize = spec.size;
+	_settings.textBold = spec.bold;
+	_settings.textItalic = spec.italic;
+	_settings.textAlign = spec.align;
+	_settings.primary = spec.color;
+	crl::on_main(this, [=] {
+		_color->setColor(_settings.primary);
+		_options->rebuild();
+		_toolbox->refresh();
+	});
 }
 
 void Window::showTab(int index) {
@@ -1068,32 +1121,32 @@ void Window::turn(bool clockwise) {
 }
 
 void Window::addText(QPoint at) {
+	if (const auto id = _document->textLayerAt(at)) {
+		const auto index = _document->indexOf(id);
+		_document->setActive(index);
+		auto spec = *_document->layers()[index].text;
+		const auto text = AskText(this, spec.text);
+		if (!text) {
+			return;
+		}
+		spec.text = *text;
+		_document->setText(id, spec, u"Edit text"_q);
+		return;
+	}
 	const auto text = AskText(this);
 	if (!text) {
 		return;
 	}
-	auto font = st::normalFont->f;
-	if (!_settings.textFamily.isEmpty()) {
-		font.setFamily(_settings.textFamily);
-	}
-	font.setPixelSize(int(std::round(_settings.textSize)));
-	font.setBold(_settings.textBold);
-	font.setItalic(_settings.textItalic);
-	auto image = QImage(_document->size(), QImage::Format_ARGB32_Premultiplied);
-	image.fill(Qt::transparent);
-	{
-		auto p = QPainter(&image);
-		p.setRenderHint(QPainter::TextAntialiasing);
-		p.setFont(font);
-		p.setPen(_settings.primary);
-		const auto metrics = QFontMetrics(font);
-		auto y = at.y() + metrics.ascent();
-		for (const auto &line : text->split('\n')) {
-			p.drawText(QPoint(at.x(), y), line);
-			y += metrics.lineSpacing();
-		}
-	}
-	_document->addLayer(u"Text: "_q + text->section('\n', 0, 0).left(24), image);
+	_textStyleOf = _document->addTextLayer({
+		.text = *text,
+		.family = _settings.textFamily,
+		.size = _settings.textSize,
+		.bold = _settings.textBold,
+		.italic = _settings.textItalic,
+		.color = _settings.primary,
+		.align = _settings.textAlign,
+		.transform = QTransform::fromTranslate(at.x(), at.y()),
+	});
 }
 
 bool Window::handleKey(QKeyEvent *e, bool press) {

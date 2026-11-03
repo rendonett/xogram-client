@@ -1381,6 +1381,20 @@ void Canvas::commitMove() {
 			p.drawImage(_floatingAt, _floatingMask);
 		}
 	}
+	const auto layer = _document->active();
+	if (layer && layer->text && _floatingWhole && !target.mask) {
+		// A text moves as text: it stays editable and sharp.
+		auto spec = *layer->text;
+		spec.transform *= QTransform::fromTranslate(offset.x(), offset.y());
+		changes.erase(changes.begin());
+		_document->setText(layer->id, spec, u"Move"_q, std::move(changes));
+		_floating = QImage();
+		_floatingMask = QImage();
+		_cutout = QImage();
+		_dirty = docRect;
+		update();
+		return;
+	}
 	const auto &selection = _document->selection();
 	_document->pushPixels(
 		std::move(changes),
@@ -1653,6 +1667,21 @@ void Canvas::commitTransform() {
 		p.setRenderHint(QPainter::Antialiasing);
 		p.setTransform(*matrix);
 		p.drawImage(t.maskShift, t.floatingMask);
+	}
+	const auto index = _document->indexOf(t.layerId);
+	const auto text = (index >= 0 && t.whole && !t.mask)
+		? _document->layers()[index].text
+		: std::nullopt;
+	if (text) {
+		auto spec = *text;
+		spec.transform = spec.transform
+			* QTransform::fromTranslate(-t.source.x(), -t.source.y())
+			* *matrix;
+		changes.erase(changes.begin());
+		_document->setText(t.layerId, spec, u"Transform"_q, std::move(changes));
+		_dirty = docRect;
+		update();
+		return;
 	}
 	const auto &selection = _document->selection();
 	_document->pushPixels(

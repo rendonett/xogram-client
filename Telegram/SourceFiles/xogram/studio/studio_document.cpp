@@ -8,6 +8,9 @@
 #include "xogram/studio/studio_select.h"
 
 #include <QtCore/QBuffer>
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
 #include <QtCore/QFile>
 #include <QtCore/QSaveFile>
 #include <QtCore/QXmlStreamReader>
@@ -62,6 +65,46 @@ void MultiplyByMask(QImage &image, QPoint at, const QImage &mask) {
 	result.fill(background);
 	auto p = QPainter(&result);
 	p.drawImage(0, 0, mask);
+	return result;
+}
+
+[[nodiscard]] QString SerializeText(const TextSpec &spec) {
+	const auto &m = spec.transform;
+	return QString::fromUtf8(QJsonDocument(QJsonObject{
+		{ u"text"_q, spec.text },
+		{ u"family"_q, spec.family },
+		{ u"size"_q, spec.size },
+		{ u"bold"_q, spec.bold },
+		{ u"italic"_q, spec.italic },
+		{ u"color"_q, spec.color.name(QColor::HexArgb) },
+		{ u"align"_q, spec.align },
+		{ u"transform"_q, QJsonArray{
+			m.m11(), m.m12(), m.m13(),
+			m.m21(), m.m22(), m.m23(),
+			m.m31(), m.m32(), m.m33() } },
+	}).toJson(QJsonDocument::Compact));
+}
+
+[[nodiscard]] std::optional<TextSpec> ParseText(const QString &value) {
+	const auto object = QJsonDocument::fromJson(value.toUtf8()).object();
+	if (object.isEmpty() || !object.contains(u"text"_q)) {
+		return std::nullopt;
+	}
+	auto result = TextSpec();
+	result.text = object.value(u"text"_q).toString();
+	result.family = object.value(u"family"_q).toString();
+	result.size = std::clamp(object.value(u"size"_q).toDouble(48.), 1., 2000.);
+	result.bold = object.value(u"bold"_q).toBool();
+	result.italic = object.value(u"italic"_q).toBool();
+	result.color = QColor(object.value(u"color"_q).toString());
+	result.align = std::clamp(object.value(u"align"_q).toInt(), 0, 2);
+	const auto m = object.value(u"transform"_q).toArray();
+	if (m.size() == 9) {
+		result.transform = QTransform(
+			m[0].toDouble(), m[1].toDouble(), m[2].toDouble(),
+			m[3].toDouble(), m[4].toDouble(), m[5].toDouble(),
+			m[6].toDouble(), m[7].toDouble(), m[8].toDouble());
+	}
 	return result;
 }
 
@@ -354,6 +397,175 @@ void Document::push(Step step) {
 	_layersChanged.fire({});
 }
 
+QFont TextFont(const TextSpec &spec) {
+	auto result = QFont();
+	if (!spec.family.isEmpty()) {
+		result.setFamily(spec.family);
+	}
+	result.setPixelSize(std::max(int(std::round(spec.size)), 1));
+	result.setBold(spec.bold);
+	result.setItalic(spec.italic);
+	return result;
+}
+
+[[nodiscard]] int TextFlags(const TextSpec &spec) {
+	return Qt::AlignTop | ((spec.align == 1)
+		? Qt::AlignHCenter
+		: (spec.align == 2)
+		? Qt::AlignRight
+		: Qt::AlignLeft);
+}
+
+QRectF TextLocalRect(const TextSpec &spec) {
+	const auto metrics = QFontMetricsF(TextFont(spec));
+	const auto text = spec.text.isEmpty() ? u" "_q : spec.text;
+	const auto rect = metrics.boundingRect(
+		QRectF(0., 0., 1e6, 1e6),
+		Qt::AlignLeft | Qt::AlignTop,
+		text);
+	return QRectF(0., 0., rect.width(), rect.height());
+}
+
+QRectF TextBounds(const TextSpec &spec) {
+	const auto margin = spec.size * 0.25 + 2.;
+	return spec.transform.map(QPolygonF(TextLocalRect(spec).marginsAdded(
+		{ margin, margin, margin, margin }))).boundingRect();
+}
+
+QImage RenderText(const TextSpec &spec, QSize size) {
+	auto result = Blank(size);
+	if (spec.text.isEmpty()) {
+		return result;
+	}
+	auto p = QPainter(&result);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setRenderHint(QPainter::TextAntialiasing);
+	p.setTransform(spec.transform);
+	p.setFont(TextFont(spec));
+	p.setPen(spec.color);
+	p.drawText(TextLocalRect(spec), TextFlags(spec), spec.text);
+	return result;
+}
+
+int Document::addTextLayer(TextSpec spec) {
+	const auto at = std::min(_active + 1, int(_layers.size()));
+	auto name = spec.text.section('\n', 0, 0).trimmed().left(24);
+	auto layer = makeLayer(
+		name.isEmpty() ? nextLayerName() : name,
+		RenderText(spec, _size));
+	layer.text = spec;
+	const auto id = layer.id;
+	const auto redo = [=] {
+		_layers.insert(_layers.begin() + at, layer);
+		_active = at;
+		_editMask = false;
+		structureChanged();
+	};
+	redo();
+	push({
+		.name = u"Text"_q,
+		.undo = [=] {
+			const auto i = indexOf(id);
+			if (i >= 0) {
+				_layers.erase(_layers.begin() + i);
+				_active = std::max(i - 1, 0);
+				structureChanged();
+			}
+		},
+		.redo = redo,
+		.bytes = layer.image.sizeInBytes(),
+	});
+	return id;
+}
+
+void Document::applyText(int layerId, const std::optional<TextSpec> &spec) {
+	const auto i = indexOf(layerId);
+	if (i < 0) {
+		return;
+	}
+	auto &layer = _layers[i];
+	layer.text = spec;
+	if (spec) {
+		layer.image = RenderText(*spec, _size);
+	}
+}
+
+void Document::setText(
+		int layerId,
+		TextSpec spec,
+		const QString &what,
+		std::vector<PixelsChange> extra) {
+	const auto i = indexOf(layerId);
+	if (i < 0 || !_layers[i].text || *_layers[i].text == spec) {
+		return;
+	}
+	const auto before = *_layers[i].text;
+	applyText(layerId, spec);
+	struct Applied {
+		PixelsTarget target;
+		QRect rect;
+		QImage before;
+		QImage after;
+	};
+	auto list = std::vector<Applied>();
+	for (auto &change : extra) {
+		if (const auto image = pixels(change.target)) {
+			const auto rect = change.rect.intersected(this->rect());
+			list.push_back({
+				change.target,
+				rect,
+				std::move(change.before),
+				image->copy(rect),
+			});
+		}
+	}
+	const auto apply = [=](const TextSpec &value, bool undo) {
+		applyText(layerId, value);
+		for (const auto &entry : list) {
+			if (const auto image = pixels(entry.target)) {
+				Blit(*image, entry.rect.topLeft(), undo ? entry.before : entry.after);
+			}
+		}
+		_repaints.fire(QRect());
+		_layersChanged.fire({});
+	};
+	_repaints.fire(QRect());
+	// Slider drags and typing: one step for the whole change.
+	if (list.empty()
+		&& _position > 0
+		&& _position == int(_steps.size())
+		&& _steps.back().name == what
+		&& _lastTextLayer == layerId) {
+		_steps.back().redo = [=] { apply(spec, false); };
+		_layersChanged.fire({});
+		return;
+	}
+	auto bytes = qint64(0);
+	for (const auto &entry : list) {
+		bytes += entry.before.sizeInBytes() + entry.after.sizeInBytes();
+	}
+	push({
+		.name = what,
+		.undo = [=] { apply(before, true); },
+		.redo = [=] { apply(spec, false); },
+		.bytes = bytes,
+	});
+	_lastTextLayer = layerId;
+}
+
+int Document::textLayerAt(QPointF point) const {
+	for (auto i = int(_layers.size()) - 1; i >= 0; --i) {
+		const auto &layer = _layers[i];
+		if (layer.visible && layer.text) {
+			const auto local = layer.text->transform.inverted().map(point);
+			if (TextLocalRect(*layer.text).contains(local)) {
+				return layer.id;
+			}
+		}
+	}
+	return 0;
+}
+
 int Document::addLayer(const QString &name, QImage image) {
 	const auto at = std::min(_active + 1, int(_layers.size()));
 	auto layer = makeLayer(name.isEmpty() ? nextLayerName() : name, image);
@@ -465,6 +677,7 @@ void Document::mergeDown() {
 	const auto upper = _layers[at];
 	const auto lower = _layers[at - 1];
 	auto merged = lower;
+	merged.text = std::nullopt;
 	if (!merged.mask.isNull()) {
 		if (merged.maskEnabled) {
 			MultiplyByMask(merged.image, QPoint(), merged.mask);
@@ -617,6 +830,7 @@ void Document::transformImage(
 	for (auto &layer : after) {
 		layer.image = transform(layer.image).convertToFormat(
 			QImage::Format_ARGB32_Premultiplied);
+		layer.text = std::nullopt;
 		if (!layer.mask.isNull()) {
 			// New space shows the layer; what was hidden stays hidden.
 			layer.mask = OpaqueMask(
@@ -704,6 +918,7 @@ void Document::pushPixels(
 		QRect rect;
 		QImage before;
 		QImage after;
+		std::optional<TextSpec> text; // painting turns text into pixels
 	};
 	auto list = std::vector<Applied>();
 	auto bytes = qint64(0);
@@ -717,11 +932,19 @@ void Document::pushPixels(
 		auto after = image->copy(rect);
 		bytes += change.before.sizeInBytes() + after.sizeInBytes();
 		bounds = bounds.united(rect);
+		const auto i = indexOf(change.target.layerId);
+		auto text = change.target.mask
+			? std::optional<TextSpec>()
+			: _layers[i].text;
+		if (text) {
+			_layers[i].text = std::nullopt;
+		}
 		list.push_back({
 			change.target,
 			rect,
 			std::move(change.before),
 			std::move(after),
+			std::move(text),
 		});
 	}
 	if (list.empty()) {
@@ -732,6 +955,11 @@ void Document::pushPixels(
 		for (const auto &entry : list) {
 			if (const auto image = pixels(entry.target)) {
 				Blit(*image, entry.rect.topLeft(), undo ? entry.before : entry.after);
+				if (entry.text) {
+					_layers[indexOf(entry.target.layerId)].text = undo
+						? entry.text
+						: std::nullopt;
+				}
 			}
 		}
 		if (selection) {
@@ -1024,6 +1252,9 @@ bool Document::saveOra(const QString &path) const {
 			if (layer.locked) {
 				xml.writeAttribute(u"edit-locked"_q, u"true"_q);
 			}
+			if (layer.text) {
+				xml.writeAttribute(u"xogram-text"_q, SerializeText(*layer.text));
+			}
 			if (!layer.mask.isNull()) {
 				// Other apps show `src`, masked; xogram keeps both apart.
 				xml.writeAttribute(
@@ -1105,6 +1336,7 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 		QString mask;
 		bool maskEnabled = true;
 		bool maskLinked = true;
+		QString text;
 	};
 	auto entries = std::vector<Entry>();
 	auto size = QSize();
@@ -1138,6 +1370,7 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 					!= u"false"_q),
 				.maskLinked = (attributes.value(u"xogram-mask-linked"_q)
 					!= u"false"_q),
+				.text = attributes.value(u"xogram-text"_q).toString(),
 			});
 		}
 	}
@@ -1183,6 +1416,9 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 			layer.mask = place(mask, Qt::white);
 			layer.maskEnabled = entry.maskEnabled;
 			layer.maskLinked = entry.maskLinked;
+		}
+		if (!entry.text.isEmpty()) {
+			layer.text = ParseText(entry.text);
 		}
 		layer.opacity = std::clamp(entry.opacity, 0., 1.);
 		layer.visible = entry.visible;

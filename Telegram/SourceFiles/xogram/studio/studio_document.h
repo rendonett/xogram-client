@@ -28,6 +28,26 @@ inline constexpr auto kBlendCount = 13;
 [[nodiscard]] QString BlendName(Blend blend);
 [[nodiscard]] QPainter::CompositionMode BlendMode(Blend blend);
 
+// A text layer: the pixels are drawn from this, so it stays editable.
+struct TextSpec {
+	QString text;
+	QString family;
+	double size = 48.;
+	bool bold = false;
+	bool italic = false;
+	QColor color = QColor(24, 24, 28);
+	int align = 0; // 0 left, 1 center, 2 right
+	QTransform transform; // the top left of the text is at 0, 0
+
+	friend inline bool operator==(
+		const TextSpec &,
+		const TextSpec &) = default;
+};
+[[nodiscard]] QFont TextFont(const TextSpec &spec);
+[[nodiscard]] QRectF TextLocalRect(const TextSpec &spec);
+[[nodiscard]] QRectF TextBounds(const TextSpec &spec); // in the picture
+[[nodiscard]] QImage RenderText(const TextSpec &spec, QSize size);
+
 struct Layer {
 	int id = 0;
 	QString name;
@@ -40,6 +60,7 @@ struct Layer {
 	QImage mask; // gray, white shows the layer; null if there is none
 	bool maskEnabled = true;
 	bool maskLinked = true; // moves and transforms with the layer
+	std::optional<TextSpec> text; // painting on it makes it pixels
 };
 
 // The pixels a tool changes: of a layer or of its mask.
@@ -141,6 +162,16 @@ public:
 		std::vector<PixelsChange> changes,
 		const QString &what,
 		std::optional<QPainterPath> selection = std::nullopt);
+
+	// Text layers. `extra` are pixel changes done with it, as one step;
+	// the same `what` right after the same change of the layer merges.
+	int addTextLayer(TextSpec spec);
+	void setText(
+		int layerId,
+		TextSpec spec,
+		const QString &what,
+		std::vector<PixelsChange> extra = {});
+	[[nodiscard]] int textLayerAt(QPointF point) const; // id or 0
 	// Pixels of a layer changed in `rect`: `before` is what was there.
 	void pushPixels(
 		PixelsTarget target,
@@ -187,6 +218,7 @@ private:
 	};
 
 	void push(Step step);
+	void applyText(int layerId, const std::optional<TextSpec> &spec);
 	void structureChanged();
 	[[nodiscard]] Layer makeLayer(const QString &name, QImage image);
 
@@ -195,6 +227,7 @@ private:
 	int _active = 0;
 	int _nextId = 1;
 	bool _editMask = false;
+	int _lastTextLayer = 0;
 	QPainterPath _selection;
 	mutable QImage _coverage;
 	mutable QPainterPath _coverageOf;

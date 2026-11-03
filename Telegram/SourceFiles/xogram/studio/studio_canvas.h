@@ -52,6 +52,7 @@ struct ToolSettings {
 	double textSize = 48.;
 	bool textBold = false;
 	bool textItalic = false;
+	int textAlign = 0;
 };
 
 enum class TransformAction {

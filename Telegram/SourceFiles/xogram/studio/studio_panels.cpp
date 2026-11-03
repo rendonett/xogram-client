@@ -504,6 +504,9 @@ protected:
 			if (layer.alphaLocked) {
 				details += u" · α"_q;
 			}
+			if (layer.text) {
+				details += u" · text"_q;
+			}
 			p.drawText(
 				QRect(left, r.y() + h / 2, textWidth, h / 2 - Px(6)),
 				Qt::AlignLeft | Qt::AlignVCenter,
@@ -1282,13 +1285,21 @@ void OptionsBar::rebuild() {
 			.max = 600.,
 			.suffix = u" px"_q,
 			.logarithmic = true,
-			.changed = [=](double v) { _settings->textSize = v; },
+			.changed = [=](double v) {
+				_settings->textSize = v;
+				if (_textStyleChanged) {
+					_textStyleChanged();
+				}
+			},
 		});
 		button(u"Bold"_q, s.textBold, [=] { _settings->textBold = !_settings->textBold; });
 		button(u"Italic"_q, s.textItalic, [=] {
 			_settings->textItalic = !_settings->textItalic;
 		});
-		hint(u"Click on the picture to type"_q);
+		button(u"Left"_q, s.textAlign == 0, [=] { _settings->textAlign = 0; });
+		button(u"Center"_q, s.textAlign == 1, [=] { _settings->textAlign = 1; });
+		button(u"Right"_q, s.textAlign == 2, [=] { _settings->textAlign = 2; });
+		hint(u"Click to type, click a text to edit it"_q);
 		break;
 	case Tool::Picker:
 		hint(u"Click to take a color; with the brush hold Alt"_q);
