@@ -117,6 +117,7 @@ struct PreparedFile {
 	crl::time ttlSeconds = 0;
 	bool spoiler = false;
 	bool sendLargePhotos = false;
+	int xogramSendAs = 0; // xogram: Xogram::SendAs::Mode
 	std::shared_ptr<Media::Encode::Job> animationJob;
 	std::shared_ptr<PreparedFileArchive> archive;
 };

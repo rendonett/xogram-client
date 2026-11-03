@@ -114,6 +114,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/utils/telegram_helpers.h"
 #include "ayu/features/forward/ayu_forward.h"
 #include "xogram/plugins/xogram_plugins.h"
+#include "xogram/media/send_as.h"
 
 
 namespace {
@@ -4333,6 +4334,12 @@ void ApiWrap::sendFiles(
 		SendMediaType type,
 		std::shared_ptr<SendingAlbum> album,
 		SendAction action) {
+	Xogram::SendAs::Divert(_session, list, action);
+	if (list.files.empty()) {
+		return;
+	} else if (album && list.files.size() < 2) {
+		album = nullptr;
+	}
 	const auto &ephemeral = _session->ephemeralMessages();
 	if (album && !ephemeral.isEphemeralBotReply(action.replyTo.messageId)) {
 		const auto peer = action.history->peer;

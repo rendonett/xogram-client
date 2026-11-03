@@ -138,6 +138,8 @@ set(xogram_files
         xogram/media/audio_editor.h
         xogram/media/converter.cpp
         xogram/media/converter.h
+        xogram/media/send_as.cpp
+        xogram/media/send_as.h
         xogram/net/ws_bridge.cpp
         xogram/net/ws_bridge.h
         xogram/net/ws_bridge_box.cpp

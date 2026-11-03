@@ -87,6 +87,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/ayu_settings.h"
 #include "xogram/media/audio_editor.h"
 #include "xogram/media/converter.h"
+#include "xogram/media/send_as.h"
 #include <QtCore/QMimeDatabase>
 #include "base/unixtime.h"
 #include "ayu/utils/telegram_helpers.h"
@@ -1783,6 +1784,43 @@ void SendFilesBox::pushBlock(int from, int till) {
 				state->menu->addAction(u"Cut and convert the sound…"_q, [=] {
 					cutSound(fileIndex);
 				}, &st::menuIconEdit);
+			}
+			if (Xogram::SendAs::CanBeVoice(file)) {
+				using Mode = Xogram::SendAs::Mode;
+				auto submenu = std::make_unique<Ui::PopupMenu>(
+					state->menu.get(),
+					state->menu->st());
+				const auto current = Xogram::SendAs::ModeOf(file);
+				const auto choose = [=](Mode mode) {
+					if (fileIndex >= _list.files.size()) {
+						return;
+					}
+					Xogram::SendAs::SetMode(_list.files[fileIndex], mode);
+					_show->showToast((mode == Mode::Voice)
+						? u"It goes as a voice message."_q
+						: (mode == Mode::Round)
+						? u"It goes as a round video, up to a minute."_q
+						: u"It goes as it is."_q);
+				};
+				const auto add = [&](const QString &text, Mode mode) {
+					submenu->addAction(
+						text,
+						[=] { choose(mode); },
+						(current == mode) ? &st::mediaPlayerMenuCheck : nullptr);
+				};
+				add(u"As it is"_q, Mode::Default);
+				add(u"Voice message"_q, Mode::Voice);
+				if (Xogram::SendAs::CanBeRound(file)) {
+					add(u"Round video"_q, Mode::Round);
+				}
+				submenu->addSeparator();
+				submenu->addAction(u"Defaults…"_q, [=] {
+					Xogram::SendAs::ShowDefaultsBox(_show);
+				});
+				state->menu->addAction(
+					u"Send as"_q,
+					std::move(submenu),
+					&st::menuIconSend);
 			}
 		}
 		const auto canEditFileData = !SkipCaption(
