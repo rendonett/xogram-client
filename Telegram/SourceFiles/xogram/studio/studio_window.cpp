@@ -7,6 +7,8 @@
 #include "xogram/studio/studio_select.h"
 #include "xogram/studio/studio_timeline.h"
 #include "media/media_video_encode.h"
+#include "xogram/plugins/xogram_plugins.h"
+#include "base/random.h"
 
 #include "core/application.h"
 #include "core/file_utilities.h"
@@ -329,6 +331,7 @@ private:
 	HistoryDock *_history = nullptr;
 	AdjustDock *_adjust = nullptr;
 	void applyFilter(Filter filter);
+	void applyPluginFilter(QString name, Fn<void(QVariantMap)> run);
 	base::unique_qptr<Ui::PopupMenu> _menu;
 
 };
@@ -851,6 +854,17 @@ void Window::showMenu(int index, QPoint at) {
 				Filter::Sharpen, Filter::Emboss, Filter::Noise }) {
 			add(FilterName(filter), QString(), [=] { applyFilter(filter); });
 		}
+		{
+			auto first = true;
+			Xogram::Plugins::FillStudioFilters([&](
+					QString text,
+					Fn<void(QVariantMap)> run) {
+				if (std::exchange(first, false)) {
+					_menu->addSeparator();
+				}
+				add(text, QString(), [=] { applyPluginFilter(text, run); });
+			});
+		}
 		break;
 	case 6:
 		add(u"Zoom in"_q, u"Ctrl+="_q, [=] { _canvas->zoomBy(1.25); });
@@ -1182,6 +1196,78 @@ void Window::applyFilter(Filter filter) {
 	}
 	*image = result;
 	_document->pushPixels(target, _document->rect(), before, FilterName(filter));
+	_document->repaint();
+}
+
+void Window::applyPluginFilter(QString name, Fn<void(QVariantMap)> run) {
+	const auto layer = _document->active();
+	const auto target = _document->activeTarget();
+	const auto image = _document->activePixels();
+	if (!layer || layer->locked || !image) {
+		return;
+	}
+	const auto w = image->width();
+	const auto h = image->height();
+	const auto rgba = image->convertToFormat(QImage::Format_RGBA8888);
+	auto input = QByteArray();
+	input.reserve(qsizetype(w) * h * 4);
+	for (auto y = 0; y != h; ++y) {
+		input.append(
+			reinterpret_cast<const char*>(rgba.constScanLine(y)),
+			w * 4);
+	}
+	const auto base = QDir(QDir::tempPath()).filePath(
+		u"xogram-studio-%1"_q.arg(base::RandomValue<uint32>()));
+	const auto inputPath = base + u".rgba"_q;
+	const auto outputPath = base + u"-out.rgba"_q;
+	{
+		auto file = QFile(inputPath);
+		if (!file.open(QIODevice::WriteOnly) || file.write(input) != input.size()) {
+			return;
+		}
+	}
+	setCursor(Qt::BusyCursor);
+	run({
+		{ u"input"_q, inputPath },
+		{ u"output"_q, outputPath },
+		{ u"width"_q, w },
+		{ u"height"_q, h },
+		{ u"format"_q, u"RGBA8888"_q },
+		{ u"mask"_q, target.mask },
+	});
+	unsetCursor();
+	auto output = QByteArray();
+	{
+		auto file = QFile(outputPath);
+		if (file.open(QIODevice::ReadOnly)) {
+			output = file.readAll();
+		}
+	}
+	QFile::remove(inputPath);
+	QFile::remove(outputPath);
+	if (output.size() != input.size() || output == input) {
+		return;
+	}
+	auto result = QImage(w, h, QImage::Format_RGBA8888);
+	for (auto y = 0; y != h; ++y) {
+		memcpy(result.scanLine(y), output.constData() + qsizetype(y) * w * 4, w * 4);
+	}
+	result = result.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+	// The layer may be gone while the plugin worked.
+	const auto now = _document->pixels(target);
+	if (!now || now->size() != result.size()) {
+		return;
+	}
+	const auto before = *now;
+	if (!_document->selection().isEmpty()) {
+		LimitToSelection(
+			result,
+			result.rect(),
+			before,
+			_document->selectionCoverage());
+	}
+	*now = result;
+	_document->pushPixels(target, _document->rect(), before, name);
 	_document->repaint();
 }
 

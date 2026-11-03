@@ -43,6 +43,7 @@ class MenuItemType(enum.Enum):
     CHAT_ACTION_MENU = "CHAT_ACTION_MENU"
     PROFILE_ACTION_MENU = "PROFILE_ACTION_MENU"
     NOTES_MENU = "NOTES_MENU"  # xogram: the "⋯" menu of the notes panel
+    STUDIO_FILTER = "STUDIO_FILTER"  # xogram: Filters menu of xogram Studio
 
 
 @dataclass

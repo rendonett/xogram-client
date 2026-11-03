@@ -1165,6 +1165,19 @@ void FillNotesMenu(
 	}
 }
 
+void FillStudioFilters(
+		Fn<void(QString text, Fn<void(QVariantMap context)> run)> add) {
+	for (const auto &entry : MenuItems()) {
+		if (entry.type != u"STUDIO_FILTER"_q) {
+			continue;
+		}
+		const auto id = entry.id;
+		add(entry.text, [=](QVariantMap context) {
+			MenuClick(id, context);
+		});
+	}
+}
+
 void FillMainMenu(
 		not_null<Main::Session*> session,
 		Fn<void(QString text, const style::icon *icon, Fn<void()> click)> add) {

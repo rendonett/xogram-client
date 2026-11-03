@@ -100,6 +100,11 @@ void SetNotesBridge(NotesBridge bridge);
 void FillNotesMenu(
 	Fn<void(QString text, const style::icon *icon, Fn<void()> click)> add);
 
+// Plugin filters (STUDIO_FILTER) for the Filters menu of xogram Studio;
+// `run` calls the plugin with the context, synchronously.
+void FillStudioFilters(
+	Fn<void(QString text, Fn<void(QVariantMap context)> run)> add);
+
 void FillMainMenu(
 	not_null<Main::Session*> session,
 	Fn<void(QString text, const style::icon *icon, Fn<void()> click)> add);
