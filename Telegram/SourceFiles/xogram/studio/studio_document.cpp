@@ -68,6 +68,57 @@ void MultiplyByMask(QImage &image, QPoint at, const QImage &mask) {
 	return result;
 }
 
+[[nodiscard]] QJsonArray SerializeTransform(const QTransform &m) {
+	return QJsonArray{
+		m.m11(), m.m12(), m.m13(),
+		m.m21(), m.m22(), m.m23(),
+		m.m31(), m.m32(), m.m33() };
+}
+
+[[nodiscard]] QTransform ParseTransform(const QJsonValue &value) {
+	const auto m = value.toArray();
+	return (m.size() == 9)
+		? QTransform(
+			m[0].toDouble(), m[1].toDouble(), m[2].toDouble(),
+			m[3].toDouble(), m[4].toDouble(), m[5].toDouble(),
+			m[6].toDouble(), m[7].toDouble(), m[8].toDouble())
+		: QTransform();
+}
+
+[[nodiscard]] QString SerializeShape(const ShapeSpec &spec) {
+	return QString::fromUtf8(QJsonDocument(QJsonObject{
+		{ u"kind"_q, int(spec.kind) },
+		{ u"from"_q, QJsonArray{ spec.from.x(), spec.from.y() } },
+		{ u"to"_q, QJsonArray{ spec.to.x(), spec.to.y() } },
+		{ u"color"_q, spec.color.name(QColor::HexArgb) },
+		{ u"width"_q, spec.width },
+		{ u"fill"_q, spec.fill },
+		{ u"transform"_q, SerializeTransform(spec.transform) },
+	}).toJson(QJsonDocument::Compact));
+}
+
+[[nodiscard]] std::optional<ShapeSpec> ParseShape(const QString &value) {
+	const auto object = QJsonDocument::fromJson(value.toUtf8()).object();
+	if (object.isEmpty() || !object.contains(u"kind"_q)) {
+		return std::nullopt;
+	}
+	const auto point = [&](const QString &key) {
+		const auto a = object.value(key).toArray();
+		return (a.size() == 2)
+			? QPointF(a[0].toDouble(), a[1].toDouble())
+			: QPointF();
+	};
+	auto result = ShapeSpec();
+	result.kind = ShapeSpec::Kind(std::clamp(object.value(u"kind"_q).toInt(), 0, 2));
+	result.from = point(u"from"_q);
+	result.to = point(u"to"_q);
+	result.color = QColor(object.value(u"color"_q).toString());
+	result.width = std::clamp(object.value(u"width"_q).toDouble(6.), 0.5, 2000.);
+	result.fill = object.value(u"fill"_q).toBool();
+	result.transform = ParseTransform(object.value(u"transform"_q));
+	return result;
+}
+
 [[nodiscard]] QString SerializeText(const TextSpec &spec) {
 	const auto &m = spec.transform;
 	return QString::fromUtf8(QJsonDocument(QJsonObject{
@@ -447,14 +498,63 @@ QImage RenderText(const TextSpec &spec, QSize size) {
 	return result;
 }
 
-int Document::addTextLayer(TextSpec spec) {
+QPainterPath ShapePath(const ShapeSpec &spec) {
+	auto path = QPainterPath();
+	using Kind = ShapeSpec::Kind;
+	if (spec.kind == Kind::Line) {
+		path.moveTo(spec.from);
+		path.lineTo(spec.to);
+	} else if (spec.kind == Kind::Ellipse) {
+		path.addEllipse(QRectF(spec.from, spec.to).normalized());
+	} else {
+		path.addRect(QRectF(spec.from, spec.to).normalized());
+	}
+	return spec.transform.map(path);
+}
+
+[[nodiscard]] bool Filled(const ShapeSpec &spec) {
+	return spec.fill && spec.kind != ShapeSpec::Kind::Line;
+}
+
+QImage RenderShape(const ShapeSpec &spec, QSize size) {
+	auto result = Blank(size);
+	auto p = QPainter(&result);
+	p.setRenderHint(QPainter::Antialiasing);
+	if (Filled(spec)) {
+		p.setPen(Qt::NoPen);
+		p.setBrush(spec.color);
+	} else {
+		auto pen = QPen(spec.color, spec.width);
+		pen.setCapStyle(Qt::RoundCap);
+		pen.setJoinStyle(Qt::RoundJoin);
+		p.setPen(pen);
+		p.setBrush(Qt::NoBrush);
+	}
+	p.drawPath(ShapePath(spec));
+	return result;
+}
+
+bool ShapeHit(const ShapeSpec &spec, QPointF point) {
+	const auto path = ShapePath(spec);
+	if (Filled(spec)) {
+		return path.contains(point);
+	}
+	auto stroker = QPainterPathStroker();
+	stroker.setWidth(spec.width + 8.);
+	return stroker.createStroke(path).contains(point);
+}
+
+int Document::addVectorLayer(
+		QString name,
+		VectorState state,
+		const QString &what) {
 	const auto at = std::min(_active + 1, int(_layers.size()));
-	auto name = spec.text.section('\n', 0, 0).trimmed().left(24);
-	auto layer = makeLayer(
-		name.isEmpty() ? nextLayerName() : name,
-		RenderText(spec, _size));
-	layer.text = spec;
+	auto layer = makeLayer(name.isEmpty() ? nextLayerName() : name, QImage());
 	const auto id = layer.id;
+	_layers.insert(_layers.begin() + at, layer);
+	applyVector(id, state);
+	layer = _layers[at];
+	_layers.erase(_layers.begin() + at);
 	const auto redo = [=] {
 		_layers.insert(_layers.begin() + at, layer);
 		_active = at;
@@ -463,7 +563,7 @@ int Document::addTextLayer(TextSpec spec) {
 	};
 	redo();
 	push({
-		.name = u"Text"_q,
+		.name = what,
 		.undo = [=] {
 			const auto i = indexOf(id);
 			if (i >= 0) {
@@ -478,15 +578,33 @@ int Document::addTextLayer(TextSpec spec) {
 	return id;
 }
 
-void Document::applyText(int layerId, const std::optional<TextSpec> &spec) {
+int Document::addTextLayer(TextSpec spec) {
+	const auto name = spec.text.section('\n', 0, 0).trimmed().left(24);
+	return addVectorLayer(name, { .text = spec }, u"Text"_q);
+}
+
+int Document::addShapeLayer(ShapeSpec spec) {
+	using Kind = ShapeSpec::Kind;
+	const auto name = (spec.kind == Kind::Line)
+		? u"Line"_q
+		: (spec.kind == Kind::Ellipse)
+		? u"Ellipse"_q
+		: u"Rectangle"_q;
+	return addVectorLayer(name, { .shape = spec }, u"Shape"_q);
+}
+
+void Document::applyVector(int layerId, const VectorState &state) {
 	const auto i = indexOf(layerId);
 	if (i < 0) {
 		return;
 	}
 	auto &layer = _layers[i];
-	layer.text = spec;
-	if (spec) {
-		layer.image = RenderText(*spec, _size);
+	layer.text = state.text;
+	layer.shape = state.shape;
+	if (state.text) {
+		layer.image = RenderText(*state.text, _size);
+	} else if (state.shape) {
+		layer.image = RenderShape(*state.shape, _size);
 	}
 }
 
@@ -495,12 +613,28 @@ void Document::setText(
 		TextSpec spec,
 		const QString &what,
 		std::vector<PixelsChange> extra) {
+	setVector(layerId, { .text = spec }, what, std::move(extra));
+}
+
+void Document::setShape(
+		int layerId,
+		ShapeSpec spec,
+		const QString &what,
+		std::vector<PixelsChange> extra) {
+	setVector(layerId, { .shape = spec }, what, std::move(extra));
+}
+
+void Document::setVector(
+		int layerId,
+		VectorState state,
+		const QString &what,
+		std::vector<PixelsChange> extra) {
 	const auto i = indexOf(layerId);
-	if (i < 0 || !_layers[i].text || *_layers[i].text == spec) {
+	if (i < 0 || _layers[i].vector().empty() || _layers[i].vector() == state) {
 		return;
 	}
-	const auto before = *_layers[i].text;
-	applyText(layerId, spec);
+	const auto before = _layers[i].vector();
+	applyVector(layerId, state);
 	struct Applied {
 		PixelsTarget target;
 		QRect rect;
@@ -519,8 +653,8 @@ void Document::setText(
 			});
 		}
 	}
-	const auto apply = [=](const TextSpec &value, bool undo) {
-		applyText(layerId, value);
+	const auto apply = [=](const VectorState &value, bool undo) {
+		applyVector(layerId, value);
 		for (const auto &entry : list) {
 			if (const auto image = pixels(entry.target)) {
 				Blit(*image, entry.rect.topLeft(), undo ? entry.before : entry.after);
@@ -535,8 +669,8 @@ void Document::setText(
 		&& _position > 0
 		&& _position == int(_steps.size())
 		&& _steps.back().name == what
-		&& _lastTextLayer == layerId) {
-		_steps.back().redo = [=] { apply(spec, false); };
+		&& _lastVectorLayer == layerId) {
+		_steps.back().redo = [=] { apply(state, false); };
 		_layersChanged.fire({});
 		return;
 	}
@@ -547,10 +681,20 @@ void Document::setText(
 	push({
 		.name = what,
 		.undo = [=] { apply(before, true); },
-		.redo = [=] { apply(spec, false); },
+		.redo = [=] { apply(state, false); },
 		.bytes = bytes,
 	});
-	_lastTextLayer = layerId;
+	_lastVectorLayer = layerId;
+}
+
+int Document::shapeLayerAt(QPointF point) const {
+	for (auto i = int(_layers.size()) - 1; i >= 0; --i) {
+		const auto &layer = _layers[i];
+		if (layer.visible && layer.shape && ShapeHit(*layer.shape, point)) {
+			return layer.id;
+		}
+	}
+	return 0;
 }
 
 int Document::textLayerAt(QPointF point) const {
@@ -678,6 +822,7 @@ void Document::mergeDown() {
 	const auto lower = _layers[at - 1];
 	auto merged = lower;
 	merged.text = std::nullopt;
+	merged.shape = std::nullopt;
 	if (!merged.mask.isNull()) {
 		if (merged.maskEnabled) {
 			MultiplyByMask(merged.image, QPoint(), merged.mask);
@@ -831,6 +976,7 @@ void Document::transformImage(
 		layer.image = transform(layer.image).convertToFormat(
 			QImage::Format_ARGB32_Premultiplied);
 		layer.text = std::nullopt;
+		layer.shape = std::nullopt;
 		if (!layer.mask.isNull()) {
 			// New space shows the layer; what was hidden stays hidden.
 			layer.mask = OpaqueMask(
@@ -918,7 +1064,7 @@ void Document::pushPixels(
 		QRect rect;
 		QImage before;
 		QImage after;
-		std::optional<TextSpec> text; // painting turns text into pixels
+		VectorState vector; // painting turns text and shapes into pixels
 	};
 	auto list = std::vector<Applied>();
 	auto bytes = qint64(0);
@@ -933,18 +1079,17 @@ void Document::pushPixels(
 		bytes += change.before.sizeInBytes() + after.sizeInBytes();
 		bounds = bounds.united(rect);
 		const auto i = indexOf(change.target.layerId);
-		auto text = change.target.mask
-			? std::optional<TextSpec>()
-			: _layers[i].text;
-		if (text) {
-			_layers[i].text = std::nullopt;
-		}
+		auto vector = change.target.mask
+			? VectorState()
+			: _layers[i].vector();
+		_layers[i].text = std::nullopt;
+		_layers[i].shape = std::nullopt;
 		list.push_back({
 			change.target,
 			rect,
 			std::move(change.before),
 			std::move(after),
-			std::move(text),
+			std::move(vector),
 		});
 	}
 	if (list.empty()) {
@@ -955,10 +1100,10 @@ void Document::pushPixels(
 		for (const auto &entry : list) {
 			if (const auto image = pixels(entry.target)) {
 				Blit(*image, entry.rect.topLeft(), undo ? entry.before : entry.after);
-				if (entry.text) {
-					_layers[indexOf(entry.target.layerId)].text = undo
-						? entry.text
-						: std::nullopt;
+				if (!entry.vector.empty()) {
+					auto &layer = _layers[indexOf(entry.target.layerId)];
+					layer.text = undo ? entry.vector.text : std::nullopt;
+					layer.shape = undo ? entry.vector.shape : std::nullopt;
 				}
 			}
 		}
@@ -1255,6 +1400,9 @@ bool Document::saveOra(const QString &path) const {
 			if (layer.text) {
 				xml.writeAttribute(u"xogram-text"_q, SerializeText(*layer.text));
 			}
+			if (layer.shape) {
+				xml.writeAttribute(u"xogram-shape"_q, SerializeShape(*layer.shape));
+			}
 			if (!layer.mask.isNull()) {
 				// Other apps show `src`, masked; xogram keeps both apart.
 				xml.writeAttribute(
@@ -1337,6 +1485,7 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 		bool maskEnabled = true;
 		bool maskLinked = true;
 		QString text;
+		QString shape;
 	};
 	auto entries = std::vector<Entry>();
 	auto size = QSize();
@@ -1371,6 +1520,7 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 				.maskLinked = (attributes.value(u"xogram-mask-linked"_q)
 					!= u"false"_q),
 				.text = attributes.value(u"xogram-text"_q).toString(),
+				.shape = attributes.value(u"xogram-shape"_q).toString(),
 			});
 		}
 	}
@@ -1419,6 +1569,9 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 		}
 		if (!entry.text.isEmpty()) {
 			layer.text = ParseText(entry.text);
+		}
+		if (!entry.shape.isEmpty()) {
+			layer.shape = ParseShape(entry.shape);
 		}
 		layer.opacity = std::clamp(entry.opacity, 0., 1.);
 		layer.visible = entry.visible;

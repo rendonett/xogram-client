@@ -138,8 +138,8 @@ public:
 	void setTransformCallback(Fn<void(TransformAction)> callback) {
 		_transformAction = std::move(callback);
 	}
-	void setTextStyleCallback(Fn<void()> callback) {
-		_textStyleChanged = std::move(callback);
+	void setStyleCallback(Fn<void()> callback) {
+		_styleChanged = std::move(callback);
 	}
 
 protected:
@@ -155,7 +155,7 @@ private:
 	std::vector<base::unique_qptr<Ui::RpWidget>> _controls;
 	ValueSlider *_size = nullptr;
 	Fn<void(TransformAction)> _transformAction;
-	Fn<void()> _textStyleChanged;
+	Fn<void()> _styleChanged;
 
 };
 

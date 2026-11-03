@@ -48,6 +48,42 @@ struct TextSpec {
 [[nodiscard]] QRectF TextBounds(const TextSpec &spec); // in the picture
 [[nodiscard]] QImage RenderText(const TextSpec &spec, QSize size);
 
+// A shape layer: a line, a rectangle or an ellipse kept as geometry.
+struct ShapeSpec {
+	enum class Kind {
+		Line,
+		Rectangle,
+		Ellipse,
+	};
+	Kind kind = Kind::Rectangle;
+	QPointF from; // a line goes from-to, the others fill the box
+	QPointF to;
+	QColor color = QColor(24, 24, 28);
+	double width = 6.;
+	bool fill = false;
+	QTransform transform; // the geometry is moved, the stroke stays even
+
+	friend inline bool operator==(
+		const ShapeSpec &,
+		const ShapeSpec &) = default;
+};
+[[nodiscard]] QPainterPath ShapePath(const ShapeSpec &spec); // transformed
+[[nodiscard]] QImage RenderShape(const ShapeSpec &spec, QSize size);
+[[nodiscard]] bool ShapeHit(const ShapeSpec &spec, QPointF point);
+
+// What keeps a layer editable; empty for plain pixels.
+struct VectorState {
+	std::optional<TextSpec> text;
+	std::optional<ShapeSpec> shape;
+
+	[[nodiscard]] bool empty() const {
+		return !text && !shape;
+	}
+	friend inline bool operator==(
+		const VectorState &,
+		const VectorState &) = default;
+};
+
 struct Layer {
 	int id = 0;
 	QString name;
@@ -61,6 +97,11 @@ struct Layer {
 	bool maskEnabled = true;
 	bool maskLinked = true; // moves and transforms with the layer
 	std::optional<TextSpec> text; // painting on it makes it pixels
+	std::optional<ShapeSpec> shape; // the same
+
+	[[nodiscard]] VectorState vector() const {
+		return { text, shape };
+	}
 };
 
 // The pixels a tool changes: of a layer or of its mask.
@@ -166,12 +207,24 @@ public:
 	// Text layers. `extra` are pixel changes done with it, as one step;
 	// the same `what` right after the same change of the layer merges.
 	int addTextLayer(TextSpec spec);
+	int addShapeLayer(ShapeSpec spec);
 	void setText(
 		int layerId,
 		TextSpec spec,
 		const QString &what,
 		std::vector<PixelsChange> extra = {});
+	void setShape(
+		int layerId,
+		ShapeSpec spec,
+		const QString &what,
+		std::vector<PixelsChange> extra = {});
+	void setVector(
+		int layerId,
+		VectorState state,
+		const QString &what,
+		std::vector<PixelsChange> extra = {});
 	[[nodiscard]] int textLayerAt(QPointF point) const; // id or 0
+	[[nodiscard]] int shapeLayerAt(QPointF point) const; // id or 0
 	// Pixels of a layer changed in `rect`: `before` is what was there.
 	void pushPixels(
 		PixelsTarget target,
@@ -218,7 +271,8 @@ private:
 	};
 
 	void push(Step step);
-	void applyText(int layerId, const std::optional<TextSpec> &spec);
+	void applyVector(int layerId, const VectorState &state);
+	int addVectorLayer(QString name, VectorState state, const QString &what);
 	void structureChanged();
 	[[nodiscard]] Layer makeLayer(const QString &name, QImage image);
 
@@ -227,7 +281,7 @@ private:
 	int _active = 0;
 	int _nextId = 1;
 	bool _editMask = false;
-	int _lastTextLayer = 0;
+	int _lastVectorLayer = 0;
 	QPainterPath _selection;
 	mutable QImage _coverage;
 	mutable QPainterPath _coverageOf;

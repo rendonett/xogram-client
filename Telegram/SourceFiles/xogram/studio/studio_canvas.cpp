@@ -127,6 +127,16 @@ void ClearMaskUnder(
 	return QColor(gray, gray, gray);
 }
 
+[[nodiscard]] VectorState Transformed(VectorState state, const QTransform &by) {
+	if (state.text) {
+		state.text->transform *= by;
+	}
+	if (state.shape) {
+		state.shape->transform *= by;
+	}
+	return state;
+}
+
 [[nodiscard]] QImage SelectionMask(const QPainterPath &path, QSize size) {
 	auto result = Blank(size);
 	auto p = QPainter(&result);
@@ -864,6 +874,8 @@ void Canvas::release(QPointF point, Qt::KeyboardModifiers modifiers) {
 	case Gesture::Shape:
 		if (_moved) {
 			commitShape(_pressDoc, doc, modifiers);
+		} else if (const auto id = _document->shapeLayerAt(doc)) {
+			_document->setActive(_document->indexOf(id));
 		}
 		break;
 	case Gesture::SelectBox: {
@@ -1149,38 +1161,48 @@ void Canvas::commitGradient(QPointF from, QPointF to) {
 	markDirty(area);
 }
 
-QPainterPath Canvas::shapePath(
+ShapeSpec Canvas::shapeSpec(
 		QPointF from,
 		QPointF to,
 		Qt::KeyboardModifiers mods) const {
-	auto path = QPainterPath();
 	const auto tool = currentTool();
 	const auto square = (mods & Qt::ShiftModifier);
+	using Kind = ShapeSpec::Kind;
+	auto result = ShapeSpec{
+		.kind = (tool == Tool::Line)
+			? Kind::Line
+			: (tool == Tool::Ellipse)
+			? Kind::Ellipse
+			: Kind::Rectangle,
+		.color = _document->editingMask()
+			? MaskColor(_settings->primary)
+			: _settings->primary,
+		.width = _settings->shapeWidth,
+		.fill = _settings->shapeFill,
+	};
 	if (tool == Tool::Line) {
 		if (square) {
 			const auto d = to - from;
 			const auto angle = std::round(AngleOf(d) / 45.) * 45. * M_PI / 180.;
 			to = from + QPointF(std::cos(angle), std::sin(angle)) * Length(d);
 		}
-		path.moveTo(from);
-		path.lineTo(to);
-		return path;
-	}
-	auto box = QRectF(from, to).normalized();
-	if (square) {
+	} else if (square) {
+		const auto box = QRectF(from, to).normalized();
 		const auto side = std::max(box.width(), box.height());
-		box = QRectF(
-			from,
-			QSizeF(
-				(to.x() >= from.x()) ? side : -side,
-				(to.y() >= from.y()) ? side : -side)).normalized();
+		to = from + QPointF(
+			(to.x() >= from.x()) ? side : -side,
+			(to.y() >= from.y()) ? side : -side);
 	}
-	if (tool == Tool::Ellipse) {
-		path.addEllipse(box);
-	} else {
-		path.addRect(box);
-	}
-	return path;
+	result.from = from;
+	result.to = to;
+	return result;
+}
+
+QPainterPath Canvas::shapePath(
+		QPointF from,
+		QPointF to,
+		Qt::KeyboardModifiers mods) const {
+	return ShapePath(shapeSpec(from, to, mods));
 }
 
 void Canvas::commitShape(QPointF from, QPointF to, Qt::KeyboardModifiers mods) {
@@ -1193,6 +1215,12 @@ void Canvas::commitShape(QPointF from, QPointF to, Qt::KeyboardModifiers mods) {
 	const auto color = [&](QColor value) {
 		return target.mask ? MaskColor(value) : value;
 	};
+	if (_settings->shapeLayers
+		&& !target.mask
+		&& _document->selection().isEmpty()) {
+		_document->addShapeLayer(shapeSpec(from, to, mods));
+		return;
+	}
 	const auto path = shapePath(from, to, mods);
 	const auto width = _settings->shapeWidth;
 	const auto area = path.boundingRect()
@@ -1382,12 +1410,16 @@ void Canvas::commitMove() {
 		}
 	}
 	const auto layer = _document->active();
-	if (layer && layer->text && _floatingWhole && !target.mask) {
-		// A text moves as text: it stays editable and sharp.
-		auto spec = *layer->text;
-		spec.transform *= QTransform::fromTranslate(offset.x(), offset.y());
+	if (layer && !layer->vector().empty() && _floatingWhole && !target.mask) {
+		// A text or a shape moves as such: it stays editable and sharp.
 		changes.erase(changes.begin());
-		_document->setText(layer->id, spec, u"Move"_q, std::move(changes));
+		_document->setVector(
+			layer->id,
+			Transformed(
+				layer->vector(),
+				QTransform::fromTranslate(offset.x(), offset.y())),
+			u"Move"_q,
+			std::move(changes));
 		_floating = QImage();
 		_floatingMask = QImage();
 		_cutout = QImage();
@@ -1669,16 +1701,19 @@ void Canvas::commitTransform() {
 		p.drawImage(t.maskShift, t.floatingMask);
 	}
 	const auto index = _document->indexOf(t.layerId);
-	const auto text = (index >= 0 && t.whole && !t.mask)
-		? _document->layers()[index].text
-		: std::nullopt;
-	if (text) {
-		auto spec = *text;
-		spec.transform = spec.transform
-			* QTransform::fromTranslate(-t.source.x(), -t.source.y())
-			* *matrix;
+	const auto vector = (index >= 0 && t.whole && !t.mask)
+		? _document->layers()[index].vector()
+		: VectorState();
+	if (!vector.empty()) {
 		changes.erase(changes.begin());
-		_document->setText(t.layerId, spec, u"Transform"_q, std::move(changes));
+		_document->setVector(
+			t.layerId,
+			Transformed(
+				vector,
+				QTransform::fromTranslate(-t.source.x(), -t.source.y())
+					* *matrix),
+			u"Transform"_q,
+			std::move(changes));
 		_dirty = docRect;
 		update();
 		return;

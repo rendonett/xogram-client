@@ -506,6 +506,8 @@ protected:
 			}
 			if (layer.text) {
 				details += u" · text"_q;
+			} else if (layer.shape) {
+				details += u" · shape"_q;
 			}
 			p.drawText(
 				QRect(left, r.y() + h / 2, textWidth, h / 2 - Px(6)),
@@ -1204,12 +1206,20 @@ void OptionsBar::rebuild() {
 			.max = 200.,
 			.suffix = u" px"_q,
 			.logarithmic = true,
-			.changed = [=](double v) { _settings->shapeWidth = v; },
+			.changed = [=](double v) {
+				_settings->shapeWidth = v;
+				if (_styleChanged) {
+					_styleChanged();
+				}
+			},
 		});
 		if (s.tool != Tool::Line) {
 			button(u"Outline"_q, !s.shapeFill, [=] { _settings->shapeFill = false; });
 			button(u"Filled"_q, s.shapeFill, [=] { _settings->shapeFill = true; });
 		}
+		button(u"Editable layer"_q, s.shapeLayers, [=] {
+			_settings->shapeLayers = !_settings->shapeLayers;
+		});
 		hint(u"Shift: straight / square"_q);
 		break;
 	case Tool::SelectRect:
@@ -1287,8 +1297,8 @@ void OptionsBar::rebuild() {
 			.logarithmic = true,
 			.changed = [=](double v) {
 				_settings->textSize = v;
-				if (_textStyleChanged) {
-					_textStyleChanged();
+				if (_styleChanged) {
+					_styleChanged();
 				}
 			},
 		});

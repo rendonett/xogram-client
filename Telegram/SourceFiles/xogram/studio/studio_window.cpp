@@ -273,8 +273,8 @@ private:
 	void layout();
 	void selectTool(Tool tool);
 	void settingsChanged();
-	void applyTextStyle();
-	void syncTextStyle();
+	void applyStyle();
+	void syncStyle();
 	void refreshPanels();
 	void showTab(int index);
 	void showMenu(int index, QPoint at);
@@ -317,7 +317,7 @@ private:
 	Toolbox *_toolbox = nullptr;
 	Canvas *_canvas = nullptr;
 	ColorDock *_color = nullptr;
-	int _textStyleOf = 0; // the text layer the options show
+	int _styleOf = 0; // the text layer the options show
 	std::vector<TextButton*> _tabs;
 	LayersDock *_layers = nullptr;
 	BrushesDock *_brushes = nullptr;
@@ -372,14 +372,14 @@ Window::Window(OpenArgs args)
 			_toolbox->refresh();
 		});
 	_canvas = Ui::CreateChild<Canvas>(this, &_settings);
-	_options->setTextStyleCallback([=] { applyTextStyle(); });
+	_options->setStyleCallback([=] { applyStyle(); });
 	_options->setTransformCallback([=](TransformAction action) {
 		_canvas->transformAction(action);
 	});
 	_color = Ui::CreateChild<ColorDock>(this, [=](QColor color) {
 		_settings.primary = color;
 		_toolbox->refresh();
-		applyTextStyle();
+		applyStyle();
 	});
 	_color->setColor(_settings.primary);
 	const auto tabs = std::array<QString, 4>{
@@ -515,7 +515,7 @@ void Window::setDocument(std::unique_ptr<Document> document) {
 	_canvas->setDocument(_document.get());
 	_document->layersChanged() | rpl::on_next([=] {
 		refreshPanels();
-		syncTextStyle();
+		syncStyle();
 	}, _documentLifetime);
 	refreshPanels();
 	updateTitle();
@@ -545,8 +545,8 @@ void Window::refreshPanels() {
 
 void Window::selectTool(Tool tool) {
 	_settings.tool = tool;
-	_textStyleOf = 0;
-	syncTextStyle();
+	_styleOf = 0;
+	syncStyle();
 	_options->rebuild();
 	_toolbox->refresh();
 	_canvas->toolChanged();
@@ -554,7 +554,7 @@ void Window::selectTool(Tool tool) {
 }
 
 void Window::settingsChanged() {
-	applyTextStyle();
+	applyStyle();
 	_options->rebuild();
 	_toolbox->refresh();
 	_brushes->refresh();
@@ -566,41 +566,65 @@ void Window::setPrimary(QColor color) {
 	_color->setColor(color);
 	_color->remember(color);
 	_toolbox->refresh();
-	applyTextStyle();
+	applyStyle();
 }
 
-void Window::applyTextStyle() {
-	const auto layer = _document ? _document->active() : nullptr;
-	if (_settings.tool != Tool::Text || !layer || !layer->text) {
-		return;
-	}
-	auto spec = *layer->text;
-	spec.family = _settings.textFamily;
-	spec.size = _settings.textSize;
-	spec.bold = _settings.textBold;
-	spec.italic = _settings.textItalic;
-	spec.align = _settings.textAlign;
-	spec.color = _settings.primary;
-	_document->setText(layer->id, spec, u"Text style"_q);
+namespace {
+
+[[nodiscard]] bool IsShapeTool(Tool tool) {
+	return (tool == Tool::Line)
+		|| (tool == Tool::Rectangle)
+		|| (tool == Tool::Ellipse);
 }
 
-void Window::syncTextStyle() {
+} // namespace
+
+void Window::applyStyle() {
 	const auto layer = _document ? _document->active() : nullptr;
-	if (_settings.tool != Tool::Text
-		|| !layer
-		|| !layer->text
-		|| layer->id == _textStyleOf) {
+	if (!layer) {
 		return;
 	}
-	// The options show the chosen text, to change it.
-	_textStyleOf = layer->id;
-	const auto &spec = *layer->text;
-	_settings.textFamily = spec.family;
-	_settings.textSize = spec.size;
-	_settings.textBold = spec.bold;
-	_settings.textItalic = spec.italic;
-	_settings.textAlign = spec.align;
-	_settings.primary = spec.color;
+	if (_settings.tool == Tool::Text && layer->text) {
+		auto spec = *layer->text;
+		spec.family = _settings.textFamily;
+		spec.size = _settings.textSize;
+		spec.bold = _settings.textBold;
+		spec.italic = _settings.textItalic;
+		spec.align = _settings.textAlign;
+		spec.color = _settings.primary;
+		_document->setText(layer->id, spec, u"Text style"_q);
+	} else if (IsShapeTool(_settings.tool) && layer->shape) {
+		auto spec = *layer->shape;
+		spec.width = _settings.shapeWidth;
+		spec.fill = _settings.shapeFill;
+		spec.color = _settings.primary;
+		_document->setShape(layer->id, spec, u"Shape style"_q);
+	}
+}
+
+void Window::syncStyle() {
+	const auto layer = _document ? _document->active() : nullptr;
+	if (!layer || layer->id == _styleOf) {
+		return;
+	}
+	// The options show the chosen text or shape, to change it.
+	if (_settings.tool == Tool::Text && layer->text) {
+		const auto &spec = *layer->text;
+		_settings.textFamily = spec.family;
+		_settings.textSize = spec.size;
+		_settings.textBold = spec.bold;
+		_settings.textItalic = spec.italic;
+		_settings.textAlign = spec.align;
+		_settings.primary = spec.color;
+	} else if (IsShapeTool(_settings.tool) && layer->shape) {
+		const auto &spec = *layer->shape;
+		_settings.shapeWidth = spec.width;
+		_settings.shapeFill = spec.fill;
+		_settings.primary = spec.color;
+	} else {
+		return;
+	}
+	_styleOf = layer->id;
 	crl::on_main(this, [=] {
 		_color->setColor(_settings.primary);
 		_options->rebuild();
@@ -1137,7 +1161,7 @@ void Window::addText(QPoint at) {
 	if (!text) {
 		return;
 	}
-	_textStyleOf = _document->addTextLayer({
+	_styleOf = _document->addTextLayer({
 		.text = *text,
 		.family = _settings.textFamily,
 		.size = _settings.textSize,

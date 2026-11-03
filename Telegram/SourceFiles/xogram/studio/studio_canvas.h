@@ -40,6 +40,7 @@ struct ToolSettings {
 
 	double shapeWidth = 6.;
 	bool shapeFill = false;
+	bool shapeLayers = true; // each shape on its own, editable
 
 	enum class SelectMode {
 		Replace,
@@ -192,6 +193,10 @@ private:
 	[[nodiscard]] int transformHandleAt(QPointF widget) const;
 	void updateTransformCursor(QPointF widget);
 	void paintTransform(QPainter &p);
+	[[nodiscard]] ShapeSpec shapeSpec(
+		QPointF from,
+		QPointF to,
+		Qt::KeyboardModifiers mods) const;
 	[[nodiscard]] QPainterPath shapePath(
 		QPointF from,
 		QPointF to,
