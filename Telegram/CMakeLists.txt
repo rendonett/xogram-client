@@ -205,6 +205,8 @@ list(APPEND xogram_files
     xogram/plugins/xogram_plugins.h
     xogram/plugins/xogram_plugins_internal.h
     xogram/plugins/xogram_plugins_ui.cpp
+        xogram/plugins/xogram_plugins_workshop.cpp
+        xogram/plugins/xogram_plugins_workshop.h
 )
 target_link_libraries(Telegram PRIVATE pybind11::embed)
 target_compile_definitions(Telegram

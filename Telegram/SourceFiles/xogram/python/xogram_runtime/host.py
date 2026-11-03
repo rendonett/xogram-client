@@ -496,6 +496,8 @@ def inspect(path: str) -> dict:
         else:
             with open(path, encoding="utf-8") as f:
                 info = parse_metadata(f.read(), path)
+    except SyntaxError as e:
+        return {"error": f"syntax error, line {e.lineno}: {e.msg}"}
     except (OSError, PluginError, UnicodeDecodeError, ValueError) as e:
         return {"error": str(e)}
     d = info.as_dict()

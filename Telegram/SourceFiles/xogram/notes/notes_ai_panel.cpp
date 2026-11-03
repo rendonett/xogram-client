@@ -4,6 +4,10 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/notes/notes_ai_panel.h"
 
+#include "xogram/plugins/xogram_plugins_workshop.h"
+#include "ui/boxes/confirm_box.h"
+#include "ui/widgets/labels.h"
+
 #include "xogram/ui/xogram_cards.h"
 
 #include "xogram/notes/notes_ai.h"
@@ -89,6 +93,68 @@ struct ActionSpec {
 		{ u"type"_q, u"object"_q },
 		{ u"properties"_q, object },
 		{ u"required"_q, QJsonArray::fromStringList(required) },
+	};
+}
+
+[[nodiscard]] std::vector<ActionSpec> PluginActions() {
+	return {
+		{ u"New plugin"_q, u"I want a new plugin. If it is not clear what "
+			"it should do, ask me in one short message; otherwise write it, "
+			"check it and save the draft."_q },
+		{ u"Fix the last one"_q, u"Read the log and the code of the plugin "
+			"we worked on last, find what is wrong and save a fixed draft."_q },
+		{ u"My plugins"_q, u"List my plugins and say in a line what each "
+			"one does."_q },
+	};
+}
+
+[[nodiscard]] std::vector<Ai::ToolSpec> PluginTools() {
+	const auto schema = [](
+			std::vector<std::pair<QString, QString>> fields,
+			QStringList required) {
+		auto properties = QJsonObject();
+		for (const auto &[name, description] : fields) {
+			properties.insert(name, QJsonObject{
+				{ u"type"_q, u"string"_q },
+				{ u"description"_q, description },
+			});
+		}
+		return QJsonObject{
+			{ u"type"_q, u"object"_q },
+			{ u"properties"_q, properties },
+			{ u"required"_q, QJsonArray::fromStringList(required) },
+		};
+	};
+	return {
+		{
+			u"list_plugins"_q,
+			u"Installed plugins and drafts: id, name, version, on or off, "
+				"load errors."_q,
+			schema({}, {}),
+		},
+		{
+			u"read_plugin"_q,
+			u"The code of a plugin or a draft by its id."_q,
+			schema({ { u"id"_q, u"The plugin id."_q } }, { u"id"_q }),
+		},
+		{
+			u"plugin_log"_q,
+			u"The latest lines of a plugin's log: errors, tracebacks and "
+				"its own self.log lines."_q,
+			schema({ { u"id"_q, u"The plugin id."_q } }, { u"id"_q }),
+		},
+		{
+			u"check_plugin"_q,
+			u"Checks the code without running it: syntax and metadata."_q,
+			schema({ { u"code"_q, u"The whole .plugin file."_q } }, { u"code"_q }),
+		},
+		{
+			u"save_plugin"_q,
+			u"Checks and saves the code as a draft. It does not run: the "
+				"user reads it and presses Install. Always save the whole "
+				"file."_q,
+			schema({ { u"code"_q, u"The whole .plugin file."_q } }, { u"code"_q }),
+		},
 	};
 }
 
@@ -378,7 +444,30 @@ AiPanel::AiPanel(QWidget *parent, AiContext context)
 , _chat(Ui::CreateChild<QTextBrowser>(this))
 , _input(Ui::CreateChild<Input>(this))
 , _send(Ui::CreateChild<IconButton>(this, st::notesSendIcon))
-, _stop(Ui::CreateChild<IconButton>(this, st::notesIconAiStop)) {
+, _stop(Ui::CreateChild<IconButton>(this, st::notesIconAiStop))
+, _mode(Ui::CreateChild<Chip>(this, u"Plugins"_q)) {
+	_pluginEngine = std::make_unique<Ai::Engine>(PluginTools(), Ai::Engine::Callbacks{
+		.updated = [=] { renderDelayed(); },
+		.runTool = [=](const Ai::ToolCall &call) {
+			return runPluginTool(call.name, call.arguments);
+		},
+		.context = [] { return QString(); },
+		.finished = [=] {
+			render();
+			updateBusy();
+		},
+		.system = [] {
+			return Plugins::Workshop::Reference()
+				+ u"\n\nWork like this: write the whole plugin, call "
+				"check_plugin and fix what it reports, then save_plugin. "
+				"Tell the user in a sentence or two what the plugin does "
+				"and that the Install link under your message turns it on. "
+				"Never claim it is installed. To fix a plugin read its log "
+				"and code first. Answer in the language the user writes "
+				"in. Plugins now:\n"_q
+				+ Plugins::Workshop::List();
+		},
+	});
 	_engine = std::make_unique<Ai::Engine>(Tools(), Ai::Engine::Callbacks{
 		.updated = [=] { renderDelayed(); },
 		.runTool = [=](const Ai::ToolCall &call) {
@@ -397,7 +486,7 @@ AiPanel::AiPanel(QWidget *parent, AiContext context)
 	});
 	_clear->setToolTip(u"New chat"_q);
 	_clear->setClickedCallback([=] {
-		_engine->clear();
+		engine().clear();
 		render();
 		updateBusy();
 	});
@@ -418,10 +507,19 @@ AiPanel::AiPanel(QWidget *parent, AiContext context)
 		chip->setClickedCallback([=] { sendAction(prompt); });
 		_chips.push_back(chip);
 	}
+	for (const auto &action : PluginActions()) {
+		const auto chip = Ui::CreateChild<Chip>(this, action.label);
+		const auto prompt = action.prompt;
+		chip->setClickedCallback([=] { sendAction(prompt); });
+		chip->hide();
+		_pluginChips.push_back(chip);
+	}
+	_mode->setToolTip(u"Write plugins with the assistant"_q);
+	_mode->setClickedCallback([=] { setPluginMode(!_plugins); });
 
 	_input->submitted = [=] {
 		const auto text = _input->toPlainText().trimmed();
-		if (!text.isEmpty() && !_engine->busy()) {
+		if (!text.isEmpty() && !engine().busy()) {
 			_input->clear();
 			send(text);
 		}
@@ -433,7 +531,7 @@ AiPanel::AiPanel(QWidget *parent, AiContext context)
 	_send->setClickedCallback([=] { _input->submitted(); });
 	_stop->setToolTip(u"Stop"_q);
 	_stop->setClickedCallback([=] {
-		_engine->stop();
+		engine().stop();
 		updateBusy();
 	});
 
@@ -442,6 +540,102 @@ AiPanel::AiPanel(QWidget *parent, AiContext context)
 }
 
 AiPanel::~AiPanel() = default;
+
+Ai::Engine &AiPanel::engine() const {
+	return _plugins ? *_pluginEngine : *_engine;
+}
+
+void AiPanel::setPluginMode(bool plugins) {
+	if (_plugins == plugins || engine().busy()) {
+		return;
+	}
+	_plugins = plugins;
+	for (const auto chip : _chips) {
+		chip->setVisible(!plugins);
+	}
+	for (const auto chip : _pluginChips) {
+		chip->setVisible(plugins);
+	}
+	_input->setPlaceholderText(plugins
+		? u"Describe a plugin to make or to change…"_q
+		: u"Ask about your notes…"_q);
+	setColors(_colors);
+	updateGeometries();
+	render();
+	updateBusy();
+}
+
+QString AiPanel::runPluginTool(
+		const QString &name,
+		const QJsonObject &arguments) {
+	using namespace Plugins::Workshop;
+	const auto arg = [&](const QString &key) {
+		return arguments.value(key).toString();
+	};
+	if (name == u"list_plugins"_q) {
+		return List();
+	} else if (name == u"read_plugin"_q) {
+		return Source(arg(u"id"_q));
+	} else if (name == u"plugin_log"_q) {
+		return Log(arg(u"id"_q));
+	} else if (name == u"check_plugin"_q) {
+		return Check(arg(u"code"_q));
+	} else if (name == u"save_plugin"_q) {
+		const auto saved = SaveDraft(arg(u"code"_q));
+		return saved.error.isEmpty()
+			? u"Saved draft %1 (%2). The user can install it now."_q.arg(
+				saved.id,
+				saved.name)
+			: saved.error;
+	}
+	return u"Error: unknown tool."_q;
+}
+
+void AiPanel::installDraft(const QString &id) {
+	if (!Plugins::Workshop::HasDraft(id)) {
+		_context.toast(u"The draft is gone."_q);
+		return;
+	}
+	const auto weak = base::make_weak(this);
+	_context.showBox(Ui::MakeConfirmBox({
+		.text = u"Install and turn on the plugin \"%1\"? A plugin can do "
+			"anything with your account: read its code first if you are not "
+			"sure."_q.arg(id),
+		.confirmed = [=](Fn<void()> close) {
+			close();
+			const auto strong = weak.get();
+			if (!strong) {
+				return;
+			}
+			const auto result = Plugins::Workshop::InstallDraft(id);
+			if (result.ok) {
+				strong->_context.toast(u"The plugin is on."_q);
+			} else if (!strong->engine().busy()) {
+				strong->send(u"Installing the plugin %1 failed: %2\nFix it."_q
+					.arg(id, result.error));
+			}
+		},
+		.confirmText = u"Install"_q,
+	}));
+}
+
+void AiPanel::showDraftCode(const QString &id) {
+	const auto code = Plugins::Workshop::Source(id);
+	_context.showBox(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(id + u".plugin"_q));
+		box->setWidth(st::boxWideWidth);
+		const auto label = box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			rpl::single(code),
+			st::boxLabel));
+		label->setSelectable(true);
+		box->addButton(rpl::single(u"Copy"_q), [=] {
+			QGuiApplication::clipboard()->setText(code);
+			box->showToast(u"Copied."_q);
+		});
+		box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
+	}));
+}
 
 rpl::producer<> AiPanel::closeRequests() const {
 	return _closeRequests.events();
@@ -458,6 +652,14 @@ void AiPanel::setColors(const AiColors &colors) {
 	}
 	for (const auto chip : _chips) {
 		chip->setColors(colors.codeBg, colors.rowOver, colors.fg);
+	}
+	for (const auto chip : _pluginChips) {
+		chip->setColors(colors.codeBg, colors.rowOver, colors.fg);
+	}
+	if (_plugins) {
+		_mode->setColors(colors.accent, colors.accent, colors.bg);
+	} else {
+		_mode->setColors(colors.codeBg, colors.rowOver, colors.fg);
 	}
 	auto palette = _chat->palette();
 	palette.setColor(QPalette::Base, colors.bg);
@@ -491,13 +693,16 @@ QString AiPanel::contextLine() const {
 }
 
 void AiPanel::send(const QString &text) {
-	_engine->send(text);
+	engine().send(text);
 	render();
 	updateBusy();
 }
 
 void AiPanel::sendAction(const QString &prompt) {
-	if (_engine->busy()) {
+	if (engine().busy()) {
+		return;
+	} else if (_plugins) {
+		send(prompt);
 		return;
 	}
 	if (_context.currentPath().isEmpty()) {
@@ -511,7 +716,7 @@ void AiPanel::sendAction(const QString &prompt) {
 }
 
 void AiPanel::updateBusy() {
-	const auto busy = _engine->busy();
+	const auto busy = engine().busy();
 	_send->setVisible(!busy);
 	_stop->setVisible(busy);
 	update();
@@ -530,10 +735,19 @@ void AiPanel::renderDelayed() {
 
 void AiPanel::render() {
 	_renderQueued = false;
-	const auto &messages = _engine->messages();
+	const auto &messages = engine().messages();
 	auto markdown = QString();
-	const auto busy = _engine->busy();
-	if (messages.empty()) {
+	const auto busy = engine().busy();
+	if (messages.empty() && _plugins) {
+		markdown = Ai::Ready()
+			? u"**Plugin workshop**\n\nDescribe a plugin in your own words: "
+				"the assistant writes it, checks it and saves a draft. Read it "
+				"with Code, turn it on with Install; if it breaks, press "
+				"\"Fix the last one\". Plugins can do anything with your "
+				"account, install only what you understand."_q
+			: u"**Plugin workshop**\n\nOpen the [AI settings](xo:settings) "
+				"and paste an API key first."_q;
+	} else if (messages.empty()) {
 		const auto &provider = Ai::FindProvider(Ai::CurrentConfig().provider);
 		markdown = Ai::Ready()
 			? u"**Notes assistant** · %1\n\nAsk anything about your notes, "
@@ -567,6 +781,13 @@ void AiPanel::render() {
 			}
 		} break;
 		case Ai::Message::Role::Tool:
+			if (_plugins
+				&& message.toolName == u"save_plugin"_q
+				&& message.text.startsWith(u"Saved draft "_q)) {
+				const auto id = message.text.mid(12).section(' ', 0, 0);
+				markdown += u"\n\n🧩 **%1** · [Install](xo:pinstall:%1) · "
+					"[Code](xo:pcode:%1)"_q.arg(id);
+			}
 			break;
 		case Ai::Message::Role::Notice:
 			markdown += u"\n\n*⚠ "_q + message.text + u"*"_q;
@@ -593,9 +814,15 @@ void AiPanel::linkClicked(const QUrl &url) {
 	if (command == u"settings"_q) {
 		_context.showBox(Box(AiSettingsBox));
 		return;
+	} else if (command == u"pinstall"_q) {
+		installDraft(parts.value(1));
+		return;
+	} else if (command == u"pcode"_q) {
+		showDraftCode(parts.value(1));
+		return;
 	}
 	const auto index = parts.value(1).toInt();
-	const auto &messages = _engine->messages();
+	const auto &messages = engine().messages();
 	if (index < 0 || index >= int(messages.size())) {
 		return;
 	}
@@ -768,6 +995,9 @@ void AiPanel::updateGeometries() {
 	_close->moveToRight(skip, buttonTop);
 	_clear->moveToRight(skip + _close->width(), buttonTop);
 	_settings->moveToRight(skip + 2 * _close->width(), buttonTop);
+	_mode->moveToLeft(
+		_settings->x() - st::notesAiChipSkip - _mode->width(),
+		(header - _mode->height()) / 2);
 
 	const auto inner = width() - padding.left() - padding.right();
 	const auto inputHeight = _input->wantedHeight();
@@ -786,7 +1016,7 @@ void AiPanel::updateGeometries() {
 	// Chips wrap into rows above the input.
 	auto rows = std::vector<std::vector<not_null<Chip*>>>(1);
 	auto rowWidth = 0;
-	for (const auto chip : _chips) {
+	for (const auto chip : (_plugins ? _pluginChips : _chips)) {
 		const auto w = chip->width() + st::notesAiChipSkip;
 		if (rowWidth && rowWidth + chip->width() > inner) {
 			rows.emplace_back();
@@ -839,7 +1069,7 @@ void AiPanel::paintEvent(QPaintEvent *e) {
 		const auto left = padding.left()
 			+ QFontMetrics(font).horizontalAdvance(title)
 			+ st::notesAiChipSkip;
-		const auto right = _settings->x() - st::notesAiChipSkip;
+		const auto right = _mode->x() - st::notesAiChipSkip;
 		p.setFont(st::normalFont->f);
 		p.setPen(_colors.sub);
 		const auto text = QFontMetrics(st::normalFont->f).elidedText(

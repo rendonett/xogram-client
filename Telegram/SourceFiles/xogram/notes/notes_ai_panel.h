@@ -67,6 +67,13 @@ private:
 	class Chip;
 	class IconButton;
 
+	[[nodiscard]] Ai::Engine &engine() const;
+	void setPluginMode(bool plugins);
+	void installDraft(const QString &id);
+	void showDraftCode(const QString &id);
+	[[nodiscard]] QString runPluginTool(
+		const QString &name,
+		const QJsonObject &arguments);
 	void send(const QString &text);
 	void sendAction(const QString &prompt);
 	void render();
@@ -82,11 +89,15 @@ private:
 	const AiContext _context;
 	AiColors _colors;
 	std::unique_ptr<Ai::Engine> _engine;
+	std::unique_ptr<Ai::Engine> _pluginEngine; // the plugin workshop
+	bool _plugins = false;
 	not_null<IconButton*> _settings;
 	not_null<IconButton*> _clear;
 	not_null<IconButton*> _close;
 	not_null<QTextBrowser*> _chat;
 	std::vector<not_null<Chip*>> _chips;
+	std::vector<not_null<Chip*>> _pluginChips;
+	not_null<Chip*> _mode;
 	not_null<Input*> _input;
 	not_null<IconButton*> _send;
 	not_null<IconButton*> _stop;
