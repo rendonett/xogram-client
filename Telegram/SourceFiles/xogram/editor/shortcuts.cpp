@@ -4,6 +4,8 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/editor/shortcuts.h"
 
+#include "xogram/ui/xogram_cards.h"
+
 #include "settings/settings_common.h"
 #include "ui/layers/generic_box.h"
 #include "ui/layers/show.h"
@@ -221,15 +223,13 @@ void ShortcutsBox(
 		auto label = rpl::single(rpl::empty) | rpl::then(
 			EditorBindingsChanged()
 		) | rpl::map([=] {
-			const auto text = EditorBindingText(action);
-			return text.isEmpty() ? u"—"_q : text;
+			return EditorBindingText(action);
 		});
-		Settings::AddButtonWithLabel(
+		content->add(object_ptr<Xogram::Cards::KeyRow>(
 			content,
-			rpl::single(info.name),
-			std::move(label),
-			st::settingsButtonNoIcon
-		)->addClickHandler([=] {
+			info.name,
+			std::move(label)
+		))->setClickedCallback([=] {
 			show->showBox(Box(CaptureBox, action, [=](QString text) {
 				show->showToast(text);
 			}));

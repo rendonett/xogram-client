@@ -5967,7 +5967,7 @@ void Panel::showReminderBox(ReminderTarget target) {
 			std::vector<ReminderPreset> presets;
 			TimeId custom = 0;
 			int customIndex = 0;
-			Ui::Radioenum<int> *customRadio = nullptr;
+			Fn<void()> refresh;
 			Ui::InputField *field = nullptr;
 		};
 		const auto state = box->lifetime().make_state<State>();
@@ -6003,29 +6003,43 @@ void Panel::showReminderBox(ReminderTarget target) {
 		Ui::AddSkip(content);
 		Ui::AddSubsectionTitle(content, rpl::single(u"When"_q));
 
-		const auto customLabel = [=] {
-			return state->custom
-				? (ReminderWhen(state->custom) + u"  ·  change…"_q)
-				: u"Pick date and time…"_q;
-		};
 		const auto group = std::make_shared<Ui::RadioenumGroup<int>>(
 			stamp ? state->customIndex : 0);
-		const auto addRadio = [&](int value, const QString &text) {
-			return content->add(
-				object_ptr<Ui::Radioenum<int>>(
-					content,
-					group,
-					value,
-					text,
-					st::defaultBoxCheckbox),
-				st::boxRowPadding
-					+ style::margins(0, 0, 0, st::boxOptionListSkip));
+		const auto times = content->add(
+			object_ptr<Xogram::Cards::CardList>(content));
+		times->setCompact(true);
+		state->refresh = [=] {
+			using namespace Xogram::Cards;
+			const auto tile = [](TimeId when) {
+				return ClockTile(
+					base::unixtime::parse(when).time(),
+					st::xoCardCompactAvatar);
+			};
+			auto cards = std::vector<Card>();
+			for (auto i = 0; i != int(state->presets.size()); ++i) {
+				const auto &preset = state->presets[i];
+				cards.push_back({
+					.id = QString::number(i),
+					.title = preset.label,
+					.subtitle = ReminderWhen(preset.when),
+					.preview = tile(preset.when),
+					.selected = (group->current() == i),
+				});
+			}
+			cards.push_back({
+				.id = QString::number(state->customIndex),
+				.title = state->custom ? u"Chosen time"_q : u"Pick date and time…"_q,
+				.subtitle = state->custom
+					? (ReminderWhen(state->custom) + u" · click to change"_q)
+					: u"any day and hour"_q,
+				.preview = state->custom
+					? tile(state->custom)
+					: LetterTile(u"custom"_q, u"…"_q, st::xoCardCompactAvatar),
+				.selected = (group->current() == state->customIndex),
+			});
+			times->setCards(std::move(cards));
 		};
-		for (auto i = 0; i != int(state->presets.size()); ++i) {
-			const auto &preset = state->presets[i];
-			addRadio(i, preset.label + u"  ·  "_q + ReminderWhen(preset.when));
-		}
-		state->customRadio = addRadio(state->customIndex, customLabel());
+		state->refresh();
 
 		const auto pick = [=] {
 			const auto now = base::unixtime::now();
@@ -6038,24 +6052,23 @@ void Panel::showReminderBox(ReminderTarget target) {
 					.submit = rpl::single(u"Choose"_q),
 					.done = crl::guard(box, [=](TimeId when) {
 						state->custom = when;
-						state->customRadio->setText(customLabel());
 						group->setValue(state->customIndex);
+						state->refresh();
 						inner->closeBox();
 					}),
 					.time = initial,
 				});
 			}));
 		};
-		group->setChangedCallback([=](int value) {
-			if (value == state->customIndex && !state->custom) {
-				pick();
+		times->clicks() | rpl::on_next([=](QString id) {
+			const auto value = id.toInt();
+			const auto again = (group->current() == value);
+			group->setValue(value);
+			state->refresh();
+			if (value == state->customIndex && (!state->custom || again)) {
+				pick(); // a second click on the chosen time changes it
 			}
-		});
-		state->customRadio->clicks() | rpl::on_next([=] {
-			if (state->custom) {
-				pick(); // already chosen: a second click changes it
-			}
-		}, state->customRadio->lifetime());
+		}, times->lifetime());
 
 		Ui::AddSkip(content);
 		Ui::AddDividerText(

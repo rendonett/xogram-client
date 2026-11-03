@@ -46,3 +46,12 @@ xoSearchPadding: 12px;
 xoSearchFont: font(14px);
 
 xoEmptyPadding: margins(16px, 24px, 16px, 24px);
+
+xoKeyRowHeight: 40px;
+xoKeyRowSkip: 2px;
+xoKeyHeight: 24px;
+xoKeyPadding: 7px;
+xoKeyRadius: 6px;
+xoKeyDepth: 2px;
+xoKeySkip: 4px;
+xoKeyFont: font(12px semibold);

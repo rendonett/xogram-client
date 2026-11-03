@@ -141,7 +141,31 @@ private:
 
 };
 
+// An action and its keys drawn as keycaps, clickable to change them.
+class KeyRow final : public Ui::RpWidget {
+public:
+	KeyRow(QWidget *parent, QString name, rpl::producer<QString> keys);
+
+	void setClickedCallback(Fn<void()> callback);
+
+protected:
+	int resizeGetHeight(int newWidth) override;
+	void paintEvent(QPaintEvent *e) override;
+	void mouseReleaseEvent(QMouseEvent *e) override;
+	void enterEventHook(QEnterEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
+
+private:
+	QString _name;
+	QString _keys;
+	Fn<void()> _clicked;
+	bool _over = false;
+
+};
+
 // A tile with a letter in two colors taken from the id.
 [[nodiscard]] QImage LetterTile(const QString &id, const QString &title, int size);
+// A tile with a clock face showing the time, colored by the time of day.
+[[nodiscard]] QImage ClockTile(QTime time, int size);
 
 } // namespace Xogram::Cards

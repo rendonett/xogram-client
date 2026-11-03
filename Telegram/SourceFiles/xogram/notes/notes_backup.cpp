@@ -4,6 +4,9 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/notes/notes_backup.h"
 
+#include "xogram/ui/xogram_cards.h"
+#include "styles/style_xogram_cards.h"
+
 #include "api/api_common.h"
 #include "apiwrap.h"
 #include "base/unixtime.h"
@@ -62,6 +65,60 @@ struct Built {
 	int files = 0;
 	int skipped = 0;
 };
+
+// What a backup would hold, for the box to show before it is made.
+struct Census {
+	int notes = 0;
+	int pictures = 0;
+	int other = 0;
+	qint64 bytes = 0;
+	qint64 historyBytes = 0;
+	int versions = 0;
+};
+
+[[nodiscard]] Census CountFolder(const QString &root) {
+	auto result = Census();
+	const auto base = QDir(root);
+	auto it = QDirIterator(
+		root,
+		QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot,
+		QDirIterator::Subdirectories);
+	while (it.hasNext()) {
+		const auto path = it.next();
+		const auto rel = base.relativeFilePath(path);
+		const auto size = QFileInfo(path).size();
+		if (rel.startsWith(u".git/"_q)
+			|| rel.startsWith(u".trash/"_q)
+			|| rel.startsWith(u".xogram/replaced/"_q)
+			|| size > kMaxFile) {
+			continue;
+		} else if (rel.startsWith(u".xogram/history/"_q)) {
+			result.historyBytes += size;
+			++result.versions;
+			continue;
+		}
+		result.bytes += size;
+		const auto lower = rel.toLower();
+		if (lower.endsWith(u".md"_q) || lower.endsWith(u".canvas"_q)) {
+			++result.notes;
+		} else if (lower.endsWith(u".png"_q)
+			|| lower.endsWith(u".jpg"_q)
+			|| lower.endsWith(u".jpeg"_q)
+			|| lower.endsWith(u".webp"_q)
+			|| lower.endsWith(u".gif"_q)) {
+			++result.pictures;
+		} else if (!rel.startsWith('.')) {
+			++result.other;
+		}
+	}
+	return result;
+}
+
+[[nodiscard]] QString Megabytes(qint64 bytes) {
+	return (bytes < 1024 * 1024)
+		? u"%1 KB"_q.arg(std::max((bytes + 1023) / 1024, qint64(1)))
+		: u"%1 MB"_q.arg(bytes / (1024. * 1024.), 0, 'f', 1);
+}
 
 [[nodiscard]] Built BuildZip(const QString &root, bool history) {
 	auto result = Built();
@@ -395,7 +452,10 @@ void Download(
 void ShowBackupBox(not_null<Window::SessionController*> controller) {
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(rpl::single(u"Back up notes to Telegram"_q));
-		box->setWidth(st::boxWidth);
+		box->setWidth(st::boxWideWidth);
+		const auto census = CountFolder(Folder());
+		const auto summary = box->verticalLayout()->add(
+			object_ptr<Xogram::Cards::CardList>(box->verticalLayout()));
 		Ui::AddDividerText(
 			box->verticalLayout(),
 			rpl::single(u"The whole notes folder goes to Saved Messages as "
@@ -405,9 +465,43 @@ void ShowBackupBox(not_null<Window::SessionController*> controller) {
 		Ui::AddSkip(box->verticalLayout());
 		const auto history = box->addRow(object_ptr<Ui::Checkbox>(
 			box,
-			u"Include the version history"_q,
+			u"Include the version history (%1 versions, %2)"_q.arg(
+				census.versions).arg(Megabytes(census.historyBytes)),
 			false,
 			st::defaultBoxCheckbox));
+		const auto showSummary = [=](bool withHistory) {
+			auto parts = QStringList{
+				u"%1 notes"_q.arg(census.notes),
+				u"%1 pictures"_q.arg(census.pictures),
+			};
+			if (census.other) {
+				parts.push_back(u"%1 other files"_q.arg(census.other));
+			}
+			auto badges = std::vector<Xogram::Cards::Badge>();
+			if (withHistory) {
+				badges.push_back({
+					u"+ history"_q,
+					Xogram::Cards::BadgeKind::Accent,
+				});
+			}
+			summary->setCards({ Xogram::Cards::Card{
+				.id = u"backup"_q,
+				.title = u"About %1 before packing"_q.arg(Megabytes(
+					census.bytes + (withHistory ? census.historyBytes : 0))),
+				.subtitle = parts.join(u" · "_q),
+				.description = QDir::toNativeSeparators(Folder()),
+				.badges = std::move(badges),
+				.preview = Xogram::Cards::LetterTile(
+					u"backup"_q,
+					u"⇪"_q,
+					st::xoCardAvatar),
+				.descriptionLines = 1,
+			} });
+		};
+		showSummary(false);
+		history->checkedChanges() | rpl::on_next(
+			showSummary,
+			history->lifetime());
 		Ui::AddSkip(box->verticalLayout());
 		const auto password = AddPasswordField(
 			box,

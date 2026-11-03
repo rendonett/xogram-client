@@ -80,6 +80,49 @@ QImage LetterTile(const QString &id, const QString &title, int size) {
 	return result;
 }
 
+QImage ClockTile(QTime time, int size) {
+	const auto ratio = style::DevicePixelRatio();
+	auto result = QImage(
+		QSize(size, size) * ratio,
+		QImage::Format_ARGB32_Premultiplied);
+	result.setDevicePixelRatio(ratio);
+	result.fill(Qt::transparent);
+	const auto hour = time.hour() + time.minute() / 60.;
+	// Night blue, morning orange, day azure, evening violet.
+	const auto hue = (hour < 6.)
+		? 230
+		: (hour < 11.)
+		? 30
+		: (hour < 18.)
+		? 200
+		: 275;
+	const auto dark = (hour < 6. || hour >= 21.);
+	auto gradient = QLinearGradient(0, 0, size, size);
+	gradient.setColorAt(0., QColor::fromHsv(hue, dark ? 120 : 130, dark ? 150 : 235));
+	gradient.setColorAt(1., QColor::fromHsv((hue + 30) % 360, 170, dark ? 100 : 190));
+	auto p = QPainter(&result);
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(Qt::NoPen);
+	p.setBrush(gradient);
+	const auto radius = st::xoCardAvatarRadius * size / double(st::xoCardAvatar);
+	p.drawRoundedRect(QRectF(0, 0, size, size), radius, radius);
+	const auto c = QPointF(size / 2., size / 2.);
+	const auto face = size * 0.32;
+	p.setPen(QPen(QColor(255, 255, 255), std::max(size / 18., 1.)));
+	p.setBrush(Qt::NoBrush);
+	p.drawEllipse(c, face, face);
+	const auto hand = [&](double turns, double length) {
+		const auto angle = turns * 2. * M_PI - M_PI / 2.;
+		p.drawLine(c, c + QPointF(std::cos(angle), std::sin(angle)) * length);
+	};
+	auto pen = QPen(QColor(255, 255, 255), std::max(size / 14., 1.2));
+	pen.setCapStyle(Qt::RoundCap);
+	p.setPen(pen);
+	hand(std::fmod(hour, 12.) / 12., face * 0.55);
+	hand(time.minute() / 60., face * 0.8);
+	return result;
+}
+
 CardList::CardList(QWidget *parent)
 : RpWidget(parent) {
 	setMouseTracking(true);
@@ -550,6 +593,92 @@ void SearchField::paintEvent(QPaintEvent *e) {
 			st::xoSearchHeight),
 		st::xoSearchRadius,
 		st::xoSearchRadius);
+}
+
+KeyRow::KeyRow(QWidget *parent, QString name, rpl::producer<QString> keys)
+: RpWidget(parent)
+, _name(std::move(name)) {
+	setCursor(style::cur_pointer);
+	std::move(keys) | rpl::on_next([=](QString text) {
+		_keys = text;
+		update();
+	}, lifetime());
+	style::PaletteChanged() | rpl::on_next([=] { update(); }, lifetime());
+}
+
+void KeyRow::setClickedCallback(Fn<void()> callback) {
+	_clicked = std::move(callback);
+}
+
+int KeyRow::resizeGetHeight(int newWidth) {
+	return st::xoKeyRowHeight;
+}
+
+void KeyRow::paintEvent(QPaintEvent *e) {
+	auto p = QPainter(this);
+	auto hq = PainterHighQualityEnabler(p);
+	const auto &margin = st::xoCardsMargin;
+	const auto row = rect().marginsRemoved(
+		{ margin.left(), st::xoKeyRowSkip, margin.right(), st::xoKeyRowSkip });
+	if (_over) {
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::windowBgOver);
+		p.drawRoundedRect(row, st::xoCardRadius, st::xoCardRadius);
+	}
+	// The keys from the right: "Ctrl+Shift+N" is three caps.
+	auto parts = _keys.isEmpty()
+		? QStringList{ u"—"_q }
+		: _keys.split(u", "_q).front().split('+');
+	if (_keys.endsWith(u"++"_q)) {
+		parts.removeAll(QString());
+		parts.push_back(u"+"_q);
+	}
+	p.setFont(st::xoKeyFont);
+	auto x = row.x() + row.width() - st::xoCardPadding.right();
+	const auto h = st::xoKeyHeight;
+	const auto y = row.y() + (row.height() - h) / 2;
+	for (auto i = int(parts.size()) - 1; i >= 0; --i) {
+		const auto text = parts[i];
+		const auto w = std::max(
+			st::xoKeyFont->width(text) + st::xoKeyPadding * 2,
+			h);
+		x -= w;
+		const auto cap = QRect(x, y, w, h);
+		auto shade = st::windowSubTextFg->c;
+		shade.setAlphaF(0.35);
+		p.setPen(Qt::NoPen);
+		p.setBrush(shade);
+		p.drawRoundedRect(cap.translated(0, st::xoKeyDepth), st::xoKeyRadius, st::xoKeyRadius);
+		p.setBrush(st::windowBg);
+		p.setPen(QPen(shade, 1.));
+		p.drawRoundedRect(cap, st::xoKeyRadius, st::xoKeyRadius);
+		p.setPen(_keys.isEmpty() ? st::windowSubTextFg : st::windowFg);
+		p.drawText(cap, Qt::AlignCenter, text);
+		x -= st::xoKeySkip;
+	}
+	p.setFont(st::normalFont);
+	p.setPen(st::windowFg);
+	const auto left = row.x() + st::xoCardPadding.left();
+	p.drawText(
+		QRect(left, row.y(), std::max(x - left - st::xoCardGap, 1), row.height()),
+		Qt::AlignLeft | Qt::AlignVCenter,
+		st::normalFont->elided(_name, std::max(x - left - st::xoCardGap, 1)));
+}
+
+void KeyRow::mouseReleaseEvent(QMouseEvent *e) {
+	if (e->button() == Qt::LeftButton && rect().contains(e->pos()) && _clicked) {
+		_clicked();
+	}
+}
+
+void KeyRow::enterEventHook(QEnterEvent *e) {
+	_over = true;
+	update();
+}
+
+void KeyRow::leaveEventHook(QEvent *e) {
+	_over = false;
+	update();
 }
 
 } // namespace Xogram::Cards

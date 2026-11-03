@@ -31,11 +31,14 @@
 #include "ui/widgets/popup_menu.h"
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
+#include "xogram/notes/notes_links.h"
 #include "xogram/notes/notes_reminders.h"
+#include "xogram/ui/xogram_cards.h"
 #include "xogram/notes/notes_settings.h"
 #include "styles/style_layers.h"
 #include "styles/style_notes.h"
 #include "styles/style_settings.h"
+#include "styles/style_xogram_cards.h"
 
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
@@ -542,26 +545,87 @@ void ChooseBox(
 			notes.push_back(tab);
 		}
 	}
-	Ui::AddSubsectionTitle(content, rpl::single(u"Add to"_q));
-	for (const auto &rel : notes) {
-		if (!Inside(rel) || !QFile::exists(Absolute(rel))) {
-			continue;
+	for (const auto &rel : AllNotes()) {
+		if (!notes.contains(rel)) {
+			notes.push_back(rel);
 		}
-		const auto label = (rel == settings.current)
-			? (Title(rel) + u"  ·  open now"_q)
-			: Title(rel);
-		::Settings::AddButtonWithIcon(
-			content,
-			rpl::single(label),
-			st::settingsButtonNoIcon
-		)->setClickedCallback([=] { choose(rel); });
 	}
-	::Settings::AddButtonWithIcon(
+	const auto current = settings.current;
+	const auto tabs = settings.tabs;
+	// The first lines of a note, without the Markdown marks.
+	const auto preview = [](const QString &rel) {
+		auto file = QFile(Absolute(rel));
+		if (!file.open(QIODevice::ReadOnly)) {
+			return QString();
+		}
+		auto lines = QStringList();
+		auto frontMatter = false;
+		for (const auto &raw : QString::fromUtf8(file.read(4096)).split('\n')) {
+			auto line = raw.trimmed();
+			if (line == u"---"_q) {
+				frontMatter = lines.isEmpty() && !frontMatter;
+				continue;
+			} else if (frontMatter || line.isEmpty()) {
+				continue;
+			}
+			while (line.startsWith('#') || line.startsWith('>')) {
+				line = line.mid(1).trimmed();
+			}
+			if (!line.isEmpty()) {
+				lines.push_back(line);
+			}
+			if (lines.size() == 2) {
+				break;
+			}
+		}
+		return lines.join(u" · "_q);
+	};
+	using namespace Xogram::Cards;
+	const auto search = content->add(object_ptr<SearchField>(
 		content,
-		rpl::single(u"New note in \"%1\""_q.arg(
-			QString::fromLatin1(kClipsFolder))),
-		st::settingsButtonNoIcon
-	)->setClickedCallback([=] { choose(QString()); });
+		u"Find a note"_q));
+	const auto list = content->add(object_ptr<CardList>(content));
+	const auto rebuild = [=] {
+		const auto query = search->text().trimmed();
+		auto cards = std::vector<Card>{ Card{
+			.id = QString(),
+			.title = u"New note"_q,
+			.subtitle = u"in \"%1\""_q.arg(QString::fromLatin1(kClipsFolder)),
+			.preview = LetterTile(u"+new"_q, u"+"_q, st::xoCardAvatar),
+		} };
+		auto shown = 0;
+		for (const auto &rel : notes) {
+			if (!Inside(rel) || !QFile::exists(Absolute(rel))) {
+				continue;
+			} else if (!query.isEmpty()
+				&& !rel.contains(query, Qt::CaseInsensitive)) {
+				continue;
+			} else if (++shown > 30) {
+				break;
+			}
+			auto badges = std::vector<Badge>();
+			if (rel == current) {
+				badges.push_back({ u"open now"_q, BadgeKind::Accent });
+			} else if (tabs.contains(rel)) {
+				badges.push_back({ u"tab"_q, BadgeKind::Muted });
+			}
+			const auto folder = ParentOf(rel);
+			cards.push_back({
+				.id = rel,
+				.title = Title(rel),
+				.subtitle = folder.isEmpty() ? u"notes"_q : folder,
+				.description = preview(rel),
+				.badges = std::move(badges),
+			});
+		}
+		list->setCards(std::move(cards));
+	};
+	rebuild();
+	search->changes() | rpl::on_next([=] { rebuild(); }, list->lifetime());
+	list->clicks() | rpl::on_next([=](QString rel) {
+		choose(rel);
+	}, list->lifetime());
+	box->setFocusCallback([=] { search->focus(); });
 	Ui::AddSkip(content);
 	Ui::AddDivider(content);
 	Ui::AddSkip(content);
