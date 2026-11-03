@@ -459,11 +459,22 @@ struct AudioFifoDeleter {
 };
 using AudioFifoPointer = std::unique_ptr<AVAudioFifo, AudioFifoDeleter>;
 
+// xogram: what the audio becomes; AAC as before by default.
+struct AudioTarget {
+	AVCodecID codec = AV_CODEC_ID_AAC;
+	const char *encoderName = nullptr;
+	AVSampleFormat format = AV_SAMPLE_FMT_FLTP;
+	int frequency = kAudioFrequency;
+	int channels = 0; // as the source, up to two
+	int bitratePerChannel = kAudioBitratePerChannel;
+};
+
 class AudioTranscoder final {
 public:
 	[[nodiscard]] bool init(
 		not_null<AVFormatContext*> output,
-		not_null<AVStream*> inStream);
+		not_null<AVStream*> inStream,
+		AudioTarget target = AudioTarget());
 	[[nodiscard]] bool process(
 		not_null<AVFormatContext*> output,
 		AVPacket *packet);
@@ -485,19 +496,24 @@ private:
 	AVStream *_stream = nullptr;
 	AVRational _inTimeBase = AVRational{ 0, 1 };
 	int64 _pts = 0;
+	int _frequency = kAudioFrequency;
 	bool _ptsSeeded = false;
 
 };
 
 bool AudioTranscoder::init(
 		not_null<AVFormatContext*> output,
-		not_null<AVStream*> inStream) {
+		not_null<AVStream*> inStream,
+		AudioTarget target) {
 	_decoder = MakeCodecPointer({ .stream = inStream });
 	if (!_decoder) {
 		return false;
 	}
 	_inTimeBase = inStream->time_base;
-	const auto codec = avcodec_find_encoder(AV_CODEC_ID_AAC);
+	_frequency = target.frequency;
+	const auto codec = target.encoderName
+		? avcodec_find_encoder_by_name(target.encoderName)
+		: avcodec_find_encoder(target.codec);
 	if (!codec) {
 		LogError(u"avcodec_find_encoder"_q, u"AAC"_q);
 		return false;
@@ -512,13 +528,15 @@ bool AudioTranscoder::init(
 		LogError(u"avcodec_alloc_context3"_q, u"AAC"_q);
 		return false;
 	}
-	const auto channels = std::clamp(_decoder->ch_layout.nb_channels, 1, 2);
+	const auto channels = target.channels
+		? target.channels
+		: std::clamp(_decoder->ch_layout.nb_channels, 1, 2);
 	av_channel_layout_default(&_encoder->ch_layout, channels);
 	_encoder->codec_type = AVMEDIA_TYPE_AUDIO;
-	_encoder->sample_fmt = AV_SAMPLE_FMT_FLTP;
-	_encoder->sample_rate = kAudioFrequency;
-	_encoder->time_base = AVRational{ 1, kAudioFrequency };
-	_encoder->bit_rate = kAudioBitratePerChannel * channels;
+	_encoder->sample_fmt = target.format;
+	_encoder->sample_rate = target.frequency;
+	_encoder->time_base = AVRational{ 1, target.frequency };
+	_encoder->bit_rate = target.bitratePerChannel * channels;
 	if (output->oformat->flags & AVFMT_GLOBALHEADER) {
 		_encoder->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
 	}
@@ -535,6 +553,9 @@ bool AudioTranscoder::init(
 		return false;
 	}
 	_stream->time_base = _encoder->time_base;
+	if (_encoder->frame_size <= 0) {
+		_encoder->frame_size = 1024;
+	}
 	_fifo = AudioFifoPointer(av_audio_fifo_alloc(
 		_encoder->sample_fmt,
 		channels,
@@ -590,7 +611,7 @@ bool AudioTranscoder::drainDecoder(not_null<AVFormatContext*> output) {
 					int64(av_rescale_q(
 						raw,
 						_inTimeBase,
-						AVRational{ 1, kAudioFrequency })),
+						AVRational{ 1, _frequency })),
 					int64(0));
 			}
 		}
@@ -2293,6 +2314,139 @@ Result RunFramesWebmSticker(
 			break;
 		}
 	}
+	return result;
+}
+
+bool CanEncodeMp3() {
+	return avcodec_find_encoder(AV_CODEC_ID_MP3)
+		&& av_guess_format("mp3", nullptr, nullptr);
+}
+
+Result RunAudio(const AudioJob &job, Fn<bool(float64)> progress) {
+	using Format = AudioJob::Format;
+	auto inWrap = ReadFileWrap();
+	inWrap.file.setFileName(job.path);
+	if (!inWrap.file.open(QIODevice::ReadOnly)) {
+		return {};
+	}
+	auto input = MakeFormatPointer(
+		&inWrap,
+		&ReadFileWrap::Read,
+		nullptr,
+		&ReadFileWrap::Seek);
+	if (!input
+		|| AvErrorWrap(avformat_find_stream_info(input.get(), nullptr))) {
+		return {};
+	}
+	const auto index = av_find_best_stream(
+		input.get(),
+		AVMEDIA_TYPE_AUDIO,
+		-1,
+		-1,
+		nullptr,
+		0);
+	if (index < 0) {
+		return {};
+	}
+	const auto inStream = input->streams[index];
+	const auto extension = (job.format == Format::Ogg)
+		? u"ogg"_q
+		: (job.format == Format::Mp3)
+		? u"mp3"_q
+		: u"m4a"_q;
+	auto temp = QTemporaryFile(TempFileTemplate(extension));
+	if (!temp.open()) {
+		return {};
+	}
+	const auto path = temp.fileName();
+	temp.close();
+	const auto pathUtf8 = path.toUtf8();
+	const auto muxer = (job.format == Format::Ogg)
+		? "ogg"
+		: (job.format == Format::Mp3)
+		? "mp3"
+		: "mp4";
+	auto output = (AVFormatContext*)nullptr;
+	if (AvErrorWrap(avformat_alloc_output_context2(
+			&output,
+			nullptr,
+			muxer,
+			pathUtf8.constData()))
+		|| !output) {
+		return {};
+	}
+	const auto cleanup = gsl::finally([&] {
+		if (output->pb) {
+			avio_closep(&output->pb);
+		}
+		avformat_free_context(output);
+	});
+	auto target = AudioTarget();
+	if (job.format == Format::Ogg) {
+		target.codec = AV_CODEC_ID_OPUS;
+		target.encoderName = "libopus";
+		target.format = AV_SAMPLE_FMT_FLT;
+		target.frequency = 48'000;
+	} else if (job.format == Format::Mp3) {
+		target.codec = AV_CODEC_ID_MP3;
+		target.frequency = 44'100;
+		target.bitratePerChannel = 96'000;
+	}
+	if (job.voice) {
+		target.channels = 1;
+		target.bitratePerChannel = 32'000;
+	}
+	auto transcoder = AudioTranscoder();
+	if (!transcoder.init(output, inStream, target)) {
+		return {};
+	}
+	if (AvErrorWrap(avio_open(
+			&output->pb,
+			pathUtf8.constData(),
+			AVIO_FLAG_WRITE))
+		|| AvErrorWrap(avformat_write_header(output, nullptr))) {
+		return {};
+	}
+	const auto duration = (input->duration > 0)
+		? (input->duration * 1000 / AV_TIME_BASE)
+		: crl::time(0);
+	auto packet = av_packet_alloc();
+	const auto guard = gsl::finally([&] {
+		av_packet_free(&packet);
+	});
+	while (av_read_frame(input.get(), packet) >= 0) {
+		const auto unref = gsl::finally([&] {
+			av_packet_unref(packet);
+		});
+		if (packet->stream_index != index) {
+			continue;
+		}
+		if (progress && duration > 0 && packet->pts != AV_NOPTS_VALUE) {
+			const auto at = av_rescale_q(
+				packet->pts,
+				inStream->time_base,
+				AVRational{ 1, 1000 });
+			if (!progress(std::clamp(at / double(duration), 0., 1.))) {
+				return {};
+			}
+		}
+		if (!transcoder.process(output, packet)) {
+			return {};
+		}
+	}
+	if (!transcoder.finish(output)
+		|| AvErrorWrap(av_write_trailer(output))) {
+		return {};
+	}
+	avio_closep(&output->pb);
+	auto file = QFile(path);
+	auto result = Result();
+	if (file.open(QIODevice::ReadOnly)) {
+		result.bytes = file.readAll();
+		result.duration = duration;
+	}
+	file.close();
+	QFile::remove(path);
 	return result;
 }
 

@@ -85,6 +85,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "xogram/media/converter.h"
 #include "base/unixtime.h"
 #include "ayu/utils/telegram_helpers.h"
 #include <QApplication>
@@ -1638,6 +1639,51 @@ void SendFilesBox::pushBlock(int from, int till) {
 			entry.videoCover = nullptr;
 		});
 	};
+	const auto convertFile = [=](int fileIndex, Xogram::Convert::Kind kind) {
+		if (fileIndex < 0 || fileIndex >= _list.files.size()) {
+			return;
+		}
+		const auto original = _list.files[fileIndex].path;
+		const auto before = QFileInfo(original).size();
+		_show->showToast(u"Converting…"_q);
+		Xogram::Convert::Run(kind, original, crl::guard(this, [=](
+				QString result,
+				QString error) {
+			if (!error.isEmpty()) {
+				_show->showToast(error);
+				return;
+			}
+			const auto i = ranges::find(_list.files, original, [](
+					const Ui::PreparedFile &file) {
+				return file.path;
+			});
+			if (i == end(_list.files)) {
+				return; // removed while converting
+			}
+			const auto index = int(i - begin(_list.files));
+			auto list = Storage::PrepareMediaList(
+				QStringList{ result },
+				st::sendMediaPreviewSize,
+				_show->session().premium());
+			if (list.error != Ui::PreparedList::Error::None
+				|| list.files.empty()) {
+				_show->showToast(u"Could not attach the converted file."_q);
+				return;
+			}
+			applyBlockChanges();
+			refreshAllAfterChanges(from, [&] {
+				_list.files[index] = std::move(list.files.front());
+			});
+			const auto size = [](qint64 bytes) {
+				return (bytes < 1024 * 1024)
+					? u"%1 KB"_q.arg((bytes + 1023) / 1024)
+					: u"%1 MB"_q.arg(bytes / 1048576., 0, 'f', 1);
+			};
+			_show->showToast(u"Converted: %1 → %2"_q.arg(
+				size(before),
+				size(QFileInfo(result).size())));
+		}));
+	};
 	const auto renameFile = [=](int fileIndex) {
 		if (fileIndex < 0 || fileIndex >= _list.files.size()) {
 			return;
@@ -1697,6 +1743,24 @@ void SendFilesBox::pushBlock(int from, int till) {
 			state->menu->addAction(tr::lng_context_edit_video(tr::now), [=] {
 				openInEditor(fileIndex);
 			}, &st::menuIconDraw);
+		}
+		if (!file.path.isEmpty()) {
+			const auto options = Xogram::Convert::OptionsFor(file.path);
+			if (!options.empty()) {
+				auto submenu = std::make_unique<Ui::PopupMenu>(
+					state->menu.get(),
+					state->menu->st());
+				for (const auto &option : options) {
+					const auto kind = option.kind;
+					submenu->addAction(option.title, [=] {
+						convertFile(fileIndex, kind);
+					});
+				}
+				state->menu->addAction(
+					u"Convert"_q,
+					std::move(submenu),
+					&st::menuIconReplace);
+			}
 		}
 		const auto canEditFileData = !SkipCaption(
 			file,

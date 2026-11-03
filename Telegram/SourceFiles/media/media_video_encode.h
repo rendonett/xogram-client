@@ -127,6 +127,23 @@ struct TranscodeResult {
 	int64 maxBytes,
 	Fn<bool(float64)> progress = nullptr);
 
+// xogram: only the sound, into m4a (AAC), ogg (Opus) or mp3 when an mp3
+// encoder is there; `voice` makes it mono and small, for voice messages.
+struct AudioJob {
+	enum class Format {
+		M4a,
+		Ogg,
+		Mp3,
+	};
+	QString path;
+	Format format = Format::M4a;
+	bool voice = false;
+};
+[[nodiscard]] Result RunAudio(
+	const AudioJob &job,
+	Fn<bool(float64)> progress = nullptr);
+[[nodiscard]] bool CanEncodeMp3();
+
 // Writes a temporary mp4 the caller owns and must remove.
 [[nodiscard]] TranscodeResult TranscodeVideo(
 	const VideoSource &source,
