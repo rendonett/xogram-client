@@ -4,6 +4,7 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/media/audio_editor.h"
 
+#include "media/audio/media_audio_track.h"
 #include "media/media_video_encode.h"
 #include "settings.h"
 #include "ui/layers/generic_box.h"
@@ -345,6 +346,42 @@ void ShowAudioEditor(
 			});
 		});
 		box->addButton(rpl::single(u"Cancel"_q), [=] { box->closeBox(); });
+
+		// The chosen piece, cut and played, to hear where the handles are.
+		const auto track = box->lifetime().make_state<
+			std::unique_ptr<Media::Audio::Track>>();
+		const auto preparing = std::make_shared<bool>(false);
+		box->addLeftButton(rpl::single(u"Listen"_q), [=] {
+			if (*track && (*track)->isActive()) {
+				track->reset();
+				return;
+			} else if (*preparing || !wave->duration()) {
+				return;
+			}
+			*preparing = true;
+			const auto from = wave->from();
+			const auto till = wave->till();
+			crl::async([=] {
+				const auto piece = Media::Encode::RunAudio({
+					.path = path,
+					.format = Format::Ogg,
+					.voice = true,
+					.from = from,
+					.till = till,
+				});
+				crl::on_main([=] {
+					*preparing = false;
+					if (!weak.get() || piece.empty()) {
+						return;
+					}
+					*track = Media::Audio::Current().createTrack();
+					auto bytes = bytes::vector(piece.bytes.size());
+					bytes::copy(bytes, bytes::make_span(piece.bytes));
+					(*track)->fillFromData(std::move(bytes));
+					(*track)->playOnce();
+				});
+			});
+		});
 	}));
 }
 
