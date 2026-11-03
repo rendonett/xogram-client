@@ -134,6 +134,8 @@ set(xogram_files
         xogram/editor/text_look.h
         xogram/studio/studio_adjust.cpp
         xogram/studio/studio_adjust.h
+        xogram/ui/xogram_cards.cpp
+        xogram/ui/xogram_cards.h
         xogram/studio/studio_canvas.cpp
         xogram/studio/studio_canvas.h
         xogram/studio/studio_document.cpp

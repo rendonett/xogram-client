@@ -1,0 +1,45 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+using "ui/basic.style";
+using "ui/colors.palette";
+using "ui/widgets/widgets.style";
+
+xoCardsMargin: margins(16px, 6px, 16px, 6px);
+xoCardSkip: 8px;
+xoCardRadius: 12px;
+xoCardPadding: margins(14px, 12px, 14px, 12px);
+xoCardAvatar: 44px;
+xoCardAvatarRadius: 12px;
+xoCardAvatarFont: font(19px semibold);
+xoCardGap: 12px;
+xoCardTitleFont: font(14px semibold);
+xoCardSubtitleFont: font(12px);
+xoCardDescriptionTop: 4px;
+xoCardDescriptionStyle: TextStyle(defaultTextStyle) {
+	font: font(13px);
+}
+xoCardDescriptionLines: 2;
+xoCardBadgeFont: font(11px semibold);
+xoCardBadgePadding: margins(7px, 2px, 7px, 2px);
+xoCardBadgeSkip: 6px;
+xoCardButtonHeight: 30px;
+xoCardButtonPadding: 14px;
+xoCardButtonFont: font(13px semibold);
+xoCardToggleSize: size(36px, 20px);
+xoCardToggleInner: 3px;
+
+xoChipsMargin: margins(16px, 4px, 16px, 6px);
+xoChipHeight: 28px;
+xoChipPadding: 12px;
+xoChipSkip: 6px;
+xoChipFont: font(13px semibold);
+
+xoSearchMargin: margins(16px, 6px, 16px, 4px);
+xoSearchHeight: 36px;
+xoSearchRadius: 10px;
+xoSearchPadding: 12px;
+xoSearchFont: font(14px);
+
+xoEmptyPadding: margins(16px, 24px, 16px, 24px);

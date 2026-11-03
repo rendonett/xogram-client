@@ -5,6 +5,7 @@
 #include "xogram/plugins/xogram_plugins.h"
 
 #include "xogram/plugins/xogram_plugins_internal.h"
+#include "xogram/ui/xogram_cards.h"
 
 #include "base/unixtime.h"
 #include "core/application.h"
@@ -60,15 +61,6 @@ using namespace details;
 	};
 	const auto i = map.find(androidName);
 	return (i != end(map)) ? i->second : &st::menuIconCustomize;
-}
-
-[[nodiscard]] QString StatusText(const PluginEntry &plugin) {
-	if (!plugin.error.isEmpty()) {
-		return u"error"_q;
-	} else if (!plugin.enabled) {
-		return u"off"_q;
-	}
-	return plugin.androidOnly ? u"partial"_q : u"on"_q;
 }
 
 void TextInputBox(
@@ -371,17 +363,6 @@ void ConsoleBox(not_null<Ui::GenericBox*> box) {
 	input->submits() | rpl::on_next([=](auto&&) { run(); }, input->lifetime());
 	box->addButton(rpl::single(u"Run"_q), run);
 	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
-}
-
-[[nodiscard]] QString CatalogLabel(const QVariantMap &item) {
-	const auto action = item[u"action"_q].toString();
-	const auto version = item[u"version"_q].toString();
-	if (action == u"update"_q) {
-		return u"update to %1"_q.arg(version);
-	} else if (action == u"installed"_q) {
-		return u"installed"_q;
-	}
-	return version;
 }
 
 void CatalogEntryBox(
@@ -720,64 +701,163 @@ void CatalogBox(
 	box->setWidth(st::boxWideWidth);
 	const auto content = box->verticalLayout();
 
-	const auto list = content->add(object_ptr<Ui::VerticalLayout>(content));
+	using namespace Xogram::Cards;
+	const auto search = content->add(object_ptr<SearchField>(
+		content,
+		u"Search the catalog"_q));
+	const auto chips = content->add(object_ptr<Chips>(
+		content,
+		std::vector<QString>{
+			u"All"_q,
+			u"Not installed"_q,
+			u"Updates"_q,
+			u"Installed"_q,
+		},
+		0));
+	const auto notes = content->add(object_ptr<Ui::VerticalLayout>(content));
+	const auto list = content->add(object_ptr<CardList>(content));
+	const auto reviewTitle = content->add(object_ptr<Ui::VerticalLayout>(content));
+	const auto reviewList = content->add(object_ptr<CardList>(content));
+	const auto items = std::make_shared<QVariantList>();
+	const auto review = std::make_shared<QVariantList>();
+	const auto find = [](const QVariantList &list, const QString &id) {
+		for (const auto &value : list) {
+			if (value.toMap()[u"id"_q].toString() == id) {
+				return value.toMap();
+			}
+		}
+		return QVariantMap();
+	};
 	const auto rebuild = [=] {
-		list->clear();
 		const auto state = CatalogState();
 		const auto status = state[u"status"_q].toString();
-		const auto items = state[u"items"_q].toList();
 		const auto admin = state[u"admin"_q].toBool();
-		auto notes = QStringList();
+		*items = state[u"items"_q].toList();
+		*review = state[u"review"_q].toList();
+
+		notes->clear();
+		auto texts = QStringList();
 		if (status == u"loading"_q) {
-			notes.push_back(u"Loading the catalog…"_q);
+			texts.push_back(u"Loading the catalog…"_q);
 		}
 		for (const auto &error : state[u"errors"_q].toList()) {
-			notes.push_back(error.toString());
+			texts.push_back(error.toString());
 		}
-		if (items.isEmpty() && status != u"loading"_q && notes.isEmpty()) {
-			notes.push_back(u"No plugins in the catalog yet."_q);
+		if (!texts.isEmpty()) {
+			Ui::AddDividerText(notes, rpl::single(texts.join(u"\n"_q)));
 		}
-		if (!notes.isEmpty()) {
-			Ui::AddDividerText(list, rpl::single(notes.join(u"\n"_q)));
-		}
-		for (const auto &value : items) {
+		notes->resizeToWidth(content->width());
+
+		const auto query = search->text().trimmed();
+		const auto filter = chips->chosen();
+		auto cards = std::vector<Card>();
+		for (const auto &value : *items) {
 			const auto item = value.toMap();
 			if (item[u"kind"_q].toString() == u"brush"_q) {
 				continue; // listed in the photo editor's studio
 			}
-			Settings::AddButtonWithLabel(
-				list,
-				rpl::single(item[u"name"_q].toString()),
-				rpl::single(CatalogLabel(item)),
-				st::settingsButtonNoIcon
-			)->addClickHandler([=] {
-				controller->show(Box(CatalogEntryBox, controller, item));
+			const auto action = item[u"action"_q].toString();
+			const auto installed = (action == u"installed"_q);
+			const auto update = (action == u"update"_q);
+			if ((filter == 1 && (installed || update))
+				|| (filter == 2 && !update)
+				|| (filter == 3 && !installed && !update)) {
+				continue;
+			}
+			const auto name = item[u"name"_q].toString();
+			const auto description = item[u"description"_q].toString();
+			const auto author = item[u"author"_q].toString();
+			if (!query.isEmpty()
+				&& !name.contains(query, Qt::CaseInsensitive)
+				&& !description.contains(query, Qt::CaseInsensitive)
+				&& !author.contains(query, Qt::CaseInsensitive)) {
+				continue;
+			}
+			auto badges = std::vector<Badge>();
+			if (update) {
+				badges.push_back({ u"update"_q, BadgeKind::Accent });
+			} else if (installed) {
+				badges.push_back({ u"installed"_q, BadgeKind::Success });
+			}
+			if (item[u"signed"_q].toBool()) {
+				badges.push_back({ u"✓ signed"_q, BadgeKind::Muted });
+			}
+			auto subtitle = QStringList{ u"v"_q + item[u"version"_q].toString() };
+			if (!author.isEmpty()) {
+				subtitle.push_back(author);
+			}
+			const auto source = item[u"source"_q].toString();
+			if (!source.isEmpty()) {
+				subtitle.push_back(source);
+			}
+			cards.push_back({
+				.id = item[u"id"_q].toString(),
+				.title = name,
+				.subtitle = subtitle.join(u" · "_q),
+				.description = description,
+				.badges = std::move(badges),
+				.action = installed
+					? QString()
+					: update
+					? u"Update"_q
+					: u"Install"_q,
 			});
 		}
-		const auto review = state[u"review"_q].toList();
-		if (!review.isEmpty()) {
-			Ui::AddSkip(list);
+		list->setEmptyText((status == u"loading"_q)
+			? QString()
+			: (items->isEmpty()
+				? u"No plugins in the catalog yet."_q
+				: u"Nothing here."_q));
+		list->setCards(std::move(cards));
+
+		reviewTitle->clear();
+		auto reviewCards = std::vector<Card>();
+		for (const auto &value : *review) {
+			const auto item = value.toMap();
+			const auto brush = (item[u"kind"_q].toString() == u"brush"_q);
+			reviewCards.push_back({
+				.id = item[u"id"_q].toString(),
+				.title = (brush ? u"🖌 "_q : QString()) + item[u"name"_q].toString(),
+				.subtitle = ReviewLabel(item),
+				.description = brush ? QString() : item[u"description"_q].toString(),
+			});
+		}
+		if (!reviewCards.empty()) {
+			Ui::AddSkip(reviewTitle);
 			Ui::AddSubsectionTitle(
-				list,
+				reviewTitle,
 				rpl::single(admin
 					? u"Waiting for review"_q
 					: u"Your submissions"_q));
-			for (const auto &value : review) {
-				const auto item = value.toMap();
-				const auto brush = (item[u"kind"_q].toString() == u"brush"_q);
-				Settings::AddButtonWithLabel(
-					list,
-					rpl::single((brush ? u"🖌 "_q : QString())
-						+ item[u"name"_q].toString()),
-					rpl::single(ReviewLabel(item)),
-					st::settingsButtonNoIcon
-				)->addClickHandler([=] {
-					controller->show(Box(ReviewBox, item, admin));
-				});
-			}
 		}
-		list->resizeToWidth(content->width());
+		reviewTitle->resizeToWidth(content->width());
+		reviewList->setCards(std::move(reviewCards));
 	};
+	search->changes() | rpl::on_next([=] { rebuild(); }, list->lifetime());
+	chips->chosenChanges() | rpl::on_next([=] { rebuild(); }, list->lifetime());
+	list->clicks() | rpl::on_next([=](QString id) {
+		const auto item = find(*items, id);
+		if (!item.isEmpty()) {
+			controller->show(Box(CatalogEntryBox, controller, item));
+		}
+	}, list->lifetime());
+	list->actions() | rpl::on_next([=](QString id) {
+		const auto path = CatalogPath(id);
+		if (path.isEmpty()) {
+			ShowToast(u"The plugin file is not available, refresh the catalog"_q);
+			return;
+		}
+		ConfirmInstall(controller, path);
+	}, list->lifetime());
+	reviewList->clicks() | rpl::on_next([=](QString id) {
+		const auto item = find(*review, id);
+		if (!item.isEmpty()) {
+			controller->show(Box(
+				ReviewBox,
+				item,
+				CatalogState()[u"admin"_q].toBool()));
+		}
+	}, reviewList->lifetime());
 	CatalogChanges() | rpl::on_next(rebuild, list->lifetime());
 	rebuild();
 
@@ -863,34 +943,72 @@ void PluginsBox(
 				"Check the log for details."_q));
 	}
 
-	const auto list = content->add(object_ptr<Ui::VerticalLayout>(content));
+	const auto search = content->add(object_ptr<Xogram::Cards::SearchField>(
+		content,
+		u"Search plugins"_q));
+	const auto list = content->add(object_ptr<Xogram::Cards::CardList>(content));
+	list->setEmptyText(u"No plugins yet. Open a .plugin file from any chat, "
+		"install one from a file or pick one in the catalog."_q);
 	const auto rebuild = std::make_shared<Fn<void()>>();
 	*rebuild = [=] {
-		list->clear();
-		const auto plugins = ListPlugins();
-		if (plugins.empty()) {
-			Ui::AddDividerText(
-				list,
-				rpl::single(u"No plugins yet. Open a .plugin file from any "
-					"chat or install one from a file."_q));
+		const auto query = search->text().trimmed();
+		auto cards = std::vector<Xogram::Cards::Card>();
+		for (const auto &plugin : ListPlugins()) {
+			if (!query.isEmpty()
+				&& !plugin.name.contains(query, Qt::CaseInsensitive)
+				&& !plugin.description.contains(query, Qt::CaseInsensitive)
+				&& !plugin.author.contains(query, Qt::CaseInsensitive)) {
+				continue;
+			}
+			using namespace Xogram::Cards;
+			auto badges = std::vector<Badge>();
+			if (!plugin.error.isEmpty()) {
+				badges.push_back({ u"error"_q, BadgeKind::Danger });
+			} else if (plugin.androidOnly) {
+				badges.push_back({ u"partly works"_q, BadgeKind::Muted });
+			}
+			auto subtitle = QStringList();
+			if (!plugin.version.isEmpty()) {
+				subtitle.push_back(u"v"_q + plugin.version);
+			}
+			if (!plugin.author.isEmpty()) {
+				subtitle.push_back(plugin.author);
+			}
+			cards.push_back({
+				.id = plugin.id,
+				.title = plugin.name,
+				.subtitle = subtitle.join(u" · "_q),
+				.description = plugin.description,
+				.badges = std::move(badges),
+				.toggle = plugin.enabled,
+				.dimmed = !plugin.enabled,
+			});
 		}
-		for (const auto &plugin : plugins) {
-			Settings::AddButtonWithLabel(
-				list,
-				rpl::single(plugin.name),
-				rpl::single(StatusText(plugin)),
-				st::settingsButtonNoIcon
-			)->addClickHandler([=] {
+		list->setCards(std::move(cards));
+	};
+	(*rebuild)();
+	search->changes() | rpl::on_next([=] {
+		(*rebuild)();
+	}, list->lifetime());
+	list->toggles() | rpl::on_next([=](std::pair<QString, bool> toggle) {
+		const auto ok = SetEnabled(toggle.first, toggle.second);
+		if (toggle.second && !ok) {
+			ShowToast(u"Plugin failed to load, see the log"_q);
+		}
+		crl::on_main(list, [=] { (*rebuild)(); });
+	}, list->lifetime());
+	list->clicks() | rpl::on_next([=](QString id) {
+		for (const auto &plugin : ListPlugins()) {
+			if (plugin.id == id) {
 				controller->show(Box(
 					PluginDetailsBox,
 					controller,
 					plugin,
 					[=] { (*rebuild)(); }));
-			});
+				break;
+			}
 		}
-		list->resizeToWidth(content->width());
-	};
-	(*rebuild)();
+	}, list->lifetime());
 
 	Ui::AddSkip(content);
 	Ui::AddDivider(content);
