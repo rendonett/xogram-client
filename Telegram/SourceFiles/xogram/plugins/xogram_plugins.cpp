@@ -1424,6 +1424,7 @@ std::vector<PluginEntry> ListPlugins() {
 				.loaded = map["loaded"].toBool(),
 				.androidOnly = map["android_only"].toBool(),
 				.hasSettings = map["has_settings"].toBool(),
+				.guarded = map["guarded"].toBool(),
 			});
 		}
 	} catch (const std::exception &e) {
@@ -1443,6 +1444,18 @@ bool SetEnabled(const QString &id, bool enabled) {
 		LogError("set_enabled", e);
 	}
 	return false;
+}
+
+void SetGuarded(const QString &id, bool guarded) {
+	if (!S().running) {
+		return;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		CallHost("set_guarded", id.toStdString(), guarded);
+	} catch (const std::exception &e) {
+		LogError("set_guarded", e);
+	}
 }
 
 QVariantMap InstallPlugin(const QString &path) {

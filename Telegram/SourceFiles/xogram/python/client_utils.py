@@ -128,7 +128,11 @@ def send_request(request, fn: Optional[Callable] = None, account: Optional[int] 
     def send():
         result["id"] = native.impl.send_request(acc, data, done)
 
-    native.call_on_main(send)
+    def blocked():
+        done(False, None, 403, "BLOCKED_BY_USER")
+
+    from xogram_runtime import guard
+    guard.before_request(name, lambda: native.call_on_main(send), blocked)
     return result.get("id", 0)
 
 
@@ -194,7 +198,11 @@ def send_message(params: dict, parse_mode: Optional[str] = None, account: Option
     silent = params.get("notify") is False or bool(params.get("silent"))
     schedule = int(params.get("scheduleDate") or 0)
     ents = _entities_bytes(entities)
-    native.call_on_main(lambda: native.impl.send_text(acc, peer, text, ents, reply, silent, schedule))
+    from xogram_runtime import guard
+    guard.before_send(
+        peer,
+        lambda: native.call_on_main(lambda: native.impl.send_text(acc, peer, text, ents, reply, silent, schedule)),
+        lambda: None)
     return True
 
 

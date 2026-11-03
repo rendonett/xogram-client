@@ -89,6 +89,7 @@ class PluginInfo:
             "path": self.path, "enabled": self.enabled, "loaded": self.loaded,
             "error": self.error, "android_only": self.android_only, "kind": self.kind,
             "warning": self.warning,
+            "guarded": bool(_GUARDED(self.id)),
             "has_settings": bool(self.instance is not None and _overrides(
                 self.instance, "create_settings")),
         }
@@ -253,6 +254,9 @@ class HookRegistry:
         return sorted(ids)
 
 
+_GUARDED = lambda plugin_id: False  # noqa: E731
+
+
 class Manager:
     def __init__(self):
         paths = native.impl.paths()
@@ -272,6 +276,10 @@ class Manager:
         self._mtimes: dict[str, float] = {}
         self._watcher = None
         native.log_sink = self._record_log
+        global _GUARDED
+        _GUARDED = self.guarded
+        from . import guard
+        guard.bind(self)
         if self.dev_mode:
             self._start_watcher()
 
@@ -294,6 +302,14 @@ class Manager:
 
     def _save_state(self):
         self._write_json(self.state_path, self._state)
+
+    # xogram: plugins whose risky actions are asked about, chosen by the user.
+    def guarded(self, plugin_id: str) -> bool:
+        return bool(self._state.get("guard", {}).get(plugin_id, False))
+
+    def set_guarded(self, plugin_id: str, value: bool) -> None:
+        self._state.setdefault("guard", {})[plugin_id] = bool(value)
+        self._save_state()
 
     def settings_path(self, plugin_id: str) -> str:
         return os.path.join(self.settings_dir, plugin_id + ".json")

@@ -476,6 +476,12 @@ def set_enabled(plugin_id: str, enabled: bool) -> bool:
     return manager.set_enabled(plugin_id, enabled)
 
 
+@_safe(default=False)
+def set_guarded(plugin_id: str, value: bool) -> bool:
+    manager.set_guarded(plugin_id, value)
+    return True
+
+
 @_safe(default={"ok": False, "error": "internal error"})
 def install(path: str) -> dict:
     try:

@@ -295,6 +295,21 @@ void PluginDetailsBox(
 		changed();
 	}, toggle->lifetime());
 
+	const auto guard = Settings::AddButtonWithIcon(
+		content,
+		rpl::single(u"Ask before risky actions"_q),
+		st::settingsButtonNoIcon);
+	guard->toggleOn(rpl::single(plugin.guarded));
+	guard->toggledChanges() | rpl::on_next([=](bool guarded) {
+		SetGuarded(plugin.id, guarded);
+		changed();
+	}, guard->lifetime());
+	Ui::AddDividerText(
+		content,
+		rpl::single(u"When on, deleting chats or messages, leaving, "
+			"blocking, ending sessions and messages to many chats at once "
+			"wait for your answer. Off for plugins made for that."_q));
+
 	if (plugin.hasSettings) {
 		Settings::AddButtonWithIcon(
 			content,
@@ -992,6 +1007,9 @@ void PluginsBox(
 				badges.push_back({ u"error"_q, BadgeKind::Danger });
 			} else if (plugin.androidOnly) {
 				badges.push_back({ u"partly works"_q, BadgeKind::Muted });
+			}
+			if (plugin.guarded) {
+				badges.push_back({ u"watched"_q, BadgeKind::Accent });
 			}
 			auto subtitle = QStringList();
 			if (!plugin.version.isEmpty()) {

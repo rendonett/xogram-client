@@ -35,6 +35,7 @@ struct PluginEntry {
 	bool loaded = false;
 	bool androidOnly = false;
 	bool hasSettings = false;
+	bool guarded = false; // asks before its risky actions
 };
 
 struct MenuItem {
@@ -50,6 +51,7 @@ using AlertCallback = Fn<void(QString kind, int index)>;
 
 [[nodiscard]] std::vector<PluginEntry> ListPlugins();
 [[nodiscard]] bool SetEnabled(const QString &id, bool enabled);
+void SetGuarded(const QString &id, bool guarded);
 [[nodiscard]] QVariantMap InstallPlugin(const QString &path);
 [[nodiscard]] QVariantMap InspectPlugin(const QString &path);
 void UninstallPlugin(const QString &id);
