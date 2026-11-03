@@ -55,3 +55,9 @@ xoKeyRadius: 6px;
 xoKeyDepth: 2px;
 xoKeySkip: 4px;
 xoKeyFont: font(12px semibold);
+
+xoWaveMargin: margins(16px, 8px, 16px, 8px);
+xoWaveHeight: 96px;
+xoWaveHandle: 12px;
+xoWaveBar: 3px;
+xoWaveLabelSkip: 6px;

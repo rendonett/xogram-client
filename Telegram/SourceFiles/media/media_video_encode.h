@@ -138,10 +138,19 @@ struct AudioJob {
 	QString path;
 	Format format = Format::M4a;
 	bool voice = false;
+	crl::time from = 0;
+	crl::time till = 0; // 0: to the end
 };
 [[nodiscard]] Result RunAudio(
 	const AudioJob &job,
 	Fn<bool(float64)> progress = nullptr);
+
+// How loud the sound is along the file, `count` values in 0..1.
+struct AudioPeaks {
+	std::vector<float> values;
+	crl::time duration = 0;
+};
+[[nodiscard]] AudioPeaks ReadAudioPeaks(const QString &path, int count);
 [[nodiscard]] bool CanEncodeMp3();
 
 // Writes a temporary mp4 the caller owns and must remove.

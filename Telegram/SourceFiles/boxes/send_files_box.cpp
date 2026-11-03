@@ -85,7 +85,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "xogram/media/audio_editor.h"
 #include "xogram/media/converter.h"
+#include <QtCore/QMimeDatabase>
 #include "base/unixtime.h"
 #include "ayu/utils/telegram_helpers.h"
 #include <QApplication>
@@ -1639,12 +1641,43 @@ void SendFilesBox::pushBlock(int from, int till) {
 			entry.videoCover = nullptr;
 		});
 	};
+	const auto replaceConverted = [=](QString original, QString result) {
+		const auto before = QFileInfo(original).size();
+		const auto i = ranges::find(_list.files, original, [](
+				const Ui::PreparedFile &file) {
+			return file.path;
+		});
+		if (i == end(_list.files)) {
+			return; // removed while converting
+		}
+		const auto index = int(i - begin(_list.files));
+		auto list = Storage::PrepareMediaList(
+			QStringList{ result },
+			st::sendMediaPreviewSize,
+			_show->session().premium());
+		if (list.error != Ui::PreparedList::Error::None
+			|| list.files.empty()) {
+			_show->showToast(u"Could not attach the converted file."_q);
+			return;
+		}
+		applyBlockChanges();
+		refreshAllAfterChanges(from, [&] {
+			_list.files[index] = std::move(list.files.front());
+		});
+		const auto size = [](qint64 bytes) {
+			return (bytes < 1024 * 1024)
+				? u"%1 KB"_q.arg((bytes + 1023) / 1024)
+				: u"%1 MB"_q.arg(bytes / 1048576., 0, 'f', 1);
+		};
+		_show->showToast(u"Converted: %1 → %2"_q.arg(
+			size(before),
+			size(QFileInfo(result).size())));
+	};
 	const auto convertFile = [=](int fileIndex, Xogram::Convert::Kind kind) {
 		if (fileIndex < 0 || fileIndex >= _list.files.size()) {
 			return;
 		}
 		const auto original = _list.files[fileIndex].path;
-		const auto before = QFileInfo(original).size();
 		_show->showToast(u"Converting…"_q);
 		Xogram::Convert::Run(kind, original, crl::guard(this, [=](
 				QString result,
@@ -1653,36 +1686,20 @@ void SendFilesBox::pushBlock(int from, int till) {
 				_show->showToast(error);
 				return;
 			}
-			const auto i = ranges::find(_list.files, original, [](
-					const Ui::PreparedFile &file) {
-				return file.path;
-			});
-			if (i == end(_list.files)) {
-				return; // removed while converting
-			}
-			const auto index = int(i - begin(_list.files));
-			auto list = Storage::PrepareMediaList(
-				QStringList{ result },
-				st::sendMediaPreviewSize,
-				_show->session().premium());
-			if (list.error != Ui::PreparedList::Error::None
-				|| list.files.empty()) {
-				_show->showToast(u"Could not attach the converted file."_q);
-				return;
-			}
-			applyBlockChanges();
-			refreshAllAfterChanges(from, [&] {
-				_list.files[index] = std::move(list.files.front());
-			});
-			const auto size = [](qint64 bytes) {
-				return (bytes < 1024 * 1024)
-					? u"%1 KB"_q.arg((bytes + 1023) / 1024)
-					: u"%1 MB"_q.arg(bytes / 1048576., 0, 'f', 1);
-			};
-			_show->showToast(u"Converted: %1 → %2"_q.arg(
-				size(before),
-				size(QFileInfo(result).size())));
+			replaceConverted(original, result);
 		}));
+	};
+	const auto cutSound = [=](int fileIndex) {
+		if (fileIndex < 0 || fileIndex >= _list.files.size()) {
+			return;
+		}
+		const auto original = _list.files[fileIndex].path;
+		Xogram::Convert::ShowAudioEditor(
+			_show,
+			original,
+			crl::guard(this, [=](QString result) {
+				replaceConverted(original, result);
+			}));
 	};
 	const auto renameFile = [=](int fileIndex) {
 		if (fileIndex < 0 || fileIndex >= _list.files.size()) {
@@ -1760,6 +1777,12 @@ void SendFilesBox::pushBlock(int from, int till) {
 					u"Convert"_q,
 					std::move(submenu),
 					&st::menuIconReplace);
+			}
+			const auto mime = QMimeDatabase().mimeTypeForFile(file.path).name();
+			if (mime.startsWith(u"audio/"_q) || mime.startsWith(u"video/"_q)) {
+				state->menu->addAction(u"Cut and convert the sound…"_q, [=] {
+					cutSound(fileIndex);
+				}, &st::menuIconEdit);
 			}
 		}
 		const auto canEditFileData = !SkipCaption(

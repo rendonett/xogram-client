@@ -479,6 +479,10 @@ public:
 		not_null<AVFormatContext*> output,
 		AVPacket *packet);
 	[[nodiscard]] bool finish(not_null<AVFormatContext*> output);
+	void startFromZero() {
+		_ptsSeeded = true;
+		_pts = 0;
+	}
 
 private:
 	[[nodiscard]] bool drainDecoder(not_null<AVFormatContext*> output);
@@ -2317,6 +2321,100 @@ Result RunFramesWebmSticker(
 	return result;
 }
 
+AudioPeaks ReadAudioPeaks(const QString &path, int count) {
+	auto result = AudioPeaks();
+	auto inWrap = ReadFileWrap();
+	inWrap.file.setFileName(path);
+	if (count <= 0 || !inWrap.file.open(QIODevice::ReadOnly)) {
+		return result;
+	}
+	auto input = MakeFormatPointer(
+		&inWrap,
+		&ReadFileWrap::Read,
+		nullptr,
+		&ReadFileWrap::Seek);
+	if (!input
+		|| AvErrorWrap(avformat_find_stream_info(input.get(), nullptr))) {
+		return result;
+	}
+	const auto index = av_find_best_stream(
+		input.get(),
+		AVMEDIA_TYPE_AUDIO,
+		-1,
+		-1,
+		nullptr,
+		0);
+	if (index < 0 || input->duration <= 0) {
+		return result;
+	}
+	const auto stream = input->streams[index];
+	auto decoder = MakeCodecPointer({ .stream = stream });
+	if (!decoder) {
+		return result;
+	}
+	result.duration = input->duration * 1000 / AV_TIME_BASE;
+	result.values.assign(count, 0.f);
+	auto frame = MakeFramePointer();
+	auto packet = av_packet_alloc();
+	const auto guard = gsl::finally([&] {
+		av_packet_free(&packet);
+	});
+	const auto collect = [&] {
+		while (!avcodec_receive_frame(decoder.get(), frame.get())) {
+			const auto start = (frame->best_effort_timestamp != AV_NOPTS_VALUE)
+				? av_rescale_q(
+					frame->best_effort_timestamp,
+					stream->time_base,
+					AVRational{ 1, 1000 })
+				: 0;
+			const auto rate = std::max(frame->sample_rate, 1);
+			const auto channels = std::max(frame->ch_layout.nb_channels, 1);
+			const auto format = AVSampleFormat(frame->format);
+			const auto planar = av_sample_fmt_is_planar(format);
+			const auto sample = [&](int i, int channel) -> float {
+				const auto data = frame->extended_data[planar ? channel : 0];
+				const auto at = planar ? i : (i * channels + channel);
+				switch (av_get_packed_sample_fmt(format)) {
+				case AV_SAMPLE_FMT_FLT:
+					return reinterpret_cast<const float*>(data)[at];
+				case AV_SAMPLE_FMT_DBL:
+					return float(reinterpret_cast<const double*>(data)[at]);
+				case AV_SAMPLE_FMT_S16:
+					return reinterpret_cast<const int16*>(data)[at] / 32768.f;
+				case AV_SAMPLE_FMT_S32:
+					return reinterpret_cast<const int32*>(data)[at]
+						/ 2147483648.f;
+				case AV_SAMPLE_FMT_U8:
+					return (data[at] - 128) / 128.f;
+				default: return 0.f;
+				}
+			};
+			for (auto i = 0; i < frame->nb_samples; i += 32) {
+				const auto ms = start + crl::time(i) * 1000 / rate;
+				const auto bucket = int(ms * count / result.duration);
+				if (bucket < 0 || bucket >= count) {
+					continue;
+				}
+				auto peak = 0.f;
+				for (auto c = 0; c != channels; ++c) {
+					peak = std::max(peak, std::abs(sample(i, c)));
+				}
+				result.values[bucket] = std::max(result.values[bucket], peak);
+			}
+		}
+	};
+	while (av_read_frame(input.get(), packet) >= 0) {
+		if (packet->stream_index == index
+			&& !avcodec_send_packet(decoder.get(), packet)) {
+			collect();
+		}
+		av_packet_unref(packet);
+	}
+	avcodec_send_packet(decoder.get(), nullptr);
+	collect();
+	return result;
+}
+
 bool CanEncodeMp3() {
 	return avcodec_find_encoder(AV_CODEC_ID_MP3)
 		&& av_guess_format("mp3", nullptr, nullptr);
@@ -2400,6 +2498,16 @@ Result RunAudio(const AudioJob &job, Fn<bool(float64)> progress) {
 	if (!transcoder.init(output, inStream, target)) {
 		return {};
 	}
+	transcoder.startFromZero();
+	const auto from = std::max(job.from, crl::time(0));
+	const auto till = (job.till > from) ? job.till : crl::time(0);
+	if (from > 0) {
+		av_seek_frame(
+			input.get(),
+			index,
+			av_rescale_q(from, AVRational{ 1, 1000 }, inStream->time_base),
+			AVSEEK_FLAG_BACKWARD);
+	}
 	if (AvErrorWrap(avio_open(
 			&output->pb,
 			pathUtf8.constData(),
@@ -2407,9 +2515,11 @@ Result RunAudio(const AudioJob &job, Fn<bool(float64)> progress) {
 		|| AvErrorWrap(avformat_write_header(output, nullptr))) {
 		return {};
 	}
-	const auto duration = (input->duration > 0)
+	const auto full = (input->duration > 0)
 		? (input->duration * 1000 / AV_TIME_BASE)
 		: crl::time(0);
+	const auto duration = (till ? std::min(till, full ? full : till) : full)
+		- from;
 	auto packet = av_packet_alloc();
 	const auto guard = gsl::finally([&] {
 		av_packet_free(&packet);
@@ -2421,12 +2531,20 @@ Result RunAudio(const AudioJob &job, Fn<bool(float64)> progress) {
 		if (packet->stream_index != index) {
 			continue;
 		}
-		if (progress && duration > 0 && packet->pts != AV_NOPTS_VALUE) {
-			const auto at = av_rescale_q(
+		const auto at = (packet->pts != AV_NOPTS_VALUE)
+			? crl::time(av_rescale_q(
 				packet->pts,
 				inStream->time_base,
-				AVRational{ 1, 1000 });
-			if (!progress(std::clamp(at / double(duration), 0., 1.))) {
+				AVRational{ 1, 1000 }))
+			: crl::time(-1);
+		if (at >= 0 && at < from) {
+			continue;
+		} else if (till && at > till) {
+			break;
+		}
+		if (progress && duration > 0 && at >= 0) {
+			const auto done = (at - from) / double(duration);
+			if (!progress(std::clamp(done, 0., 1.))) {
 				return {};
 			}
 		}
