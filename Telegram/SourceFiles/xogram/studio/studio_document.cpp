@@ -6,6 +6,7 @@
 
 #include "base/zlib_help.h"
 #include "xogram/studio/studio_select.h"
+#include "xogram/studio/studio_import.h"
 
 #include <QtCore/QBuffer>
 #include <QtCore/QJsonArray>
@@ -1547,6 +1548,36 @@ bool Document::saveOra(const QString &path) const {
 	}
 	file.write(zip.result());
 	return file.commit();
+}
+
+std::unique_ptr<Document> Document::Import(
+		const QString &path,
+		QString *error) {
+	auto imported = path.endsWith(u".psd"_q, Qt::CaseInsensitive)
+		? ImportPsd(path)
+		: ImportKra(path);
+	if (imported.layers.empty()) {
+		if (error) {
+			*error = imported.error;
+		}
+		return nullptr;
+	}
+	auto result = std::make_unique<Document>(
+		imported.size,
+		QColor(Qt::transparent));
+	result->_layers.clear();
+	for (auto &layer : imported.layers) {
+		auto made = result->makeLayer(
+			layer.name.isEmpty() ? result->nextLayerName() : layer.name,
+			std::move(layer.image));
+		made.opacity = std::clamp(layer.opacity, 0., 1.);
+		made.visible = layer.visible;
+		made.blend = layer.blend;
+		result->_layers.push_back(std::move(made));
+	}
+	result->_active = int(result->_layers.size()) - 1;
+	result->markSaved();
+	return result;
 }
 
 std::unique_ptr<Document> Document::LoadOra(const QString &path) {

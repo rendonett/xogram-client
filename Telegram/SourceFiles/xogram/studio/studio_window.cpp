@@ -4,6 +4,7 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/studio/studio_window.h"
 
+#include "xogram/studio/studio_import.h"
 #include "xogram/studio/studio_select.h"
 #include "xogram/studio/studio_timeline.h"
 #include "media/media_video_encode.h"
@@ -918,16 +919,20 @@ void Window::openFile() {
 	FileDialog::GetOpenPath(
 		this,
 		u"Open a picture"_q,
-		u"Pictures and projects (*.ora *.png *.jpg *.jpeg *.webp *.bmp *.gif);;All files (*)"_q,
+		u"Pictures and projects (*.ora *.kra *.psd *.png *.jpg *.jpeg *.webp *.bmp *.gif);;All files (*)"_q,
 		crl::guard(this, [=](FileDialog::OpenResult &&result) {
 			if (result.paths.isEmpty()) {
 				return;
 			}
 			const auto path = result.paths.front();
 			auto document = std::unique_ptr<Document>();
+			auto error = QString();
 			if (path.endsWith(u".ora"_q, Qt::CaseInsensitive)) {
 				document = Document::LoadOra(path);
 				_projectPath = path;
+			} else if (IsImportable(path)) {
+				document = Document::Import(path, &error);
+				_projectPath = QString();
 			} else {
 				auto image = QImage(path);
 				if (!image.isNull()) {
@@ -937,7 +942,10 @@ void Window::openFile() {
 				_projectPath = QString();
 			}
 			if (!document) {
-				QMessageBox::warning(this, u"xogram Studio"_q, u"Could not open the file."_q);
+				QMessageBox::warning(
+					this,
+					u"xogram Studio"_q,
+					error.isEmpty() ? u"Could not open the file."_q : error);
 				return;
 			}
 			_args.title = QFileInfo(path).completeBaseName();

@@ -285,6 +285,10 @@ public:
 	// OpenRaster: layers, blend modes, opacity; Krita and GIMP open it.
 	[[nodiscard]] bool saveOra(const QString &path) const;
 	[[nodiscard]] static std::unique_ptr<Document> LoadOra(const QString &path);
+	// Krita and Photoshop files, through studio_import.
+	[[nodiscard]] static std::unique_ptr<Document> Import(
+		const QString &path,
+		QString *error = nullptr);
 
 private:
 	struct Step {

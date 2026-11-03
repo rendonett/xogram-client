@@ -157,6 +157,8 @@ set(xogram_files
         xogram/studio/studio_document.cpp
         xogram/studio/studio_entry.cpp
         xogram/studio/studio_entry.h
+        xogram/studio/studio_import.cpp
+        xogram/studio/studio_import.h
         xogram/studio/studio_panels.cpp
         xogram/studio/studio_panels.h
         xogram/studio/studio_select.cpp
