@@ -6,6 +6,7 @@
 
 #include "xogram/plugins/xogram_plugins_internal.h"
 
+#include <QtCore/QStandardPaths>
 #include <pybind11/embed.h>
 #include <pybind11/functional.h>
 #include <pybind11/stl.h>
@@ -1192,6 +1193,34 @@ void Shutdown() {
 	} catch (const std::exception &e) {
 		LogError("shutdown", e);
 	}
+}
+
+PythonPaths CurrentPythonPaths() {
+	auto result = PythonPaths{
+		.sitePackages = cWorkingDir() + u"xogram/site-packages"_q,
+	};
+	if (S().running) {
+		py::gil_scoped_acquire gil;
+		try {
+			const auto map = ToVariant(CallHost("python_paths")).toMap();
+			result.executable = map.value(u"executable"_q).toString();
+			if (!map.value(u"site_packages"_q).toString().isEmpty()) {
+				result.sitePackages = map.value(u"site_packages"_q).toString();
+			}
+		} catch (const std::exception &e) {
+			LogError("python_paths", e);
+		}
+	}
+	if (result.executable.isEmpty()) {
+		for (const auto name : { "python3", "python" }) {
+			result.executable = QStandardPaths::findExecutable(
+				QString::fromLatin1(name));
+			if (!result.executable.isEmpty()) {
+				break;
+			}
+		}
+	}
+	return result;
 }
 
 bool Running() {

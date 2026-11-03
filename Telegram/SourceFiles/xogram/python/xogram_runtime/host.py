@@ -6,6 +6,7 @@ raise: an exception is logged and the event passes through unchanged.
 
 from __future__ import annotations
 
+import os
 import functools
 import traceback
 
@@ -510,6 +511,14 @@ def inspect(path: str) -> dict:
     installed = manager.plugins.get(info.id)
     d["installed_version"] = installed.version if installed else ""
     return d
+
+
+@_safe(default={})
+def python_paths() -> dict:
+    """A python to run tools like pip and yt-dlp, and where packages go."""
+    from .plugins import _python_executable
+    return {"executable": _python_executable(),
+            "site_packages": os.path.join(manager.data_dir, "site-packages")}
 
 
 @_safe(default="console failed")

@@ -53,6 +53,13 @@ void LoadPlugins();
 void Shutdown();
 [[nodiscard]] bool Running();
 
+// A python to run tools with (pip, yt-dlp) and where their packages go.
+struct PythonPaths {
+	QString executable;
+	QString sitePackages;
+};
+[[nodiscard]] PythonPaths CurrentPythonPaths();
+
 // Called on the main thread from the MTP layer.
 [[nodiscard]] bool HasRequestHook(mtpTypeId type);
 [[nodiscard]] Filter FilterRequest(
