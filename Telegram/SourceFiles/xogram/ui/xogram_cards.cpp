@@ -150,11 +150,14 @@ void CardList::layout(int width) {
 		}
 		if (!entry.card.description.isEmpty() && !_compact) {
 			const auto line = st::xoCardDescriptionStyle.font->height;
+			const auto most = entry.card.descriptionLines
+				? entry.card.descriptionLines
+				: st::xoCardDescriptionLines;
 			// A line that nearly fits may still wrap when drawn.
-			const auto lines = (entry.description.maxWidth()
-				> textWidth - st::xoCardGap)
-				? st::xoCardDescriptionLines
-				: 1;
+			const auto lines = std::clamp(
+				entry.description.countHeight(textWidth - st::xoCardGap) / line,
+				1,
+				most);
 			textHeight += st::xoCardDescriptionTop + line * lines;
 		}
 		const auto inner = std::max(textHeight, avatarSize);
@@ -288,7 +291,9 @@ void CardList::paintCard(Painter &p, const Entry &entry, bool over) const {
 			left,
 			y,
 			width,
-			st::xoCardDescriptionLines);
+			card.descriptionLines
+				? card.descriptionLines
+				: st::xoCardDescriptionLines);
 	}
 	p.setOpacity(1.);
 

@@ -37,6 +37,7 @@ struct Card {
 	QString action;
 	bool dimmed = false;
 	bool selected = false; // outlined, for a choice of one
+	int descriptionLines = 0; // 0: two, as everywhere
 };
 
 class CardList final : public Ui::RpWidget {

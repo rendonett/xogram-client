@@ -244,15 +244,28 @@ void PluginDetailsBox(
 	box->setWidth(st::boxWideWidth);
 	const auto content = box->verticalLayout();
 
-	auto about = QStringList();
-	if (!plugin.description.isEmpty()) {
-		about.push_back(plugin.description);
+	{
+		using namespace Xogram::Cards;
+		auto subtitle = QStringList{ u"v"_q + plugin.version };
+		if (!plugin.author.isEmpty()) {
+			subtitle.push_back(plugin.author);
+		}
+		auto badges = std::vector<Badge>();
+		if (!plugin.error.isEmpty()) {
+			badges.push_back({ u"error"_q, BadgeKind::Danger });
+		} else if (!plugin.enabled) {
+			badges.push_back({ u"off"_q, BadgeKind::Muted });
+		}
+		const auto header = content->add(object_ptr<CardList>(content));
+		header->setCards({ Card{
+			.id = plugin.id,
+			.title = plugin.name,
+			.subtitle = subtitle.join(u" · "_q),
+			.description = plugin.description,
+			.badges = std::move(badges),
+			.descriptionLines = 12,
+		} });
 	}
-	about.push_back(u"Version %1"_q.arg(plugin.version));
-	if (!plugin.author.isEmpty()) {
-		about.push_back(u"Author: %1"_q.arg(plugin.author));
-	}
-	Ui::AddDividerText(content, rpl::single(about.join(u"\n"_q)));
 	if (!plugin.error.isEmpty()) {
 		Ui::AddDividerText(
 			content,
@@ -373,20 +386,33 @@ void CatalogEntryBox(
 	box->setWidth(st::boxWideWidth);
 	const auto content = box->verticalLayout();
 
-	auto about = QStringList();
-	const auto description = item[u"description"_q].toString();
-	if (!description.isEmpty()) {
-		about.push_back(description);
-		about.push_back(QString());
+	{
+		using namespace Xogram::Cards;
+		auto subtitle = QStringList{ u"v"_q + item[u"version"_q].toString() };
+		if (!item[u"author"_q].toString().isEmpty()) {
+			subtitle.push_back(item[u"author"_q].toString());
+		}
+		const auto action = item[u"action"_q].toString();
+		auto badges = std::vector<Badge>();
+		if (action == u"update"_q) {
+			badges.push_back({ u"update"_q, BadgeKind::Accent });
+		} else if (action == u"installed"_q) {
+			badges.push_back({ u"installed"_q, BadgeKind::Success });
+		}
+		const auto header = content->add(object_ptr<CardList>(content));
+		header->setCards({ Card{
+			.id = item[u"id"_q].toString(),
+			.title = item[u"name"_q].toString(),
+			.subtitle = subtitle.join(u" · "_q),
+			.description = item[u"description"_q].toString(),
+			.badges = std::move(badges),
+			.descriptionLines = 12,
+		} });
 	}
-	about.push_back(u"Version %1"_q.arg(item[u"version"_q].toString()));
+	auto about = QStringList();
 	const auto installed = item[u"installed_version"_q].toString();
 	if (!installed.isEmpty()) {
 		about.push_back(u"Installed: %1"_q.arg(installed));
-	}
-	const auto author = item[u"author"_q].toString();
-	if (!author.isEmpty()) {
-		about.push_back(u"Author: %1"_q.arg(author));
 	}
 	about.push_back(u"From: %1"_q.arg(item[u"source"_q].toString()));
 	if (item.contains(u"signed"_q)) {
