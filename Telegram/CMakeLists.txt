@@ -108,6 +108,8 @@ PRIVATE
 )
 
 set(xogram_files
+        xogram/tour.cpp
+        xogram/tour.h
         xogram/xogram_branding.cpp
         xogram/xogram_branding.h
         xogram/ai/chat_ai.cpp

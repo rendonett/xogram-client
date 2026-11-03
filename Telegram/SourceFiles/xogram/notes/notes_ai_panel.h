@@ -55,6 +55,9 @@ public:
 
 	void setColors(const AiColors &colors);
 	void focusInput();
+	void showPlugins(bool plugins) {
+		setPluginMode(plugins);
+	}
 
 	[[nodiscard]] rpl::producer<> closeRequests() const;
 
@@ -108,5 +111,9 @@ private:
 };
 
 void AiSettingsBox(not_null<Ui::GenericBox*> box);
+
+// Opens the notes with the assistant, in the plugin workshop if asked.
+void RequestAssistant(bool plugins);
+[[nodiscard]] rpl::producer<bool> AssistantRequests();
 
 } // namespace Xogram::Notes

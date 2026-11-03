@@ -9,6 +9,7 @@
 
 #include "xogram/notes/notes_ai.h"
 #include "xogram/notes/notes_ai_panel.h"
+#include "xogram/tour.h"
 #include "xogram/notes/notes_clip.h"
 #include "xogram/plugins/xogram_plugins.h"
 #include "xogram/notes/notes_drawing.h"
@@ -3616,6 +3617,11 @@ Panel::Panel(
 	OpenRequests() | rpl::on_next([=] {
 		openRequested();
 	}, lifetime());
+	AssistantRequests() | rpl::on_next([=](bool plugins) {
+		toggleAi(true);
+		_ai->showPlugins(plugins);
+	}, lifetime());
+	Xogram::Tour::MaybeShow(_controller);
 
 
 

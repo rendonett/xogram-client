@@ -1080,6 +1080,20 @@ void AiPanel::paintEvent(QPaintEvent *e) {
 	}
 }
 
+rpl::event_stream<bool> &AssistantStream() {
+	static auto result = rpl::event_stream<bool>();
+	return result;
+}
+
+void RequestAssistant(bool plugins) {
+	SetShown(true);
+	AssistantStream().fire_copy(plugins);
+}
+
+rpl::producer<bool> AssistantRequests() {
+	return AssistantStream().events();
+}
+
 void AiSettingsBox(not_null<Ui::GenericBox*> box) {
 	auto &config = Ai::CurrentConfig();
 	box->setTitle(rpl::single(u"AI assistant"_q));
