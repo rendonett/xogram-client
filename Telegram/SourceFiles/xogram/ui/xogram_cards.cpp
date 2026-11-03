@@ -100,6 +100,20 @@ void CardList::setCards(std::vector<Card> cards) {
 	update();
 }
 
+void CardList::setCompact(bool compact) {
+	_compact = compact;
+	resizeToWidth(width());
+	update();
+}
+
+const style::margins &CardList::padding() const {
+	return _compact ? st::xoCardCompactPadding : st::xoCardPadding;
+}
+
+int CardList::avatarSize() const {
+	return _compact ? st::xoCardCompactAvatar : st::xoCardAvatar;
+}
+
 void CardList::setEmptyText(QString text) {
 	_empty = std::move(text);
 	update();
@@ -119,12 +133,13 @@ rpl::producer<std::pair<QString, bool>> CardList::toggles() const {
 
 void CardList::layout(int width) {
 	const auto &margin = st::xoCardsMargin;
-	const auto &padding = st::xoCardPadding;
+	const auto &padding = this->padding();
+	const auto avatarSize = this->avatarSize();
 	auto top = margin.top();
 	const auto cardWidth = width - margin.left() - margin.right();
 	for (auto &entry : _entries) {
 		const auto control = ControlWidth(entry.card);
-		const auto textLeft = padding.left() + st::xoCardAvatar + st::xoCardGap;
+		const auto textLeft = padding.left() + avatarSize + st::xoCardGap;
 		const auto textWidth = std::max(
 			cardWidth - textLeft - padding.right()
 				- (control ? (control + st::xoCardGap) : 0),
@@ -133,7 +148,7 @@ void CardList::layout(int width) {
 		if (!entry.card.subtitle.isEmpty()) {
 			textHeight += st::xoCardSubtitleFont->height;
 		}
-		if (!entry.card.description.isEmpty()) {
+		if (!entry.card.description.isEmpty() && !_compact) {
 			const auto line = st::xoCardDescriptionStyle.font->height;
 			// A line that nearly fits may still wrap when drawn.
 			const auto lines = (entry.description.maxWidth()
@@ -142,7 +157,7 @@ void CardList::layout(int width) {
 				: 1;
 			textHeight += st::xoCardDescriptionTop + line * lines;
 		}
-		const auto inner = std::max(textHeight, int(st::xoCardAvatar));
+		const auto inner = std::max(textHeight, avatarSize);
 		entry.rect = QRect(
 			margin.left(),
 			top,
@@ -174,20 +189,30 @@ int CardList::resizeGetHeight(int newWidth) {
 
 void CardList::paintCard(Painter &p, const Entry &entry, bool over) const {
 	const auto &card = entry.card;
-	const auto &padding = st::xoCardPadding;
+	const auto &padding = this->padding();
+	const auto avatarSize = this->avatarSize();
 	const auto r = entry.rect;
-	p.setPen(Qt::NoPen);
+	if (card.selected) {
+		p.setPen(QPen(st::activeButtonBg->c, st::xoCardSelectedBorder));
+	} else {
+		p.setPen(Qt::NoPen);
+	}
 	p.setBrush(CardBg(over));
-	p.drawRoundedRect(r, st::xoCardRadius, st::xoCardRadius);
+	const auto half = card.selected ? (st::xoCardSelectedBorder / 2.) : 0.;
+	p.drawRoundedRect(
+		QRectF(r).marginsRemoved({ half, half, half, half }),
+		st::xoCardRadius,
+		st::xoCardRadius);
+	p.setPen(Qt::NoPen);
 	if (card.dimmed) {
 		p.setOpacity(0.55);
 	}
 
 	const auto avatar = QRect(
 		r.x() + padding.left(),
-		r.y() + padding.top(),
-		st::xoCardAvatar,
-		st::xoCardAvatar);
+		r.y() + (r.height() - avatarSize) / 2,
+		avatarSize,
+		avatarSize);
 	if (!card.preview.isNull()) {
 		auto path = QPainterPath();
 		path.addRoundedRect(avatar, st::xoCardAvatarRadius, st::xoCardAvatarRadius);
@@ -196,7 +221,7 @@ void CardList::paintCard(Painter &p, const Entry &entry, bool over) const {
 		p.drawImage(avatar, card.preview);
 		p.restore();
 	} else {
-		p.drawImage(avatar, LetterTile(card.id, card.title, st::xoCardAvatar));
+		p.drawImage(avatar, LetterTile(card.id, card.title, avatarSize));
 	}
 
 	const auto left = avatar.right() + 1 + st::xoCardGap;
@@ -255,7 +280,7 @@ void CardList::paintCard(Painter &p, const Entry &entry, bool over) const {
 			st::xoCardSubtitleFont->elided(card.subtitle, width));
 		y += st::xoCardSubtitleFont->height;
 	}
-	if (!card.description.isEmpty()) {
+	if (!card.description.isEmpty() && !_compact) {
 		y += st::xoCardDescriptionTop;
 		p.setPen(st::windowFg);
 		entry.description.drawElided(

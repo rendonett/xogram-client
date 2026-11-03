@@ -36,6 +36,7 @@ struct Card {
 	std::optional<bool> toggle;
 	QString action;
 	bool dimmed = false;
+	bool selected = false; // outlined, for a choice of one
 };
 
 class CardList final : public Ui::RpWidget {
@@ -44,6 +45,7 @@ public:
 
 	void setCards(std::vector<Card> cards);
 	void setEmptyText(QString text);
+	void setCompact(bool compact); // a smaller tile, no description
 
 	[[nodiscard]] rpl::producer<QString> clicks() const;
 	[[nodiscard]] rpl::producer<QString> actions() const;
@@ -75,11 +77,14 @@ private:
 	};
 
 	void layout(int width);
+	[[nodiscard]] const style::margins &padding() const;
+	[[nodiscard]] int avatarSize() const;
 	[[nodiscard]] Hit hitTest(QPoint point) const;
 	void paintCard(Painter &p, const Entry &entry, bool over) const;
 
 	std::vector<Entry> _entries;
 	QString _empty;
+	bool _compact = false;
 	int _height = 0;
 	Hit _over;
 	Hit _pressed;

@@ -4,6 +4,8 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/notes/notes_ai_panel.h"
 
+#include "xogram/ui/xogram_cards.h"
+
 #include "xogram/notes/notes_ai.h"
 #include "xogram/notes/notes_settings.h"
 
@@ -871,23 +873,44 @@ void AiSettingsBox(not_null<Ui::GenericBox*> box) {
 	state->current = index(config.provider);
 
 	Ui::AddSubsectionTitle(content, rpl::single(u"Provider"_q));
-	const auto group = std::make_shared<Ui::RadioenumGroup<int>>(
-		state->current);
-	for (auto i = 0; i != int(providers.size()); ++i) {
-		const auto &provider = providers[i];
-		content->add(
-			object_ptr<Ui::Radioenum<int>>(
-				content,
-				group,
-				i,
-				provider.title + (provider.free
-					? u"  ·  free tier"_q
-					: provider.needsKey
-					? u"  ·  paid"_q
-					: QString()),
-				st::defaultBoxCheckbox),
-			st::boxRowPadding + style::margins(0, 0, 0, st::boxOptionListSkip));
-	}
+	const auto cards = content->add(
+		object_ptr<Xogram::Cards::CardList>(content));
+	cards->setCompact(true);
+	const auto chosen = std::make_shared<Fn<void(int)>>();
+	const auto showProviders = [=] {
+		using namespace Xogram::Cards;
+		auto list = std::vector<Card>();
+		for (auto i = 0; i != int(providers.size()); ++i) {
+			const auto &provider = providers[i];
+			auto badges = std::vector<Badge>();
+			if (i == state->current) {
+				badges.push_back({ u"chosen"_q, BadgeKind::Accent });
+			}
+			const auto host = QUrl(provider.baseUrl).host();
+			const auto kind = !provider.needsKey
+				? u"runs locally, no key"_q
+				: provider.free
+				? u"free tier"_q
+				: u"paid API key"_q;
+			list.push_back({
+				.id = QString::number(i),
+				.title = provider.title,
+				.subtitle = (host.isEmpty() ? u"your own server"_q : host)
+					+ u" · "_q + kind,
+				.badges = std::move(badges),
+				.selected = (i == state->current),
+			});
+		}
+		cards->setCards(std::move(list));
+	};
+	showProviders();
+	cards->clicks() | rpl::on_next([=](QString id) {
+		const auto value = id.toInt();
+		if (value != state->current && *chosen) {
+			(*chosen)(value);
+			showProviders();
+		}
+	}, cards->lifetime());
 
 	Ui::AddSkip(content);
 	Ui::AddSubsectionTitle(content, rpl::single(u"Connection"_q));
@@ -957,14 +980,14 @@ void AiSettingsBox(not_null<Ui::GenericBox*> box) {
 		config.proxy = state->proxy->getLastText().trimmed();
 		Ai::SaveConfig();
 	};
-	group->setChangedCallback([=](int value) {
+	*chosen = [=](int value) {
 		store();
 		state->current = value;
 		const auto id = providers[value].id;
 		Ai::CurrentConfig().provider = id;
 		state->key->setText(Ai::KeyFor(id));
 		state->model->setText(Ai::ModelFor(id));
-	});
+	};
 	choose->addClickHandler([=] {
 		store();
 		const auto id = providers[state->current].id;

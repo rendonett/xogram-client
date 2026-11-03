@@ -4,6 +4,9 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/notes/notes_panel.h"
 
+#include "xogram/ui/xogram_cards.h"
+#include "styles/style_xogram_cards.h"
+
 #include "xogram/notes/notes_ai.h"
 #include "xogram/notes/notes_ai_panel.h"
 #include "xogram/notes/notes_clip.h"
@@ -2131,22 +2134,47 @@ void SettingsBox(not_null<Ui::GenericBox*> box) {
 	});
 	Ui::AddSkip(content);
 	Ui::AddSubsectionTitle(content, rpl::single(u"Text size"_q));
-	const auto size = std::make_shared<Ui::RadioenumGroup<int>>(
-		Current().fontSize);
-	for (const auto value : { 13, 15, 17, 20 }) {
-		content->add(
-			object_ptr<Ui::Radioenum<int>>(
-				content,
-				size,
-				value,
-				u"%1 px"_q.arg(value),
-				st::defaultBoxCheckbox),
-			st::boxRowPadding + style::margins(0, 0, 0, st::boxOptionListSkip));
+	{
+		const auto sizes = std::vector<int>{ 13, 15, 17, 20 };
+		auto labels = std::vector<QString>();
+		for (const auto value : sizes) {
+			labels.push_back(u"%1 px"_q.arg(value));
+		}
+		const auto i = ranges::find(sizes, Current().fontSize);
+		const auto chips = content->add(object_ptr<Xogram::Cards::Chips>(
+			content,
+			std::move(labels),
+			(i == end(sizes)) ? 1 : int(i - begin(sizes))));
+		const auto sample = content->add(object_ptr<Ui::RpWidget>(content));
+		const auto height = [](int size) {
+			return size * 3 + st::xoCardPadding.top() + st::xoCardPadding.bottom();
+		};
+		sample->resize(sample->width(), height(sizes.back()));
+		sample->paintRequest() | rpl::on_next([=] {
+			auto p = QPainter(sample);
+			auto hq = PainterHighQualityEnabler(p);
+			const auto &margin = st::xoCardsMargin;
+			const auto card = sample->rect().marginsRemoved(
+				{ margin.left(), 0, margin.right(), 0 });
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::windowBgOver);
+			p.drawRoundedRect(card, st::xoCardRadius, st::xoCardRadius);
+			auto font = st::normalFont->f;
+			font.setPixelSize(Current().fontSize);
+			p.setFont(font);
+			p.setPen(st::windowFg);
+			p.drawText(
+				card.marginsRemoved(st::xoCardPadding),
+				Qt::AlignLeft | Qt::AlignVCenter | Qt::TextWordWrap,
+				u"Съешь же ещё этих мягких французских булок. "
+				"The quick brown fox jumps over the lazy dog."_q);
+		}, sample->lifetime());
+		chips->chosenChanges() | rpl::on_next([=](int index) {
+			Current().fontSize = sizes[index];
+			NotifyAppearanceChanged();
+			sample->update();
+		}, chips->lifetime());
 	}
-	size->setChangedCallback([](int value) {
-		Current().fontSize = value;
-		NotifyAppearanceChanged();
-	});
 
 	Ui::AddSkip(content);
 	Ui::AddDivider(content);
