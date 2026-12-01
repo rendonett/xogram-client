@@ -45,6 +45,7 @@
 #include "main/main_domain.h"
 #include "main/main_session.h"
 #include "mtproto/mtp_instance.h"
+#include "mtproto/mtproto_auth_key.h"
 #include "settings.h"
 #include "storage/localimageloader.h"
 #include "storage/storage_media_prepare.h"
@@ -57,11 +58,13 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
+#include <QtCore/QMutex>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
 
+#include <deque>
 #include <future>
 
 namespace py = pybind11;
@@ -69,21 +72,69 @@ namespace py = pybind11;
 namespace Xogram::Plugins {
 namespace {
 
+class NativeAesCtr final {
+public:
+	NativeAesCtr(const py::bytes &key, const py::bytes &iv) {
+		const auto k = std::string_view(key);
+		const auto v = std::string_view(iv);
+		if (k.size() != 32 || v.size() != 16) {
+			throw std::invalid_argument("AesCtr requires 32-byte key and 16-byte iv");
+		}
+		_key.resize(32);
+		memcpy(_key.data(), k.data(), 32);
+		_state = MTP::CTRState();
+		memcpy(_state.ivec, v.data(), 16);
+	}
+
+	[[nodiscard]] py::bytes update(const py::bytes &data) {
+		const auto view = std::string_view(data);
+		if (view.empty()) {
+			return py::bytes();
+		}
+		auto out = std::string(view.data(), view.size());
+		if (out.size() >= 1024) {
+			py::gil_scoped_release release;
+			MTP::aesCtrEncrypt(
+				bytes::span(reinterpret_cast<bytes::type*>(out.data()), out.size()),
+				_key.data(),
+				&_state);
+		} else {
+			MTP::aesCtrEncrypt(
+				bytes::span(reinterpret_cast<bytes::type*>(out.data()), out.size()),
+				_key.data(),
+				&_state);
+		}
+		return py::bytes(out.data(), out.size());
+	}
+
+private:
+	bytes::vector _key;
+	MTP::CTRState _state;
+
+};
+
 struct State {
 	bool running = false;
 	PyThreadState *mainThreadState = nullptr;
 	py::object *host = nullptr;
 	base::flat_set<mtpTypeId> requestHooks;
 	base::flat_set<mtpRequestId> trackedResponses;
+	std::deque<mtpRequestId> trackedOrder;
 	bool updateHooks = false;
+	bool updateHooksAll = false;
+	base::flat_set<mtpTypeId> updateHookTypes;
 	bool sendMessageHook = false;
 	int sendingFromPlugin = 0;
 	std::vector<details::MenuItem> menuItems;
 	QString pythonDir;
+	QMutex wsNotifyMutex;
+	Fn<void()> wsProxyNotify;
+	bool wsProxyLoaded = false;
 
 	struct PendingFile {
 		int account = 0;
 		DocumentId id = 0;
+		Main::Session *session = nullptr;
 		std::shared_ptr<Data::DocumentMedia> media;
 	};
 	std::vector<PendingFile> pendingFiles;
@@ -97,7 +148,8 @@ State &S() {
 }
 
 [[nodiscard]] bool OnMainThread() {
-	return QThread::currentThread() == QCoreApplication::instance()->thread();
+	const auto app = QCoreApplication::instance();
+	return app && (QThread::currentThread() == app->thread());
 }
 
 void RunOnMain(Fn<void()> callback) {
@@ -113,14 +165,23 @@ void RunOnMain(Fn<void()> callback) {
 // must return plain C++ data, Python objects are built by the caller.
 template <typename Callback>
 auto OnMainSync(Callback callback) -> decltype(callback()) {
+	using Result = decltype(callback());
+	if (!S().running) {
+		return Result();
+	}
 	if (OnMainThread()) {
 		return callback();
 	}
-	using Result = decltype(callback());
 	const auto promise = std::make_shared<std::promise<Result>>();
 	auto future = promise->get_future();
 	py::gil_scoped_release release;
-	crl::on_main([=] { promise->set_value(callback()); });
+	crl::on_main([=] {
+		if (!S().running) {
+			promise->set_value(Result());
+			return;
+		}
+		promise->set_value(callback());
+	});
 	if (future.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
 		// A hook on the main thread is probably waiting for this thread.
 		LOG(("Plugins Error: main thread busy, plugin call from a thread timed out"));
@@ -314,7 +375,11 @@ template <typename ...Args>
 	} else if (py::isinstance<py::bool_>(value)) {
 		return value.cast<bool>();
 	} else if (py::isinstance<py::int_>(value)) {
-		return QVariant::fromValue(value.cast<int64>());
+		try {
+			return QVariant::fromValue(value.cast<int64>());
+		} catch (const py::cast_error &) {
+			return QString::fromStdString(py::str(value));
+		}
 	} else if (py::isinstance<py::float_>(value)) {
 		return value.cast<double>();
 	} else if (py::isinstance<py::str>(value)) {
@@ -344,6 +409,8 @@ template <typename ...Args>
 	case QMetaType::Bool: return py::bool_(value.toBool());
 	case QMetaType::Int:
 	case QMetaType::LongLong: return py::int_(value.toLongLong());
+	case QMetaType::UInt:
+	case QMetaType::ULongLong: return py::int_(value.toULongLong());
 	case QMetaType::Double: return py::float_(value.toDouble());
 	case QMetaType::QByteArray: {
 		const auto bytes = value.toByteArray();
@@ -376,11 +443,23 @@ void SetHooks(const py::dict &state) {
 		requests.emplace(mtpTypeId(id.cast<uint32>()));
 	}
 	const auto updates = state["updates"].cast<bool>();
+	auto updateTypes = base::flat_set<mtpTypeId>();
+	auto updateAll = updates;
+	if (state.contains("update_types")) {
+		updateAll = state.contains("update_all")
+			? state["update_all"].cast<bool>()
+			: false;
+		for (const auto &id : state["update_types"].cast<py::list>()) {
+			updateTypes.emplace(mtpTypeId(id.cast<uint32>()));
+		}
+	}
 	const auto sendMessage = state["send_message"].cast<bool>();
-	RunOnMain([=, requests = std::move(requests)]() mutable {
+	RunOnMain([=, requests = std::move(requests), updateTypes = std::move(updateTypes)]() mutable {
 		auto &s = S();
 		s.requestHooks = std::move(requests);
 		s.updateHooks = updates;
+		s.updateHooksAll = updateAll;
+		s.updateHookTypes = std::move(updateTypes);
 		s.sendMessageHook = sendMessage;
 	});
 }
@@ -430,10 +509,17 @@ int SendRequest(int account, py::bytes data, py::function callback) {
 	request->append(*body);
 
 	const auto held = Hold(std::move(callback));
-	const auto respond = [=](bool ok, py::object payload, int code, QString type) {
+	const auto respond = [=](bool ok, const mtpBuffer *reply, int code, QString type) {
+		if (!S().running) {
+			return;
+		}
 		py::gil_scoped_acquire gil;
 		try {
-			(*held)(ok, payload, code, type.toStdString());
+			(*held)(
+				ok,
+				reply ? py::object(ToBytes(*reply)) : py::none(),
+				code,
+				type.toStdString());
 		} catch (const std::exception &e) {
 			LogError("send_request callback", e);
 		}
@@ -444,14 +530,11 @@ int SendRequest(int account, py::bytes data, py::function callback) {
 		std::move(request),
 		MTP::ResponseHandler{
 			.done = [=](const MTP::Response &response) {
-				{
-					py::gil_scoped_acquire gil;
-					respond(true, ToBytes(response.reply), 0, QString());
-				}
+				respond(true, &response.reply, 0, QString());
 				return true;
 			},
 			.fail = [=](const MTP::Error &error, const MTP::Response &) {
-				respond(false, py::none(), error.code(), error.type());
+				respond(false, nullptr, error.code(), error.type());
 				return true;
 			},
 		},
@@ -723,6 +806,9 @@ void ProxyEdit(const QVariantMap &spec, bool add) {
 }
 
 void NotifyFileLoaded(int account, DocumentId id, const QString &path) {
+	if (!S().running) {
+		return;
+	}
 	py::gil_scoped_acquire gil;
 	try {
 		CallHost("file_loaded", account, int64(id), path.toStdString());
@@ -733,17 +819,29 @@ void NotifyFileLoaded(int account, DocumentId id, const QString &path) {
 
 void CheckPendingFiles() {
 	auto &pending = S().pendingFiles;
+	struct Ready {
+		int account = 0;
+		DocumentId id = 0;
+		QString path;
+	};
+	auto ready = std::vector<Ready>();
 	for (auto i = pending.begin(); i != pending.end();) {
-		if (!i->media->loaded()) {
+		const auto loaded = i->media && i->media->loaded();
+		const auto failed = !i->media
+			|| (!loaded && !i->media->owner()->loading());
+		if (!loaded && !failed) {
 			++i;
 			continue;
 		}
-		const auto entry = *i;
+		ready.push_back({
+			i->account,
+			i->id,
+			loaded ? DocumentFilePath(i->media->owner(), i->media) : QString(),
+		});
 		i = pending.erase(i);
-		NotifyFileLoaded(
-			entry.account,
-			entry.id,
-			DocumentFilePath(entry.media->owner(), entry.media));
+	}
+	for (const auto &entry : ready) {
+		NotifyFileLoaded(entry.account, entry.id, entry.path);
 	}
 }
 
@@ -753,7 +851,22 @@ void WatchDownloads(not_null<Main::Session*> session) {
 	}
 	session->downloaderTaskFinished(
 	) | rpl::on_next(CheckPendingFiles, session->lifetime());
-	session->lifetime().add([=] { S().watchedSessions.remove(session); });
+	session->lifetime().add([=] {
+		S().watchedSessions.remove(session);
+		auto &pending = S().pendingFiles;
+		auto cancelled = std::vector<std::pair<int, DocumentId>>();
+		for (auto i = pending.begin(); i != pending.end();) {
+			if (i->session == session.get()) {
+				cancelled.emplace_back(i->account, i->id);
+				i = pending.erase(i);
+			} else {
+				++i;
+			}
+		}
+		for (const auto &[account, id] : cancelled) {
+			NotifyFileLoaded(account, id, QString());
+		}
+	});
 }
 
 // Returns the path right away when the document is already available.
@@ -784,7 +897,7 @@ QString LoadDocument(
 		? Data::FileOrigin(Data::FileOriginMessage(peer->id, MsgId(msgId)))
 		: Data::FileOrigin();
 	WatchDownloads(session);
-	S().pendingFiles.push_back({ account, id, std::move(media) });
+	S().pendingFiles.push_back({ account, id, session, std::move(media) });
 	document->save(origin, QString());
 	return QString();
 }
@@ -842,6 +955,19 @@ QVariantMap PeerFull(int account, int64 dialogId) {
 }
 
 PYBIND11_EMBEDDED_MODULE(_xogram, m) {
+	py::class_<NativeAesCtr>(m, "AesCtr")
+		.def(py::init<py::bytes, py::bytes>())
+		.def("update", &NativeAesCtr::update);
+	m.def("ws_proxy_notify", [] {
+		Fn<void()> notify;
+		{
+			QMutexLocker lock(&S().wsNotifyMutex);
+			notify = S().wsProxyNotify;
+		}
+		if (notify) {
+			crl::on_main(std::move(notify));
+		}
+	});
 	m.def("log", [](const std::string &level, const std::string &tag, const std::string &message) {
 		const auto text = u"Plugin [%1] %2: %3"_q.arg(
 			QString::fromStdString(level),
@@ -867,6 +993,9 @@ PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 	m.def("call_on_main", [](py::function fn, int delayMs) {
 		const auto held = Hold(std::move(fn));
 		const auto run = [=] {
+			if (!S().running) {
+				return;
+			}
 			py::gil_scoped_acquire gil;
 			try {
 				(*held)();
@@ -1185,9 +1314,25 @@ void Shutdown() {
 	}
 	s.running = false;
 	s.requestHooks.clear();
-	s.updateHooks = s.sendMessageHook = false;
+	s.trackedResponses.clear();
+	s.trackedOrder.clear();
+	s.updateHooks = s.updateHooksAll = s.sendMessageHook = false;
+	s.updateHookTypes.clear();
 	s.menuItems.clear();
+	s.pendingFiles.clear();
+	{
+		QMutexLocker lock(&s.wsNotifyMutex);
+		s.wsProxyNotify = nullptr;
+	}
 	py::gil_scoped_acquire gil;
+	if (s.wsProxyLoaded) {
+		s.wsProxyLoaded = false;
+		try {
+			py::module_::import("xogram_ws_proxy").attr("stop")();
+		} catch (const std::exception &e) {
+			LogError("ws_proxy.stop", e);
+		}
+	}
 	try {
 		CallHost("shutdown");
 	} catch (const std::exception &e) {
@@ -1248,10 +1393,15 @@ Filter FilterRequest(
 			requestId,
 			ToBytes(body));
 		auto &tracked = S().trackedResponses;
-		if (tracked.size() > 5000) {
-			tracked.clear();
+		auto &order = S().trackedOrder;
+		if (tracked.emplace(requestId).second) {
+			order.push_back(requestId);
+			while (tracked.size() > 5000 && !order.empty()) {
+				const auto oldest = order.front();
+				order.pop_front();
+				tracked.remove(oldest);
+			}
 		}
-		tracked.emplace(requestId);
 		if (result.is_none()) {
 			return Filter::Pass;
 		} else if (py::isinstance<py::bool_>(result)) {
@@ -1320,11 +1470,41 @@ Filter FilterResponse(
 	return Filter::Pass;
 }
 
+[[nodiscard]] bool MatchesUpdateHooks(const MTPUpdates &updates) {
+	const auto &s = S();
+	if (!s.updateHooks) {
+		return false;
+	} else if (s.updateHooksAll || s.updateHookTypes.contains(updates.type())) {
+		return true;
+	} else if (s.updateHookTypes.empty()) {
+		return false;
+	}
+	const auto hasAny = [&](const QVector<MTPUpdate> &list) {
+		for (const auto &item : list) {
+			if (s.updateHookTypes.contains(item.type())) {
+				return true;
+			}
+		}
+		return false;
+	};
+	switch (updates.type()) {
+	case mtpc_updates:
+		return hasAny(updates.c_updates().vupdates().v);
+	case mtpc_updatesCombined:
+		return hasAny(updates.c_updatesCombined().vupdates().v);
+	case mtpc_updateShort:
+		return s.updateHookTypes.contains(
+			updates.c_updateShort().vupdate().type());
+	default:
+		return false;
+	}
+}
+
 Filter FilterUpdates(
 		not_null<Main::Session*> session,
 		const MTPUpdates &updates,
 		MTPUpdates &replaced) {
-	if (!S().running || !S().updateHooks) {
+	if (!S().running || !MatchesUpdateHooks(updates)) {
 		return Filter::Pass;
 	}
 	py::gil_scoped_acquire gil;
@@ -1780,13 +1960,19 @@ QVariantMap MessageContext(not_null<HistoryItem*> item) {
 		{ u"from_id"_q, qint64(from ? DialogId(from) : 0) },
 		{ u"text"_q, item->originalText().text },
 	};
-	{
-		py::gil_scoped_acquire gil;
-		const auto entities = EntitiesToPython(
+	if (!item->originalText().entities.empty()) {
+		auto buffer = mtpBuffer();
+		Api::EntitiesToMTP(
 			session,
-			item->originalText().entities);
-		const auto view = std::string_view(entities);
-		message.insert(u"entities"_q, QByteArray(view.data(), view.size()));
+			item->originalText().entities,
+			Api::ConvertOption::SkipLocal).write(buffer);
+		message.insert(
+			u"entities"_q,
+			QByteArray(
+				reinterpret_cast<const char*>(buffer.constData()),
+				buffer.size() * sizeof(mtpPrime)));
+	} else {
+		message.insert(u"entities"_q, QByteArray());
 	}
 	auto result = QVariantMap{
 		{ u"account"_q, IndexOf(session) },
@@ -1841,6 +2027,54 @@ QVariantMap NotesContext() {
 
 void SetNotesBridge(NotesBridge bridge) {
 	details::CurrentNotesBridge() = std::move(bridge);
+}
+
+QVariantMap WsProxyCall(const QString &method, const QVariantMap &args) {
+	auto &s = S();
+	if (!s.running) {
+		return {
+			{ u"running"_q, false },
+			{ u"last_error"_q, u"Python runtime is not running"_q },
+		};
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		auto mod = py::module_::import("xogram_ws_proxy");
+		s.wsProxyLoaded = true;
+		const auto methodName = method.toStdString();
+		const py::object fn = mod.attr(methodName.c_str());
+		const auto result = args.isEmpty() ? fn() : fn(FromVariant(args));
+		return ToVariant(result).toMap();
+	} catch (const std::exception &e) {
+		const auto where = "ws_proxy." + method.toStdString();
+		LogError(where.c_str(), e);
+		return {
+			{ u"running"_q, false },
+			{ u"last_error"_q, QString::fromUtf8(e.what()) },
+		};
+	}
+}
+
+QString WsProxyLogs() {
+	auto &s = S();
+	if (!s.running || !s.wsProxyLoaded) {
+		return QString();
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		return QString::fromStdString(
+			py::module_::import("xogram_ws_proxy")
+				.attr("get_logs")()
+				.cast<std::string>());
+	} catch (const std::exception &e) {
+		LogError("ws_proxy.get_logs", e);
+		return QString();
+	}
+}
+
+void SetWsProxyNotify(Fn<void()> callback) {
+	QMutexLocker lock(&S().wsNotifyMutex);
+	S().wsProxyNotify = std::move(callback);
 }
 
 } // namespace Xogram::Plugins

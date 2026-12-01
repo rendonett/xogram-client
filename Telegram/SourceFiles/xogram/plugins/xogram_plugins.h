@@ -130,4 +130,11 @@ void ConfirmInstall(
 // published at once by admins, sent for review by everyone else.
 void SubmitToCatalog(std::shared_ptr<Ui::Show> show, const QString &path);
 
+// Embedded Flowseal/tg-ws-proxy controller (runs on xogram's Python runtime).
+[[nodiscard]] QVariantMap WsProxyCall(
+	const QString &method,
+	const QVariantMap &args = {});
+[[nodiscard]] QString WsProxyLogs();
+void SetWsProxyNotify(Fn<void()> callback);
+
 } // namespace Xogram::Plugins
