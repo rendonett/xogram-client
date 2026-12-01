@@ -623,13 +623,28 @@ void MergePack(const SyncPack &pack) {
 	QFile::remove(path);
 	document->save(Data::FileOriginMessage(pack.id), path);
 	const auto lifetime = std::make_shared<rpl::lifetime>();
+	const auto done = std::make_shared<bool>(false);
 	const auto date = pack.date;
 	const auto check = [=] {
-		if (document->loading()
-			|| QFileInfo(path).size() != document->size) {
+		if (*done) {
 			return;
 		}
+		if (!Sync().controller.get()) {
+			*done = true;
+			Sync().busy = false;
+			lifetime->destroy();
+			return;
+		}
+		if (document->loading()) {
+			return;
+		}
+		*done = true;
 		lifetime->destroy();
+		if (QFileInfo(path).size() != document->size) {
+			QFile::remove(path);
+			Sync().busy = false;
+			return;
+		}
 		auto file = QFile(path);
 		const auto data = file.open(QIODevice::ReadOnly)
 			? file.readAll()
@@ -662,19 +677,30 @@ void MergePack(const SyncPack &pack) {
 	};
 	document->session().downloaderTaskFinished(
 	) | rpl::on_next(check, *lifetime);
+	controller->lifetime().add([=] {
+		*done = true;
+		Sync().busy = false;
+		lifetime->destroy();
+	});
 	crl::on_main(check);
 }
 
 void CleanupPacks(not_null<Main::Session*> session) {
+	const auto myDevice = Sync().device;
+	const auto applied = Sync().applied;
 	FindPacks(session, [=](std::vector<SyncPack> packs) {
 		if (packs.size() < 2) {
 			return;
 		}
 		auto old = MessageIdsList();
 		for (auto i = 1; i < int(packs.size()); ++i) {
-			old.push_back(packs[i].id);
+			if (packs[i].device == myDevice || packs[i].date <= applied) {
+				old.push_back(packs[i].id);
+			}
 		}
-		session->data().histories().deleteMessages(old, true);
+		if (!old.empty()) {
+			session->data().histories().deleteMessages(old, true);
+		}
 	});
 }
 
@@ -691,7 +717,8 @@ void UploadPack(const QString &fingerprint) {
 				s.busy = false;
 				return;
 			}
-			const auto path = QDir(TmpDir()).filePath(u"xogram-notes-sync.zip"_q);
+			const auto path = QDir(TmpDir()).filePath(
+				u"xogram-notes-sync-%1.zip"_q.arg(base::unixtime::now()));
 			auto file = QSaveFile(path);
 			if (!file.open(QIODevice::WriteOnly)
 				|| file.write(data) != data.size()

@@ -129,13 +129,37 @@ CardList::CardList(QWidget *parent)
 	style::PaletteChanged() | rpl::on_next([=] { update(); }, lifetime());
 }
 
+[[nodiscard]] QImage BuildCardAvatar(const Card &card, int size) {
+	if (card.preview.isNull()) {
+		return LetterTile(card.id, card.title, size);
+	}
+	const auto ratio = style::DevicePixelRatio();
+	auto result = QImage(
+		QSize(size, size) * ratio,
+		QImage::Format_ARGB32_Premultiplied);
+	result.setDevicePixelRatio(ratio);
+	result.fill(Qt::transparent);
+	auto p = QPainter(&result);
+	auto hq = PainterHighQualityEnabler(p);
+	auto path = QPainterPath();
+	path.addRoundedRect(
+		QRectF(0, 0, size, size),
+		st::xoCardAvatarRadius,
+		st::xoCardAvatarRadius);
+	p.setClipPath(path);
+	p.drawImage(QRect(0, 0, size, size), card.preview);
+	return result;
+}
+
 void CardList::setCards(std::vector<Card> cards) {
 	_entries.clear();
+	const auto size = avatarSize();
 	for (auto &card : cards) {
 		auto entry = Entry{ .card = std::move(card) };
 		entry.description.setText(
 			st::xoCardDescriptionStyle,
 			entry.card.description);
+		entry.cachedAvatar = BuildCardAvatar(entry.card, size);
 		_entries.push_back(std::move(entry));
 	}
 	_over = _pressed = Hit();
@@ -144,7 +168,14 @@ void CardList::setCards(std::vector<Card> cards) {
 }
 
 void CardList::setCompact(bool compact) {
+	if (_compact == compact) {
+		return;
+	}
 	_compact = compact;
+	const auto size = avatarSize();
+	for (auto &entry : _entries) {
+		entry.cachedAvatar = BuildCardAvatar(entry.card, size);
+	}
 	resizeToWidth(width());
 	update();
 }
@@ -197,10 +228,11 @@ void CardList::layout(int width) {
 				? entry.card.descriptionLines
 				: st::xoCardDescriptionLines;
 			// A line that nearly fits may still wrap when drawn.
+			const auto wrapWidth = std::max(textWidth - st::xoCardGap, 1);
 			const auto wrapped = QFontMetrics(
 				st::xoCardDescriptionStyle.font->f
 			).boundingRect(
-				QRect(0, 0, textWidth - st::xoCardGap, line * (most + 1) * 4),
+				QRect(0, 0, wrapWidth, line * (most + 1) * 4),
 				Qt::TextWordWrap,
 				entry.card.description).height();
 			const auto lines = std::clamp(
@@ -267,15 +299,8 @@ void CardList::paintCard(Painter &p, const Entry &entry, bool over) const {
 		r.y() + (r.height() - avatarSize) / 2,
 		avatarSize,
 		avatarSize);
-	if (!card.preview.isNull()) {
-		auto path = QPainterPath();
-		path.addRoundedRect(avatar, st::xoCardAvatarRadius, st::xoCardAvatarRadius);
-		p.save();
-		p.setClipPath(path);
-		p.drawImage(avatar, card.preview);
-		p.restore();
-	} else {
-		p.drawImage(avatar, LetterTile(card.id, card.title, avatarSize));
+	if (!entry.cachedAvatar.isNull()) {
+		p.drawImage(avatar, entry.cachedAvatar);
 	}
 
 	const auto left = avatar.right() + 1 + st::xoCardGap;
@@ -413,9 +438,11 @@ CardList::Hit CardList::hitTest(QPoint point) const {
 		if (!entry.rect.contains(point)) {
 			continue;
 		}
-		const auto control = entry.control.marginsAdded(
-			{ st::xoCardGap / 2, st::xoCardGap / 2, st::xoCardGap / 2, st::xoCardGap / 2 });
-		return { i, control.contains(point) ? Part::Control : Part::Card };
+		const auto overControl = !entry.control.isEmpty()
+			&& entry.control.marginsAdded(
+				{ st::xoCardGap / 2, st::xoCardGap / 2, st::xoCardGap / 2, st::xoCardGap / 2 }
+			).contains(point);
+		return { i, overControl ? Part::Control : Part::Card };
 	}
 	return {};
 }
@@ -423,9 +450,15 @@ CardList::Hit CardList::hitTest(QPoint point) const {
 void CardList::mouseMoveEvent(QMouseEvent *e) {
 	const auto hit = hitTest(e->pos());
 	if (hit.index != _over.index || hit.part != _over.part) {
+		const auto prev = _over.index;
 		_over = hit;
 		setCursor((hit.index >= 0) ? style::cur_pointer : style::cur_default);
-		update();
+		if (prev >= 0 && prev < int(_entries.size())) {
+			update(_entries[prev].rect);
+		}
+		if (hit.index >= 0 && hit.index < int(_entries.size())) {
+			update(_entries[hit.index].rect);
+		}
 	}
 }
 
@@ -459,8 +492,11 @@ void CardList::mouseReleaseEvent(QMouseEvent *e) {
 
 void CardList::leaveEventHook(QEvent *e) {
 	if (_over.index >= 0) {
+		const auto prev = _over.index;
 		_over = Hit();
-		update();
+		if (prev < int(_entries.size())) {
+			update(_entries[prev].rect);
+		}
 	}
 }
 
@@ -468,11 +504,17 @@ Chips::Chips(QWidget *parent, std::vector<QString> labels, int chosen)
 : RpWidget(parent)
 , _labels(std::move(labels))
 , _chosen(chosen) {
+	setCursor(style::cur_pointer);
 	style::PaletteChanged() | rpl::on_next([=] { update(); }, lifetime());
 }
 
 void Chips::setLabels(std::vector<QString> labels) {
 	_labels = std::move(labels);
+	if (_labels.empty()) {
+		_chosen = -1;
+	} else if (_chosen >= int(_labels.size())) {
+		_chosen = 0;
+	}
 	resizeToWidth(width());
 	update();
 }
@@ -521,6 +563,9 @@ void Chips::paintEvent(QPaintEvent *e) {
 }
 
 void Chips::mousePressEvent(QMouseEvent *e) {
+	if (e->button() != Qt::LeftButton) {
+		return;
+	}
 	const auto all = rects(width());
 	for (auto i = 0; i != int(all.size()); ++i) {
 		if (all[i].contains(e->pos()) && i != _chosen) {
@@ -566,7 +611,10 @@ void SearchField::applyPalette() {
 	palette.setColor(QPalette::Highlight, st::activeButtonBg->c);
 	palette.setColor(QPalette::HighlightedText, st::activeButtonFg->c);
 	_field->setPalette(palette);
-	_field->setStyleSheet(u"QLineEdit { background: transparent; border: none; }"_q);
+	_field->setStyleSheet(u"QLineEdit { background: transparent; border: none; color: %1; selection-background-color: %2; selection-color: %3; }"_q.arg(
+		st::windowFg->c.name(QColor::HexArgb),
+		st::activeButtonBg->c.name(QColor::HexArgb),
+		st::activeButtonFg->c.name(QColor::HexArgb)));
 }
 
 QString SearchField::text() const {

@@ -38,6 +38,7 @@ void SetDefaults(Defaults defaults);
 void ShowDefaultsBox(std::shared_ptr<Ui::Show> show);
 
 [[nodiscard]] Mode ModeOf(const Ui::PreparedFile &file);
+[[nodiscard]] Mode Resolve(const Ui::PreparedFile &file);
 void SetMode(Ui::PreparedFile &file, Mode mode);
 [[nodiscard]] bool CanBeVoice(const Ui::PreparedFile &file);
 [[nodiscard]] bool CanBeRound(const Ui::PreparedFile &file);

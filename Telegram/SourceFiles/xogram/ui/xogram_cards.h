@@ -64,6 +64,7 @@ private:
 	struct Entry {
 		Card card;
 		Ui::Text::String description;
+		QImage cachedAvatar;
 		QRect rect;
 		QRect control; // the switch or the button
 	};

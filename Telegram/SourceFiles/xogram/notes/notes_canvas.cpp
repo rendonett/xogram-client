@@ -423,6 +423,8 @@ void CanvasView::removeSelected() {
 		}), end(_edges));
 		_nodes.erase(_nodes.begin() + _selected);
 		_selected = -1;
+		_drag = Drag::None;
+		_carried.clear();
 		changed();
 	}
 }

@@ -159,10 +159,11 @@ protected:
 			return;
 		}
 		const auto at = timeFor(x);
+		const auto minRange = std::min(kMinRange, _peaks.duration);
 		if (_dragging == Handle::From) {
-			_from = std::clamp(at, crl::time(0), _till - kMinRange);
+			_from = std::clamp(at, crl::time(0), std::max(crl::time(0), _till - minRange));
 		} else {
-			_till = std::clamp(at, _from + kMinRange, _peaks.duration);
+			_till = std::clamp(at, std::min(_from + minRange, _peaks.duration), _peaks.duration);
 		}
 		update();
 		_changes.fire({});
@@ -328,19 +329,25 @@ void ShowAudioEditor(
 					if (file.open(QIODevice::WriteOnly)
 						&& file.write(result.bytes) == result.bytes.size()) {
 						saved = target;
+					} else {
+						file.close();
+						QFile::remove(target);
 					}
 				}
 				crl::on_main([=] {
 					*busy = false;
-					if (saved.isEmpty()) {
-						if (const auto strong = weak.get()) {
-							strong->showToast(u"Could not convert the sound."_q);
+					const auto strong = weak.get();
+					if (!strong) {
+						if (!saved.isEmpty()) {
+							QFile::remove(saved);
 						}
 						return;
 					}
-					if (const auto strong = weak.get()) {
-						strong->closeBox();
+					if (saved.isEmpty()) {
+						strong->showToast(u"Could not convert the sound."_q);
+						return;
 					}
+					strong->closeBox();
 					done(saved);
 				});
 			});

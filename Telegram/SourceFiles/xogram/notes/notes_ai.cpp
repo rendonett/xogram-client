@@ -300,18 +300,21 @@ void SaveConfig() {
 		}
 	}
 	QDir().mkpath(cWorkingDir() + u"xogram"_q);
+	const auto payload = QJsonDocument(QJsonObject{
+		{ u"provider"_q, config.provider },
+		{ u"keys"_q, keys },
+		{ u"models"_q, models },
+		{ u"custom_url"_q, config.customUrl },
+		{ u"proxy"_q, config.proxy },
+		{ u"pinned"_q, config.pinned },
+	}).toJson(QJsonDocument::Indented);
 	auto file = QSaveFile(ConfigPath());
-	if (file.open(QIODevice::WriteOnly)) {
-		file.write(QJsonDocument(QJsonObject{
-			{ u"provider"_q, config.provider },
-			{ u"keys"_q, keys },
-			{ u"models"_q, models },
-			{ u"custom_url"_q, config.customUrl },
-			{ u"proxy"_q, config.proxy },
-			{ u"pinned"_q, config.pinned },
-		}).toJson(QJsonDocument::Indented));
-		file.commit();
-		file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+	if (file.open(QIODevice::WriteOnly)
+		&& file.write(payload) == payload.size()
+		&& file.commit()) {
+		QFile::setPermissions(
+			ConfigPath(),
+			QFile::ReadOwner | QFile::WriteOwner);
 	}
 }
 
@@ -352,7 +355,14 @@ Engine::Engine(std::vector<ToolSpec> tools, Callbacks callbacks)
 }
 
 Engine::~Engine() {
-	stop();
+	_stopped = true;
+	_responseDone = true;
+	if (_reply) {
+		_reply->disconnect(this);
+		_reply->abort();
+		_reply->deleteLater();
+		_reply = nullptr;
+	}
 }
 
 bool Engine::busy() const {
@@ -882,6 +892,9 @@ void Engine::finishResponse() {
 	auto calls = std::vector<ToolCall>();
 	if (anthropic) {
 		if (_blocks.empty()) {
+			if (!_stopped && _callbacks.finished) {
+				_callbacks.finished();
+			}
 			return;
 		}
 		auto &message = current();
@@ -909,6 +922,9 @@ void Engine::finishResponse() {
 		if (_openAICalls.empty()
 			&& (_messages.empty()
 				|| _messages.back().role != Message::Role::Assistant)) {
+			if (!_stopped && _callbacks.finished) {
+				_callbacks.finished();
+			}
 			return;
 		}
 		auto &message = current();

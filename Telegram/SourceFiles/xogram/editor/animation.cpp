@@ -43,7 +43,7 @@ struct Saved {
 
 struct State {
 	AnimationSettings settings;
-	QGraphicsScene *scene = nullptr;
+	QPointer<QGraphicsScene> scene;
 	bool enabled = false;
 	bool playing = false;
 	base::flat_map<LayerItem*, Saved> saved;

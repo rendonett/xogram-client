@@ -349,13 +349,16 @@ void PluginDetailsBox(
 		rpl::single(u"Delete plugin"_q),
 		st::settingsAttentionButton
 	)->addClickHandler([=] {
+		const auto weakBox = base::make_weak(box.get());
 		controller->show(Ui::MakeConfirmBox({
 			.text = u"Delete %1?"_q.arg(plugin.name),
 			.confirmed = [=](Fn<void()> close) {
 				UninstallPlugin(plugin.id);
 				changed();
 				close();
-				box->closeBox();
+				if (const auto strong = weakBox.get()) {
+					strong->closeBox();
+				}
 			},
 			.confirmText = u"Delete"_q,
 		}));
@@ -1200,6 +1203,8 @@ void ShowToast(const QString &text) {
 void ShowAlert(const QVariantMap &spec, AlertCallback callback) {
 	if (const auto controller = ActiveController()) {
 		controller->show(Box(AlertBox, spec, std::move(callback)));
+	} else if (callback) {
+		callback(u"dismiss"_q, 0);
 	}
 }
 

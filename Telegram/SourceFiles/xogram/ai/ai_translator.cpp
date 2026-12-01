@@ -5,11 +5,13 @@
 #include "xogram/ai/ai_translator.h"
 
 #include "ayu/features/translator/html_parser.h"
+#include "main/main_session.h"
 #include "xogram/notes/notes_ai.h"
 
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QLocale>
+#include <QtCore/QPointer>
 
 namespace Xogram::ChatAi {
 namespace {
@@ -47,11 +49,23 @@ void AiTranslator::startTranslation(
 	const auto to = LanguageName(args.parsedData.toLang);
 	const auto onSuccess = args.onSuccess;
 	const auto onFail = args.onFail;
-	const auto engine = std::make_shared<Ai::Engine*>(nullptr);
+	const auto engine = std::make_shared<QPointer<Ai::Engine>>();
+	const auto alive = std::make_shared<bool>(true);
+	if (args.session) {
+		args.session->lifetime().add([=] {
+			*alive = false;
+			if (const auto self = engine->data()) {
+				self->deleteLater();
+			}
+		});
+	}
 	*engine = new Ai::Engine({}, Ai::Engine::Callbacks{
 		.updated = [] {},
 		.finished = [=] {
-			const auto self = *engine;
+			const auto self = engine->data();
+			if (!self) {
+				return;
+			}
 			auto answer = QString();
 			for (const auto &message : self->messages()) {
 				if (message.role == Ai::Message::Role::Assistant) {
@@ -59,6 +73,9 @@ void AiTranslator::startTranslation(
 				}
 			}
 			self->deleteLater();
+			if (!*alive) {
+				return;
+			}
 			const auto from = answer.indexOf('[');
 			const auto till = answer.lastIndexOf(']');
 			const auto array = (from >= 0 && till > from)

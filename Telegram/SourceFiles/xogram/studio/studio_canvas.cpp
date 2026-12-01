@@ -336,6 +336,10 @@ void Canvas::cancelGesture() {
 	if (_gesture == Gesture::Paint) {
 		_renderer.end();
 		_strokePainter.reset();
+		if (!_stroke.isNull()) {
+			_stroke.fill(Qt::transparent);
+		}
+		_strokeBounds = QRect();
 	}
 	_gesture = Gesture::None;
 	_overlayOn = false;
@@ -404,17 +408,18 @@ void Canvas::resizeEvent(QResizeEvent *e) {
 
 void Canvas::paintChecker(QPainter &p, const QPolygonF &area) {
 	static auto tile = QPixmap();
+	static auto cachedLight = QColor();
 	const auto &theme = CurrentTheme();
 	const auto size = Px(8);
 	const auto light = theme.dark ? QColor(0x5a, 0x5a, 0x5e) : QColor(0xff, 0xff, 0xff);
 	const auto dark = theme.dark ? QColor(0x46, 0x46, 0x4a) : QColor(0xdd, 0xdd, 0xe0);
-	if (tile.width() != size * 2 || tile.isNull()
-		|| tile.toImage().pixelColor(0, 0) != light) {
+	if (tile.width() != size * 2 || tile.isNull() || cachedLight != light) {
 		tile = QPixmap(size * 2, size * 2);
 		tile.fill(light);
 		auto q = QPainter(&tile);
 		q.fillRect(0, 0, size, size, dark);
 		q.fillRect(size, size, size, size, dark);
+		cachedLight = light;
 	}
 	p.save();
 	p.setPen(Qt::NoPen);
@@ -1764,6 +1769,14 @@ void Canvas::transformAction(TransformAction action) {
 		}
 	}
 	const auto q = _transform.quad;
+	const auto rotate90 = [&](double degrees) {
+		const auto c = (q[0] + q[1] + q[2] + q[3]) / 4.;
+		auto t = QTransform();
+		t.translate(c.x(), c.y());
+		t.rotate(degrees);
+		t.translate(-c.x(), -c.y());
+		setQuad({ t.map(q[0]), t.map(q[1]), t.map(q[2]), t.map(q[3]) });
+	};
 	switch (action) {
 	case TransformAction::FlipHorizontal:
 		setQuad({ q[1], q[0], q[3], q[2] });
@@ -1772,10 +1785,10 @@ void Canvas::transformAction(TransformAction action) {
 		setQuad({ q[3], q[2], q[1], q[0] });
 		break;
 	case TransformAction::RotateLeft:
-		setQuad({ q[1], q[2], q[3], q[0] });
+		rotate90(-90.);
 		break;
 	case TransformAction::RotateRight:
-		setQuad({ q[3], q[0], q[1], q[2] });
+		rotate90(90.);
 		break;
 	case TransformAction::Reset: {
 		const auto r = QRectF(_transform.source);

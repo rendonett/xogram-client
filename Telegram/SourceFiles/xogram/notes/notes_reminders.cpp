@@ -241,6 +241,8 @@ void Scheduler::attach(not_null<Main::Session*> session) {
 	session->lifetime().add(crl::guard(this, [=] {
 		if (_session == session) {
 			_session = nullptr;
+			_syncBusy = false;
+			_sending.clear();
 		}
 	}));
 	syncDelayed();

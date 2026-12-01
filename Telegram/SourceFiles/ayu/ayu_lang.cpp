@@ -107,7 +107,7 @@ void AyuLanguage::saveCachedLanguage(const QByteArray &json, const QString &lang
 // on every start.
 void AyuLanguage::fetchLanguage(const QString &id, const QString &baseId) {
 	const auto mapped = langMapping.contains(id) ? langMapping[id] : id;
-	for (const auto &candidate : { mapped, baseId }) {
+	for (const auto &candidate : { mapped, baseId, u"en"_q }) {
 		if (candidate.isEmpty()) {
 			continue;
 		}

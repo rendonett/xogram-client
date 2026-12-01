@@ -568,6 +568,24 @@ class NotificationCenter(metaclass=_EventIds):
     def any_observers(cls, event_id) -> bool:
         return any(i.hasObservers(event_id) for i in cls._instances.values())
 
+    @classmethod
+    def remove_for_module(cls, module_name: str, module_obj=None) -> None:
+        if not module_name and module_obj is None:
+            return
+        names = {n for n in (module_name, getattr(module_obj, "__name__", None)) if n}
+        changed = False
+        for inst in cls._instances.values():
+            for bucket in inst._observers.values():
+                kept = [
+                    obs for obs in bucket
+                    if getattr(type(obs), "__module__", None) not in names
+                ]
+                if len(kept) != len(bucket):
+                    bucket[:] = kept
+                    changed = True
+        if changed:
+            cls._hooks_changed()
+
 
 def __getattr__(name):
     if name == "SendMessagesHelper":

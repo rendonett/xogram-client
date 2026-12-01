@@ -191,6 +191,7 @@ void AiBox(not_null<Ui::GenericBox*> box, Request request) {
 		}
 		return QString();
 	};
+	const auto lastText = box->lifetime().make_state<QString>();
 	const auto refresh = [=] {
 		// The first question carries the chat; later ones are shown.
 		auto parts = QStringList();
@@ -212,12 +213,16 @@ void AiBox(not_null<Ui::GenericBox*> box, Request request) {
 				|| messages.back().text.isEmpty())) {
 			parts.push_back(u"Thinking…"_q);
 		}
-		label->setText(parts.join(u"\n\n"_q));
-		label->resizeToWidth(st::boxWideWidth
-			- st::boxRowPadding.left()
-			- st::boxRowPadding.right());
+		const auto next = parts.join(u"\n\n"_q);
+		if (next != *lastText) {
+			*lastText = next;
+			label->setText(next);
+			label->resizeToWidth(st::boxWideWidth
+				- st::boxRowPadding.left()
+				- st::boxRowPadding.right());
+		}
 	};
-	// The engine has no way to set callbacks later: poll while it works.
+	// Only re-render when the text changes; avoid resetting selection while idle.
 	const auto timer = box->lifetime().make_state<base::Timer>(refresh);
 	timer->callEach(150);
 
@@ -381,21 +386,44 @@ void ShowTranscript(
 		send(local);
 		return;
 	}
+	auto safeName = QFileInfo(name).fileName();
+	safeName.replace(QRegularExpression(u"[\\\\/:*?\"<>|\\x00-\\x1f]+"_q), u"_"_q);
+	if (safeName.isEmpty() || safeName == u"."_q || safeName == u".."_q) {
+		safeName = u"audio.ogg"_q;
+	}
 	const auto path = QDir::temp().filePath(
-		u"xogram-transcribe-%1-%2"_q.arg(document->id).arg(name));
+		u"xogram-transcribe-%1-%2"_q.arg(document->id).arg(safeName));
 	QFile::remove(path);
 	document->save(Data::FileOriginMessage(itemId), path);
+	const auto weak = base::make_weak(controller.get());
 	const auto lifetime = std::make_shared<rpl::lifetime>();
+	const auto done = std::make_shared<bool>(false);
 	const auto check = [=] {
-		if (document->loading()
-			|| QFileInfo(path).size() != document->size) {
+		if (*done) {
 			return;
 		}
+		if (!weak.get()) {
+			*done = true;
+			lifetime->destroy();
+			return;
+		}
+		if (document->loading()) {
+			return;
+		}
+		*done = true;
 		lifetime->destroy();
-		send(path);
+		if (QFileInfo(path).size() == document->size) {
+			send(path);
+		} else {
+			QFile::remove(path);
+		}
 	};
 	document->session().downloaderTaskFinished(
 	) | rpl::on_next(check, *lifetime);
+	controller->lifetime().add([=] {
+		*done = true;
+		lifetime->destroy();
+	});
 	crl::on_main(check);
 }
 
@@ -418,12 +446,15 @@ void Find(
 			}
 			const auto line = Line(item);
 			lines.push_back(u"#%1 %2"_q.arg(item->id.bare).arg(line));
+			const auto stamp = line.section(']', 0, 0).mid(1);
+			const auto rest = line.section(u"] "_q, 1);
+			const auto author = rest.section(u": "_q, 0, 0).trimmed();
+			const auto body = rest.section(u": "_q, 1);
 			texts.emplace(
 				item->id.bare,
 				std::make_pair(
-					line.section(':', 0, 0).section(']', 1).trimmed()
-						+ u" · "_q + line.section(']', 0, 0).mid(1),
-					line.section(": "_q, 1)));
+					author + u" · "_q + stamp,
+					body));
 		}
 	}
 	if (lines.size() > kMaxMessages) {
@@ -576,7 +607,6 @@ void FillMessageMenu(
 	const auto text = item->originalText().text;
 	const auto weak = base::make_weak(controller.get());
 	const auto id = item->fullId();
-	const auto session = &item->history()->session();
 	const auto media = item->media();
 	const auto document = media ? media->document() : nullptr;
 	if (document
@@ -608,8 +638,11 @@ void FillMessageMenu(
 	}
 	menu->addAction(u"AI: summarize from here"_q, [=] {
 		const auto strong = weak.get();
-		const auto found = session->data().message(id);
-		if (!strong || !found) {
+		if (!strong) {
+			return;
+		}
+		const auto found = strong->session().data().message(id);
+		if (!found) {
 			return;
 		}
 		const auto history = found->history();

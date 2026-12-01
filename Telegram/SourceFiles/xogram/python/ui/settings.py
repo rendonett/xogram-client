@@ -117,6 +117,13 @@ def _items(plugin, path: List[int]) -> List[Any]:
 def _walk(items):
     for item in items:
         yield item
+        sub = getattr(item, "create_sub_fragment", None)
+        if callable(sub):
+            try:
+                nested = sub() or []
+            except Exception:  # noqa: BLE001
+                nested = []
+            yield from _walk(nested)
 
 
 def find_setting(plugin, key: str):
@@ -124,7 +131,7 @@ def find_setting(plugin, key: str):
         items = plugin.create_settings() or []
     except Exception:  # noqa: BLE001
         return None
-    for item in items:
+    for item in _walk(items):
         if getattr(item, "key", None) == key:
             return item
     return None

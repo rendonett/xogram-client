@@ -53,7 +53,6 @@ def start() -> bool:
     global manager
     from . import java_compat
     java_compat.install()
-    schema()
     manager = Manager()
     manager.discover()
     manager.push_hooks()
@@ -505,6 +504,8 @@ def inspect(path: str) -> dict:
                 info = parse_metadata(f.read(), path)
     except SyntaxError as e:
         return {"error": f"syntax error, line {e.lineno}: {e.msg}"}
+    except ImportError as e:
+        return {"error": f"missing dependency: {e.name or e}"}
     except (OSError, PluginError, UnicodeDecodeError, ValueError) as e:
         return {"error": str(e)}
     d = info.as_dict()

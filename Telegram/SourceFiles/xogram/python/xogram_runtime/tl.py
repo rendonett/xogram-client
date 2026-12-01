@@ -146,8 +146,10 @@ class ArrayList(list):
             return -1
 
     def remove(self, item):
+        if not self:
+            return False
         if isinstance(item, int) and not isinstance(item, bool) and not (
-            self and isinstance(self[0], int)
+            isinstance(self[0], int)
         ):
             return self.pop(item)
         try:
@@ -241,8 +243,12 @@ def _default_for(tl_type: str):
         return 0.0
     if tl_type == "string":
         return ""
-    if tl_type in ("bytes", "int128", "int256"):
+    if tl_type == "bytes":
         return b""
+    if tl_type == "int128":
+        return b"\0" * 16
+    if tl_type == "int256":
+        return b"\0" * 32
     if tl_type == "Bool":
         return False
     if tl_type.lower().startswith("vector<"):
@@ -510,9 +516,14 @@ class Schema:
                 bit = 1 << p.flag_bit
                 v = getattr(obj, p.name)
                 if p.type == "true":
-                    value = (value | bit) if v else (value & ~bit)
-                elif not explicit and v is not None:
+                    if v:
+                        value |= bit
+                    elif not explicit:
+                        value &= ~bit
+                elif v is not None:
                     value |= bit
+                elif explicit and (value & bit):
+                    value &= ~bit
             flags[word] = value
         for p in c.params:
             if p.is_flag_word:
@@ -540,7 +551,11 @@ class Schema:
             elif t == "bytes":
                 w.bytes(v.encode() if isinstance(v, str) else bytes(v or b""))
             elif t in ("int128", "int256"):
-                w.raw(bytes(v))
+                expected = 16 if t == "int128" else 32
+                raw = bytes(v or (b"\0" * expected))
+                if len(raw) != expected:
+                    raise TLError(f"{where}: {t} requires {expected} bytes, got {len(raw)}")
+                w.raw(raw)
             elif t == "Bool":
                 w.uint(BOOL_TRUE_ID if v else BOOL_FALSE_ID)
             elif t.startswith(("Vector<", "vector<")):

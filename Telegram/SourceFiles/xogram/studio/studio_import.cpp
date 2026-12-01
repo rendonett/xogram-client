@@ -466,19 +466,30 @@ Imported ImportPsd(const QString &path) {
 				while (reader.ok() && reader.position() + 12 <= extraEnd) {
 					reader.skip(4); // 8BIM
 					const auto key = reader.bytes(4);
-					const auto length = int(reader.u(4));
+					const auto rawLength = reader.u(4);
 					const auto start = reader.position();
+					if (rawLength > quint32(std::max(0, extraEnd - start))) {
+						break;
+					}
+					const auto length = int(rawLength);
 					if (key == "luni") {
-						const auto chars = int(reader.u(4));
+						const auto chars = reader.u(4);
+						const auto maxChars = quint32(std::max(0, (length - 4) / 2));
+						const auto safeChars = int(std::min(chars, maxChars));
 						auto name = QString();
-						for (auto i = 0; i != chars; ++i) {
+						name.reserve(safeChars);
+						for (auto i = 0; i != safeChars && reader.ok(); ++i) {
 							name.append(QChar(ushort(reader.u(2))));
 						}
 						record.name = name;
 					} else if (key == "lsct" || key == "lsdk") {
 						record.rect = QRect(); // a group marker
 					}
-					reader.seek(start + length + (length % 2));
+					const auto next = start + length + (length % 2);
+					if (next <= start || next > extraEnd) {
+						break;
+					}
+					reader.seek(next);
 				}
 				reader.seek(extraEnd);
 			}
@@ -497,8 +508,13 @@ Imported ImportPsd(const QString &path) {
 				if (!reader.ok()) {
 					break;
 				}
-				if (w <= 0 || h <= 0 || !planes.contains(0)
+				if (w <= 0 || h <= 0 || w > kMaxSide || h > kMaxSide
+					|| !planes.contains(0)
 					|| !planes.contains(1) || !planes.contains(2)) {
+					continue;
+				}
+				const auto pixels = qint64(w) * qint64(h);
+				if (pixels > qint64(kMaxSide) * qint64(kMaxSide)) {
 					continue;
 				}
 				auto image = Blank(result.size);
@@ -507,9 +523,9 @@ Imported ImportPsd(const QString &path) {
 				const auto &b = planes[2];
 				const auto alpha = planes.contains(-1)
 					? planes[-1]
-					: QByteArray(w * h, char(0xFF));
-				if (r.size() < w * h || g.size() < w * h
-					|| b.size() < w * h || alpha.size() < w * h) {
+					: QByteArray(int(pixels), char(0xFF));
+				if (r.size() < pixels || g.size() < pixels
+					|| b.size() < pixels || alpha.size() < pixels) {
 					continue;
 				}
 				for (auto y = 0; y != h; ++y) {
@@ -550,6 +566,10 @@ Imported ImportPsd(const QString &path) {
 	const auto compression = int(reader.u(2));
 	auto planes = std::vector<QByteArray>();
 	if (compression == 1) {
+		if (channels <= 0 || channels > 64) {
+			result.error = u"Unsupported channel count in PSD."_q;
+			return result;
+		}
 		// PackBits: all the row counts come first, for every channel.
 		auto counts = std::vector<int>(channels * height);
 		for (auto &count : counts) {

@@ -75,16 +75,24 @@ def is_plugin_dir(path: str) -> bool:
 
 
 def extract(archive: str, dest: str):
-    if os.path.isdir(dest):
-        shutil.rmtree(dest)
-    os.makedirs(dest)
-    root = os.path.realpath(dest)
-    with zipfile.ZipFile(archive) as z:
-        for member in z.infolist():
-            target = os.path.realpath(os.path.join(dest, member.filename))
-            if not target.startswith(root + os.sep) and target != root:
-                raise ValueError(f"unsafe path in archive: {member.filename}")
-        z.extractall(dest)
+    import tempfile
+    parent = os.path.dirname(os.path.abspath(dest)) or "."
+    os.makedirs(parent, exist_ok=True)
+    staging = tempfile.mkdtemp(prefix=".elyx-stage-", dir=parent)
+    try:
+        root = os.path.normcase(os.path.realpath(staging))
+        with zipfile.ZipFile(archive) as z:
+            for member in z.infolist():
+                target = os.path.normcase(os.path.realpath(os.path.join(staging, member.filename)))
+                if not target.startswith(root + os.sep) and target != root:
+                    raise ValueError(f"unsafe path in archive: {member.filename}")
+            z.extractall(staging)
+        if os.path.isdir(dest):
+            shutil.rmtree(dest)
+        os.replace(staging, dest)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
 
 
 def requirements_list(value) -> list[str]:

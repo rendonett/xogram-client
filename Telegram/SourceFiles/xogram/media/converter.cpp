@@ -294,13 +294,29 @@ void FillMessageMenu(
 					if (path.isEmpty()) {
 						return;
 					}
-					QFile::remove(path);
-					const auto ok = QFile::copy(result, path);
-					if (const auto strong = weak.get()) {
-						strong->showToast(ok
-							? u"Saved: %1"_q.arg(QFileInfo(path).fileName())
-							: u"Could not save the file."_q);
-					}
+					crl::async([=] {
+						auto ok = false;
+						if (QFileInfo(result) == QFileInfo(path)) {
+							ok = true;
+						} else {
+							const auto temp = path + u".xogram-tmp"_q;
+							QFile::remove(temp);
+							if (QFile::copy(result, temp)) {
+								QFile::remove(path);
+								ok = QFile::rename(temp, path);
+								if (!ok) {
+									QFile::remove(temp);
+								}
+							}
+						}
+						crl::on_main([=] {
+							if (const auto strong = weak.get()) {
+								strong->showToast(ok
+									? u"Saved: %1"_q.arg(QFileInfo(path).fileName())
+									: u"Could not save the file."_q);
+							}
+						});
+					});
 				});
 		};
 		const auto run = [=](QString source) {
@@ -323,8 +339,9 @@ void FillMessageMenu(
 			return;
 		}
 		// Not downloaded yet: into a file of ours, then converted.
-		auto name = document->filename();
-		if (name.isEmpty()) {
+		auto name = QFileInfo(document->filename()).fileName();
+		name.replace(QRegularExpression(u"[\\\\/:*?\"<>|\\x00-\\x1f]+"_q), u"_"_q);
+		if (name.isEmpty() || name == u"."_q || name == u".."_q) {
 			name = document->isVoiceMessage()
 				? u"voice.ogg"_q
 				: document->isVideoMessage()
@@ -339,16 +356,35 @@ void FillMessageMenu(
 		}
 		document->save(Data::FileOriginMessage(itemId), path);
 		const auto lifetime = std::make_shared<rpl::lifetime>();
+		const auto started = std::make_shared<bool>(false);
 		const auto check = [=] {
-			if (document->loading()
-				|| QFileInfo(path).size() != document->size) {
+			if (*started) {
 				return;
 			}
+			const auto strong = weak.get();
+			if (!strong) {
+				*started = true;
+				lifetime->destroy();
+				return;
+			}
+			if (document->loading()) {
+				return;
+			}
+			*started = true;
 			lifetime->destroy();
-			run(path);
+			if (QFileInfo(path).size() == document->size) {
+				run(path);
+			} else {
+				QFile::remove(path);
+				strong->showToast(u"Could not download the file."_q);
+			}
 		};
 		document->session().downloaderTaskFinished(
 		) | rpl::on_next(check, *lifetime);
+		controller->lifetime().add([=] {
+			*started = true;
+			lifetime->destroy();
+		});
 		crl::on_main(check);
 	};
 	auto submenu = std::make_unique<Ui::PopupMenu>(menu, menu->st());

@@ -640,10 +640,9 @@ protected:
 		} else if (_dragging + 1 == int(points.size())) {
 			value.setX(1.);
 		} else {
-			value.setX(std::clamp(
-				value.x(),
-				points[_dragging - 1].x() + 0.01,
-				points[_dragging + 1].x() - 0.01));
+			const auto lo = points[_dragging - 1].x() + 0.01;
+			const auto hi = points[_dragging + 1].x() - 0.01;
+			value.setX((lo <= hi) ? std::clamp(value.x(), lo, hi) : ((lo + hi) / 2.));
 		}
 		points[_dragging] = value;
 		_changed();

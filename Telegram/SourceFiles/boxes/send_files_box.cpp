@@ -1790,7 +1790,7 @@ void SendFilesBox::pushBlock(int from, int till) {
 				auto submenu = std::make_unique<Ui::PopupMenu>(
 					state->menu.get(),
 					state->menu->st());
-				const auto current = Xogram::SendAs::ModeOf(file);
+				const auto current = Xogram::SendAs::Resolve(file);
 				const auto choose = [=](Mode mode) {
 					if (fileIndex >= _list.files.size()) {
 						return;
@@ -1808,7 +1808,7 @@ void SendFilesBox::pushBlock(int from, int till) {
 						[=] { choose(mode); },
 						(current == mode) ? &st::mediaPlayerMenuCheck : nullptr);
 				};
-				add(u"As it is"_q, Mode::Default);
+				add(u"As it is"_q, Mode::Normal);
 				add(u"Voice message"_q, Mode::Voice);
 				if (Xogram::SendAs::CanBeRound(file)) {
 					add(u"Round video"_q, Mode::Round);

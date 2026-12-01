@@ -1127,6 +1127,9 @@ private:
 	}
 	const auto count = int(frames.size());
 	for (auto i = 0; i != count; ++i) {
+		if (frames[i].isNull()) {
+			return {};
+		}
 		// Straight (not premultiplied) alpha for the encoder.
 		auto image = frames[i].convertToFormat(QImage::Format_ARGB32);
 		if (image.size() != target) {
@@ -2347,18 +2350,25 @@ AudioPeaks ReadAudioPeaks(const QString &path, int count) {
 	if (index < 0 || input->duration <= 0) {
 		return result;
 	}
+	const auto durationMs = input->duration * 1000 / AV_TIME_BASE;
+	if (durationMs <= 0) {
+		return result;
+	}
 	const auto stream = input->streams[index];
 	auto decoder = MakeCodecPointer({ .stream = stream });
 	if (!decoder) {
 		return result;
 	}
-	result.duration = input->duration * 1000 / AV_TIME_BASE;
+	result.duration = durationMs;
 	result.values.assign(count, 0.f);
 	auto frame = MakeFramePointer();
 	auto packet = av_packet_alloc();
 	const auto guard = gsl::finally([&] {
 		av_packet_free(&packet);
 	});
+	if (!frame || !packet) {
+		return {};
+	}
 	const auto collect = [&] {
 		while (!avcodec_receive_frame(decoder.get(), frame.get())) {
 			const auto start = (frame->best_effort_timestamp != AV_NOPTS_VALUE)
@@ -2518,12 +2528,15 @@ Result RunAudio(const AudioJob &job, Fn<bool(float64)> progress) {
 	const auto full = (input->duration > 0)
 		? (input->duration * 1000 / AV_TIME_BASE)
 		: crl::time(0);
-	const auto duration = (till ? std::min(till, full ? full : till) : full)
-		- from;
+	const auto endMs = till ? (full ? std::min(till, full) : till) : full;
+	const auto duration = std::max(crl::time(0), endMs - from);
 	auto packet = av_packet_alloc();
 	const auto guard = gsl::finally([&] {
 		av_packet_free(&packet);
 	});
+	if (!packet) {
+		return {};
+	}
 	while (av_read_frame(input.get(), packet) >= 0) {
 		const auto unref = gsl::finally([&] {
 			av_packet_unref(packet);

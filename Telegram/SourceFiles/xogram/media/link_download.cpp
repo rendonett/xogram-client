@@ -72,6 +72,15 @@ void Start(
 	const auto job = std::make_shared<Job>();
 	const auto status = std::make_shared<rpl::variable<QString>>(
 		u"Getting ready…"_q);
+	const auto cancel = [=] {
+		if (job->cancelled) {
+			return;
+		}
+		job->cancelled = true;
+		if (job->process) {
+			job->process->kill();
+		}
+	};
 	const auto box = controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(rpl::single(u"Downloading the video"_q));
 		box->addRow(object_ptr<Ui::FlatLabel>(
@@ -83,13 +92,16 @@ void Start(
 			status->value(),
 			st::boxDividerLabel));
 		box->addButton(rpl::single(u"Cancel"_q), [=] {
-			job->cancelled = true;
-			if (job->process) {
-				job->process->kill();
-			}
+			cancel();
 			box->closeBox();
 		});
+		box->boxClosing() | rpl::on_next([=] {
+			if (job->file.isEmpty()) {
+				cancel();
+			}
+		}, box->lifetime());
 	}));
+	controller->lifetime().add([=] { cancel(); });
 	const auto python = Plugins::CurrentPythonPaths();
 	if (python.executable.isEmpty()) {
 		*status = u"Python is not found: it runs the downloader."_q;
@@ -99,7 +111,12 @@ void Start(
 	job->folder = cWorkingDir() + u"xogram/tmp/downloads"_q;
 	QDir().mkpath(job->folder);
 	auto environment = QProcessEnvironment::systemEnvironment();
-	environment.insert(u"PYTHONPATH"_q, python.sitePackages);
+	const auto existingPyPath = environment.value(u"PYTHONPATH"_q);
+	environment.insert(
+		u"PYTHONPATH"_q,
+		existingPyPath.isEmpty()
+			? python.sitePackages
+			: (python.sitePackages + QDir::listSeparator() + existingPyPath));
 	environment.insert(u"PYTHONIOENCODING"_q, u"utf-8"_q);
 
 	const auto finished = [=](QString error) {
@@ -121,6 +138,18 @@ void Start(
 		if (!target || !strong->content()->sendPaths(target, { job->file })) {
 			strong->showToast(u"Downloaded: %1"_q.arg(job->file));
 		}
+	};
+	const auto attachStartError = [=](QProcess *proc, QString what) {
+		QObject::connect(
+			proc,
+			&QProcess::errorOccurred,
+			proc,
+			[=](QProcess::ProcessError err) {
+				if (err == QProcess::FailedToStart) {
+					proc->deleteLater();
+					finished(what + u": could not start Python."_q);
+				}
+			});
 	};
 	const auto download = [=] {
 		auto process = new QProcess();
@@ -146,29 +175,39 @@ void Start(
 		if (merge) {
 			arguments.append({ u"--merge-output-format"_q, u"mp4"_q });
 		}
+		arguments.push_back(u"--"_q);
 		arguments.push_back(url);
 		auto lastError = std::make_shared<QString>();
+		const auto handleLine = [=](const QString &line) {
+			if (line.startsWith(u"XOGRAM_FILE "_q)) {
+				job->file = line.mid(12);
+			} else if (line.startsWith(u"[download]"_q)) {
+				static const auto percent = QRegularExpression(
+					u"([0-9.]+)%"_q);
+				const auto match = percent.match(line);
+				if (match.hasMatch()) {
+					*status = u"Downloading… %1%"_q.arg(match.captured(1));
+				}
+			} else if (line.startsWith(u"ERROR:"_q)) {
+				*lastError = line.mid(6).trimmed();
+			} else if (line.contains(u"Merger"_q)) {
+				*status = u"Joining the picture and the sound…"_q;
+			}
+		};
 		QObject::connect(process, &QProcess::readyRead, process, [=] {
 			while (process->canReadLine()) {
-				const auto line = QString::fromUtf8(
-					process->readLine()).trimmed();
-				if (line.startsWith(u"XOGRAM_FILE "_q)) {
-					job->file = line.mid(12);
-				} else if (line.startsWith(u"[download]"_q)) {
-					static const auto percent = QRegularExpression(
-						u"([0-9.]+)%"_q);
-					const auto match = percent.match(line);
-					if (match.hasMatch()) {
-						*status = u"Downloading… %1%"_q.arg(match.captured(1));
-					}
-				} else if (line.startsWith(u"ERROR:"_q)) {
-					*lastError = line.mid(6).trimmed();
-				} else if (line.contains(u"Merger"_q)) {
-					*status = u"Joining the picture and the sound…"_q;
-				}
+				handleLine(QString::fromUtf8(process->readLine()).trimmed());
 			}
 		});
+		attachStartError(process, u"Could not download the video"_q);
 		QObject::connect(process, &QProcess::finished, process, [=](int code) {
+			const auto rest = QString::fromUtf8(process->readAll());
+			for (const auto &line : rest.split('\n')) {
+				const auto trimmed = line.trimmed();
+				if (!trimmed.isEmpty()) {
+					handleLine(trimmed);
+				}
+			}
 			process->deleteLater();
 			if (code == 0 && !job->file.isEmpty() && QFile::exists(job->file)) {
 				finished(QString());
@@ -183,7 +222,9 @@ void Start(
 	};
 	// yt-dlp is set up the first time, into xogram's own packages.
 	auto check = new QProcess();
+	job->process = check;
 	check->setProcessEnvironment(environment);
+	attachStartError(check, u"Could not check yt-dlp"_q);
 	QObject::connect(check, &QProcess::finished, check, [=](int code) {
 		check->deleteLater();
 		if (job->cancelled) {
@@ -196,6 +237,7 @@ void Start(
 		auto install = new QProcess();
 		job->process = install;
 		install->setProcessEnvironment(environment);
+		attachStartError(install, u"Could not set up yt-dlp"_q);
 		QObject::connect(install, &QProcess::finished, install, [=](int code) {
 			install->deleteLater();
 			if (job->cancelled) {

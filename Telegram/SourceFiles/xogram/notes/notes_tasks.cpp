@@ -411,7 +411,10 @@ void TasksView::mousePressEvent(QMouseEvent *e) {
 	}
 	for (const auto &pill : _pills) {
 		if (pill.rect.contains(e->pos())) {
-			pill.click();
+			const auto click = pill.click;
+			if (click) {
+				click();
+			}
 			return;
 		}
 	}

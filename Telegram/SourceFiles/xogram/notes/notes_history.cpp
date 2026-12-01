@@ -214,15 +214,28 @@ void VersionsBox(
 			: u"Click a version to see it and restore it. Restoring can be "
 				"undone with Ctrl+Z."_q));
 	const auto weak = base::make_weak(box.get());
+	const auto now = current.split('\n');
+	auto nowSet = base::flat_set<QString>();
+	nowSet.reserve(now.size());
+	for (const auto &line : now) {
+		nowSet.emplace(line);
+	}
 	auto cards = std::vector<Xogram::Cards::Card>();
+	cards.reserve(versions.size());
 	for (auto i = 0; i != int(versions.size()); ++i) {
 		const auto &version = versions[i];
 		const auto text = ReadNoteVersion(version);
 		// What tells this version apart from the note: its own lines, or
 		// the lines it has not yet.
 		const auto mine = text.split('\n');
-		const auto now = current.split('\n');
-		const auto collect = [](const QStringList &from, const QStringList &other) {
+		auto mineSet = base::flat_set<QString>();
+		mineSet.reserve(mine.size());
+		for (const auto &line : mine) {
+			mineSet.emplace(line);
+		}
+		const auto collect = [](
+				const QStringList &from,
+				const base::flat_set<QString> &other) {
 			auto result = QStringList();
 			for (const auto &line : from) {
 				const auto trimmed = line.trimmed();
@@ -238,9 +251,9 @@ void VersionsBox(
 			}
 			return result;
 		};
-		auto preview = collect(mine, now).join(u" · "_q);
+		auto preview = collect(mine, nowSet).join(u" · "_q);
 		if (preview.isEmpty()) {
-			const auto missing = collect(now, mine);
+			const auto missing = collect(now, mineSet);
 			if (!missing.isEmpty()) {
 				preview = u"Without: "_q + missing.join(u" · "_q);
 			}

@@ -14,7 +14,11 @@ namespace Editor {
 
 ItemLine::ItemLine(QPixmap &&pixmap)
 : _pixmap(std::move(pixmap))
-, _rect(QPointF(), _pixmap.size() / float64(style::DevicePixelRatio())) {
+, _rect(
+	QPointF(),
+	_pixmap.size() / ((_pixmap.devicePixelRatio() > 0.)
+		? _pixmap.devicePixelRatio()
+		: float64(style::DevicePixelRatio()))) {
 }
 
 QRectF ItemLine::boundingRect() const {

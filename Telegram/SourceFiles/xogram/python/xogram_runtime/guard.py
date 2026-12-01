@@ -8,6 +8,7 @@ question before a destructive request or a burst of messages to many chats.
 from __future__ import annotations
 
 import sys
+import threading
 import time
 
 from . import native
@@ -39,6 +40,7 @@ BURST_WINDOW = 60.0       # … within this many seconds count as mass sending
 ALLOW_FOR = 600.0         # an allowed burst is not asked about for this long
 
 _manager = None
+_lock = threading.Lock()
 _sends: dict[str, list] = {}       # plugin -> [(time, peer)]
 _allowed_until: dict[str, float] = {}
 _waiting: dict[str, list] = {}     # sends held while the question is open
@@ -58,6 +60,11 @@ def caller_plugin() -> str | None:
         pid = frame.f_globals.get("__id__")
         if isinstance(pid, str) and pid in _manager.plugins:
             return pid
+        path = frame.f_globals.get("__file__")
+        if isinstance(path, str) and path:
+            by_file = _manager.plugin_for_file(path)
+            if by_file is not None:
+                return by_file
         frame = frame.f_back
     return None
 
@@ -105,24 +112,36 @@ def before_send(peer, proceed, cancel) -> None:
         proceed()
         return
     now = time.monotonic()
-    log = [(t, p) for t, p in _sends.get(pid, []) if now - t < BURST_WINDOW]
-    log.append((now, peer))
-    _sends[pid] = log
-    chats = len({p for _, p in log})
-    if chats < BURST_CHATS or _allowed_until.get(pid, 0) > now:
+    with _lock:
+        log = [(t, p) for t, p in _sends.get(pid, []) if now - t < BURST_WINDOW]
+        log.append((now, peer))
+        _sends[pid] = log
+        chats = len({p for _, p in log})
+        if chats < BURST_CHATS or _allowed_until.get(pid, 0) > now:
+            should_proceed = True
+            need_ask = False
+        else:
+            should_proceed = False
+            waiting = _waiting.get(pid)
+            if waiting is not None:
+                waiting.append((proceed, cancel))
+                need_ask = False
+            else:
+                _waiting[pid] = [(proceed, cancel)]
+                need_ask = True
+
+    if should_proceed:
         proceed()
         return
-
-    waiting = _waiting.get(pid)
-    if waiting is not None:
-        waiting.append((proceed, cancel))
+    if not need_ask:
         return
-    _waiting[pid] = [(proceed, cancel)]
 
     def answer(allowed: bool):
-        if allowed:
-            _allowed_until[pid] = time.monotonic() + ALLOW_FOR
-        for go, stop in _waiting.pop(pid, []):
+        with _lock:
+            if allowed:
+                _allowed_until[pid] = time.monotonic() + ALLOW_FOR
+            queued = _waiting.pop(pid, [])
+        for go, stop in queued:
             (go if allowed else stop)()
 
     _ask(pid, f"send messages to {chats} chats in a minute",

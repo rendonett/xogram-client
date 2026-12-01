@@ -5110,7 +5110,9 @@ void Panel::lockCurrent() {
 }
 
 void Panel::encryptCurrent() {
-	if (_current.isEmpty() || IsEncryptedNote(_current)) {
+	if (_current.isEmpty()
+		|| IsEncryptedNote(_current)
+		|| IsCanvasFile(_current)) {
 		return;
 	}
 	const auto rel = _current;
@@ -6442,7 +6444,7 @@ void Panel::remove(const QString &rel) {
 		: u"Delete \"%1\"? It will be moved to the trash."_q.arg(Title(rel));
 	_controller->show(Ui::MakeConfirmBox({
 		.text = text,
-		.confirmed = [=](Fn<void()> close) {
+		.confirmed = crl::guard(this, [=](Fn<void()> close) {
 			const auto path = Absolute(rel);
 			if (!QFile::moveToTrash(path)) {
 				if (dir) {
@@ -6464,7 +6466,7 @@ void Panel::remove(const QString &rel) {
 			_tree->refresh();
 			RemindersRescan();
 			close();
-		},
+		}),
 		.confirmText = u"Delete"_q,
 	}));
 }
@@ -6486,6 +6488,12 @@ void Panel::moved(const QString &from, const QString &to) {
 		positions.emplace(map(path), position);
 	}
 	_positions = std::move(positions);
+	auto passwords = base::flat_map<QString, QString>();
+	for (const auto &[path, password] : _passwords) {
+		passwords.emplace(map(path), password);
+	}
+	_passwords = std::move(passwords);
+	_textCache.clear();
 	const auto current = map(_current);
 	_tree->renamed(from, to);
 	RemindersRescan();
@@ -6497,6 +6505,9 @@ void Panel::moved(const QString &from, const QString &to) {
 			_fileWatcher.removePaths(watched);
 		}
 		_fileWatcher.addPath(Absolute(current));
+		if (IsCanvasFile(current) && _canvasView) {
+			_canvasView->load(Absolute(current));
+		}
 	}
 	SaveDelayed();
 	updateTabs();

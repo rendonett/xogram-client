@@ -1083,8 +1083,10 @@ void Document::pushPixels(
 		auto vector = change.target.mask
 			? VectorState()
 			: _layers[i].vector();
-		_layers[i].text = std::nullopt;
-		_layers[i].shape = std::nullopt;
+		if (!change.target.mask) {
+			_layers[i].text = std::nullopt;
+			_layers[i].shape = std::nullopt;
+		}
 		list.push_back({
 			change.target,
 			rect,
@@ -1338,7 +1340,12 @@ void Document::compositeFrame(
 
 QImage Document::flatten() const {
 	auto result = Blank(_size);
-	composite(result, rect(), nullptr);
+	compositeFrame(
+		result,
+		rect(),
+		nullptr,
+		_animation.on ? std::make_optional(_active) : std::nullopt,
+		false);
 	return result;
 }
 
@@ -1542,11 +1549,12 @@ bool Document::saveOra(const QString &path) const {
 	if (zip.error() != ZIP_OK) {
 		return false;
 	}
+	const auto bytes = zip.result();
 	auto file = QSaveFile(path);
-	if (!file.open(QIODevice::WriteOnly)) {
+	if (!file.open(QIODevice::WriteOnly)
+		|| file.write(bytes) != bytes.size()) {
 		return false;
 	}
-	file.write(zip.result());
 	return file.commit();
 }
 
@@ -1653,7 +1661,10 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 			});
 		}
 	}
-	if (size.isEmpty() || entries.empty()) {
+	if (size.isEmpty()
+		|| size.width() > 16384
+		|| size.height() > 16384
+		|| entries.empty()) {
 		return nullptr;
 	}
 	auto result = std::make_unique<Document>(size, QColor(Qt::transparent));

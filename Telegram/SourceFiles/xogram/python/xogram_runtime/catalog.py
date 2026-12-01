@@ -155,9 +155,12 @@ class Catalog:
         secret = self.signing_key()
         if not secret:
             return {"ok": False, "error": "No signing key."}
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="ascii") as f:
-            f.write(secret.hex() + "\n")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="ascii") as f:
+                f.write(secret.hex() + "\n")
+        except OSError as e:
+            return {"ok": False, "error": str(e)}
         return {"ok": True}
 
     def import_key(self, path: str) -> dict:
@@ -206,14 +209,27 @@ class Catalog:
 
     def check_signatures(self, sha: str, signatures: list[str]) -> bool:
         import base64
+        if not hasattr(self, "_verified_sigs"):
+            self._verified_sigs: set[tuple[str, bytes, str]] = set()
+        keys = self.trusted_keys()
+        if not keys or not signatures:
+            return False
         message = signature_message(sha)
-        for text in signatures:
+        # Cap candidate signatures per file to avoid DoS from spam messages.
+        for text in list(dict.fromkeys(signatures))[:32]:
             try:
                 sig = base64.b64decode(text, validate=True)
             except ValueError:
                 continue
-            if any(ed25519.verify(key, message, sig) for key in self.trusted_keys()):
-                return True
+            for key in keys:
+                cache_key = (sha, key, text)
+                if cache_key in self._verified_sigs:
+                    return True
+                if ed25519.verify(key, message, sig):
+                    if len(self._verified_sigs) > 4096:
+                        self._verified_sigs.clear()
+                    self._verified_sigs.add(cache_key)
+                    return True
         return False
 
     def _meta(self) -> dict:
@@ -763,12 +779,16 @@ class TelegramSource:
                 if info:
                     info = {**info, "sha256": _sha256(path)}
                     self.catalog._meta()[key] = info
-                    self.catalog._save_meta()
                     self.publish({**info, **base, "path": path})
         except OSError as e:
             native.log("warning", "catalog", f"{base['file_name']}: {e}")
         self.waiting -= 1
-        if self.waiting == 0:
+        if self.waiting <= 0:
+            self.waiting = 0
+            try:
+                self.catalog._save_meta()
+            except OSError:
+                pass
             self.catalog.source_done(self.gen)
 
 
@@ -786,11 +806,28 @@ class GitSource:
         threading.Thread(target=self.run, name="xogram-catalog-git", daemon=True).start()
 
     def fetch(self, url: str, limit: int) -> bytes:
+        base = urllib.parse.urlparse(self.url)
+        target = urllib.parse.urlparse(url)
+        if target.scheme != base.scheme or target.scheme not in ("https", "file"):
+            raise ValueError(f"disallowed url scheme: {target.scheme}")
         headers = {"User-Agent": "xogram"}
-        if self.token:
+        same_origin = (target.scheme == "https" and target.netloc == base.netloc)
+        if self.token and same_origin:
             headers["Authorization"] = f"token {self.token}"
+
+        class _SafeRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+                new_parsed = urllib.parse.urlparse(newurl)
+                if new_parsed.scheme != "https":
+                    raise ValueError("redirect to non-https url")
+                redirected = super().redirect_request(req, fp, code, msg, hdrs, newurl)
+                if redirected is not None and new_parsed.netloc != base.netloc:
+                    redirected.remove_header("Authorization")
+                return redirected
+
+        opener = urllib.request.build_opener(_SafeRedirect)
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as r:  # noqa: S310 — https/file only
+        with opener.open(req, timeout=HTTP_TIMEOUT) as r:  # noqa: S310 — https/file only
             data = r.read(limit + 1)
         if len(data) > limit:
             raise ValueError("file is too large")

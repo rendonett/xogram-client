@@ -384,9 +384,9 @@ void Updates::setState(int32 pts, int32 date, int32 qts, int32 seq) {
 				const auto v = _bySeqUpdates.front().second;
 				_bySeqUpdates.erase(_bySeqUpdates.begin());
 				if (s == seq + 1) {
-					XogramFiltered = true;
-					const auto guard = gsl::finally([] {
-						XogramFiltered = false;
+					const auto wasFiltered = std::exchange(XogramFiltered, true);
+					const auto guard = gsl::finally([wasFiltered] {
+						XogramFiltered = wasFiltered;
 					});
 					return applyUpdates(v);
 				}
@@ -1523,8 +1523,10 @@ void Updates::applyUpdates(
 		if (result == Xogram::Plugins::Filter::Cancel) {
 			return;
 		} else if (result == Xogram::Plugins::Filter::Replace) {
-			XogramFiltered = true;
-			const auto guard = gsl::finally([] { XogramFiltered = false; });
+			const auto wasFiltered = std::exchange(XogramFiltered, true);
+			const auto guard = gsl::finally([wasFiltered] {
+				XogramFiltered = wasFiltered;
+			});
 			applyUpdates(replaced, sentMessageRandomId);
 			return;
 		}

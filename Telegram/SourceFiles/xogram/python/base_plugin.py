@@ -262,10 +262,20 @@ class BasePlugin:
         if key in self._settings:
             return self._settings[key]
         if default is None:
-            from ui.settings import find_setting
-            item = find_setting(self, key)
-            if item is not None:
-                return getattr(item, "default", None)
+            cache = getattr(self, "_xogram_defaults_cache", None)
+            if cache is None:
+                cache = {}
+                try:
+                    from ui.settings import _walk
+                    for item in _walk(self.create_settings() or []):
+                        k = getattr(item, "key", None)
+                        if k is not None and k not in cache:
+                            cache[k] = getattr(item, "default", None)
+                except Exception:  # noqa: BLE001
+                    pass
+                self._xogram_defaults_cache = cache
+            if key in cache:
+                return cache[key]
         return default
 
     def set_setting(self, key: str, value, reload_settings: bool = False):

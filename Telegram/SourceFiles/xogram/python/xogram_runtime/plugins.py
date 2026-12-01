@@ -76,8 +76,10 @@ class PluginInfo:
     warning: str = ""
     instance: Any = None
     module: Any = None
+    module_name: str = ""
     kind: str = "single"          # "single" (.plugin / .py) or "elyx"
     root: str = ""                # extracted Elyx directory
+    real_base: str = ""           # cached normcase(realpath(root or path))
     refmap: dict = field(default_factory=dict)
     metainfo: dict = field(default_factory=dict)
     sys_paths: list = field(default_factory=list)
@@ -275,6 +277,9 @@ class Manager:
         self._slow_reported: dict = {}
         self._mtimes: dict[str, float] = {}
         self._watcher = None
+        self._watcher_stop = threading.Event()
+        self._write_lock = threading.Lock()
+        self._file_cache: dict[str, str | None] = {}
         native.log_sink = self._record_log
         global _GUARDED
         _GUARDED = self.guarded
@@ -295,13 +300,24 @@ class Manager:
 
     @staticmethod
     def _write_json(path, value):
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(value, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, path)
+        import tempfile
+        directory = os.path.dirname(path) or "."
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".xogram-", suffix=".tmp", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(value, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
 
     def _save_state(self):
-        self._write_json(self.state_path, self._state)
+        with self._write_lock:
+            self._write_json(self.state_path, self._state)
 
     # xogram: plugins whose risky actions are asked about, chosen by the user.
     def guarded(self, plugin_id: str) -> bool:
@@ -432,6 +448,7 @@ class Manager:
             if info.kind == "elyx":
                 module.__package__ = module_name.rsplit(".", 1)[0]
             sys.modules[module_name] = module
+            info.module_name = module_name
             exec(compile(source, path, "exec"), module.__dict__)
             self._register_library(info, module)
             # Plugins assign __name__ (their display name), which becomes the
@@ -471,15 +488,26 @@ class Manager:
 
     def _cleanup(self, info: PluginInfo):
         self.hooks.clear_plugin(info.id)
+        removed_menu = False
         for item_id in [k for k, v in self.menu_items.items() if v["plugin"] == info.id]:
             del self.menu_items[item_id]
+            removed_menu = True
+        if removed_menu:
+            self.push_menu_items()
+        if info.module_name:
+            sys.modules.pop(info.module_name, None)
         if info.module is not None:
             sys.modules.pop(info.module.__name__, None)
             if sys.modules.get(info.id) is info.module:
                 del sys.modules[info.id]
+        messenger = sys.modules.get("org.telegram.messenger")
+        center = getattr(messenger, "NotificationCenter", None) if messenger else None
+        if center is not None and hasattr(center, "remove_for_module"):
+            center.remove_for_module(info.module_name, info.module)
         if info.kind == "elyx":
-            root = os.path.realpath(info.root)
+            root = os.path.normcase(os.path.realpath(info.root))
             elyx.ENVIRONMENTS.pop(root, None)
+            elyx.ENVIRONMENTS.pop(os.path.realpath(info.root), None)
             for p in info.sys_paths:
                 while p in sys.path:
                     sys.path.remove(p)
@@ -489,7 +517,9 @@ class Manager:
                 del sys.modules[name]
             info.sys_paths = []
         info.instance = info.module = None
+        info.module_name = ""
         info.loaded = False
+        self._file_cache.clear()
 
     def _implicit_requirements(self, info: PluginInfo) -> list[str]:
         """Bundled exteraGram libraries / stdlib backports the plugin imports."""
@@ -502,12 +532,21 @@ class Manager:
         return wanted
 
     def _ensure_requirements(self, info: PluginInfo):
+        import importlib.metadata
         import importlib.util
         missing = []
         for req in info.requirements:
             name = re.split(r"[<>=!~\[; ]", req, 1)[0].strip()
-            mod = name.replace("-", "_").lower()
-            if importlib.util.find_spec(mod) is None:
+            installed = False
+            try:
+                importlib.metadata.distribution(name)
+                installed = True
+            except importlib.metadata.PackageNotFoundError:
+                pass
+            if not installed:
+                mod = name.replace("-", "_").lower()
+                installed = importlib.util.find_spec(mod) is not None
+            if not installed:
                 missing.append(req)
         missing += [p for p in self._implicit_requirements(info) if p not in missing]
         if not missing:
@@ -519,11 +558,17 @@ class Manager:
         os.makedirs(target, exist_ok=True)
         if target not in sys.path:
             sys.path.append(target)
+        exe = _python_executable()
+        if not exe:
+            raise PluginError("Python interpreter not found to install requirements")
         import subprocess
-        cmd = [_python_executable(), "-m", "pip", "install", "--disable-pip-version-check",
+        cmd = [exe, "-m", "pip", "install", "--disable-pip-version-check",
                "--quiet", "--target", target, *missing]
         native.log("info", "plugins", f"{info.id}: installing {' '.join(missing)}")
-        done = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        kwargs = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=300, **kwargs)
         if done.returncode != 0:
             raise PluginError(f"pip failed: {done.stderr.strip()[-500:]}")
 
@@ -592,11 +637,13 @@ class Manager:
         if info.loaded:
             self.unload(info)
         self._remove_files(info)
+        shutil.rmtree(os.path.join(self.data_dir, "elyx-libs", plugin_id), ignore_errors=True)
         try:
             os.remove(self.settings_path(plugin_id))
         except OSError:
             pass
         self._state["enabled"].pop(plugin_id, None)
+        self._file_cache.clear()
         self._save_state()
 
     # --- per-plugin log -------------------------------------------------------------
@@ -604,12 +651,22 @@ class Manager:
     def plugin_for_file(self, filename: str):
         if not filename:
             return None
-        real = os.path.realpath(filename)
+        cached = self._file_cache.get(filename, ...)
+        if cached is not ...:
+            return cached
+        real = os.path.normcase(os.path.realpath(filename))
+        found = None
         for info in self.plugins.values():
-            base = os.path.realpath(info.root or info.path)
+            if not info.real_base:
+                info.real_base = os.path.normcase(os.path.realpath(info.root or info.path))
+            base = info.real_base
             if real == base or real.startswith(base + os.sep):
-                return info.id
-        return None
+                found = info.id
+                break
+        if len(self._file_cache) > 1024:
+            self._file_cache.clear()
+        self._file_cache[filename] = found
+        return found
 
     def _record_log(self, level: str, tag: str, message: str):
         pid = None
@@ -643,6 +700,7 @@ class Manager:
     def _start_watcher(self):
         if self._watcher is not None and self._watcher.is_alive():
             return
+        self._watcher_stop.clear()
         self._mtimes = self._snapshot()
         self._watcher = threading.Thread(target=self._watch, name="xogram-plugin-watcher", daemon=True)
         self._watcher.start()
@@ -672,8 +730,7 @@ class Manager:
         return result
 
     def _watch(self):
-        while self.dev_mode:
-            time.sleep(1.5)
+        while self.dev_mode and not self._watcher_stop.wait(1.5):
             current = self._snapshot()
             changed = [p for p, m in current.items() if self._mtimes.get(p) != m]
             self._mtimes = current
@@ -724,6 +781,7 @@ class Manager:
         return self.load(fresh) if fresh.enabled else True
 
     def shutdown(self):
+        self._watcher_stop.set()
         for info in list(self.plugins.values()):
             if info.loaded:
                 self.unload(info)
@@ -731,19 +789,54 @@ class Manager:
     # --- hooks ---------------------------------------------------------------
 
     def push_hooks(self):
-        from . import schema
         from . import audit
+        observes = _observes_messages()
+        has_any = bool(
+            self.hooks.exact or self.hooks.substring or self.hooks.incoming_messages
+            or audit.ENABLED or observes
+        )
+        if not has_any:
+            native.impl.set_hooks({
+                "requests": [],
+                "updates": False,
+                "update_all": False,
+                "update_types": [],
+                "send_message": bool(self.hooks.send_message),
+            })
+            return
+
+        from . import schema
         from .host import MESSAGE_FUNCTIONS
-        requests = set(self.hooks.constructor_ids(schema()))
+        s = schema()
+        func_ids = {cls.constructor for cls in s.functions.values()}
+        requests = set()
+        update_types = set()
+        for name, cls in s.by_name.items():
+            if self.hooks.listeners(name):
+                if cls.constructor in func_ids:
+                    requests.add(cls.constructor)
+                else:
+                    update_types.add(cls.constructor)
         if audit.ENABLED:
-            requests |= {cls.constructor for cls in schema().functions.values()}
-        if self.hooks.incoming_messages:
-            requests |= {schema().by_name[n].constructor for n in MESSAGE_FUNCTIONS
-                         if n in schema().by_name}
+            requests |= func_ids
+        if self.hooks.incoming_messages or observes:
+            if self.hooks.incoming_messages:
+                requests |= {s.by_name[n].constructor for n in MESSAGE_FUNCTIONS
+                             if n in s.by_name}
+            for uname in (
+                "TL_updateNewMessage", "TL_updateNewChannelMessage",
+                "TL_updateNewScheduledMessage", "TL_updateShortMessage",
+                "TL_updateShortChatMessage", "TL_updateShortSentMessage",
+            ):
+                cls = s.by_name.get(uname)
+                if cls is not None:
+                    update_types.add(cls.constructor)
+        update_all = bool(self.hooks.substring or audit.ENABLED)
         native.impl.set_hooks({
             "requests": sorted(requests),
-            "updates": bool(self.hooks.exact or self.hooks.substring or self.hooks.incoming_messages
-                            or audit.ENABLED or _observes_messages()),
+            "updates": bool(update_all or update_types),
+            "update_all": update_all,
+            "update_types": sorted(update_types),
             "send_message": bool(self.hooks.send_message),
         })
 
@@ -845,4 +938,4 @@ def _python_executable() -> str:
     bundled = os.path.join(sys.base_prefix, "python.exe" if os.name == "nt" else "bin/python3")
     if os.path.isfile(bundled):
         return bundled
-    return shutil.which("python3") or shutil.which("python") or "python3"
+    return shutil.which("python3") or shutil.which("python") or ""

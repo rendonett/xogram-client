@@ -1131,19 +1131,18 @@ void Window::openFile() {
 			const auto path = result.paths.front();
 			auto document = std::unique_ptr<Document>();
 			auto error = QString();
+			auto nextProjectPath = QString();
 			if (path.endsWith(u".ora"_q, Qt::CaseInsensitive)) {
 				document = Document::LoadOra(path);
-				_projectPath = path;
+				nextProjectPath = path;
 			} else if (IsImportable(path)) {
 				document = Document::Import(path, &error);
-				_projectPath = QString();
 			} else {
 				auto image = QImage(path);
 				if (!image.isNull()) {
 					document = std::make_unique<Document>(image);
 					document->markSaved();
 				}
-				_projectPath = QString();
 			}
 			if (!document) {
 				QMessageBox::warning(
@@ -1152,6 +1151,7 @@ void Window::openFile() {
 					error.isEmpty() ? u"Could not open the file."_q : error);
 				return;
 			}
+			_projectPath = nextProjectPath;
 			_args.title = QFileInfo(path).completeBaseName();
 			setDocument(std::move(document));
 		}));

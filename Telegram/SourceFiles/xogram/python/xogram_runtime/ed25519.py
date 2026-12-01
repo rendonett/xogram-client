@@ -26,7 +26,7 @@ def _inv(x: int) -> int:
 def _recover_x(y: int, sign: int):
     if y >= _p:
         return None
-    x2 = (y * y - 1) * _inv(_d * y * y + 1)
+    x2 = (y * y - 1) * _inv(_d * y * y + 1) % _p
     if x2 == 0:
         return None if sign else 0
     x = pow(x2, (_p + 3) // 8, _p)
@@ -50,7 +50,7 @@ def _add(P, Q):
     C = 2 * P[3] * Q[3] * _d % _p
     D = 2 * P[2] * Q[2] % _p
     E, F, G, H = B - A, D - C, D + C, B + A
-    return (E * F, G * H, F * G, E * H)
+    return (E * F % _p, G * H % _p, F * G % _p, E * H % _p)
 
 
 def _mul(s: int, P):

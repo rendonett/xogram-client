@@ -68,7 +68,24 @@ struct State {
 	return -1;
 }
 
-[[nodiscard]] Mode Resolve(const Ui::PreparedFile &file) {
+[[nodiscard]] VoiceWaveform Waveform(const QString &path) {
+	const auto peaks = Media::Encode::ReadAudioPeaks(path, kWaveformBars);
+	auto result = VoiceWaveform();
+	const auto loudest = peaks.values.empty()
+		? 0.f
+		: *ranges::max_element(peaks.values);
+	for (const auto value : peaks.values) {
+		result.push_back(char(std::clamp(
+			int(std::round((loudest > 0.f ? value / loudest : 0.f) * 31)),
+			0,
+			31)));
+	}
+	return result;
+}
+
+} // namespace
+
+Mode Resolve(const Ui::PreparedFile &file) {
 	const auto mode = ModeOf(file);
 	if (mode != Mode::Default) {
 		return mode;
@@ -86,23 +103,6 @@ struct State {
 	}
 	return Mode::Normal;
 }
-
-[[nodiscard]] VoiceWaveform Waveform(const QString &path) {
-	const auto peaks = Media::Encode::ReadAudioPeaks(path, kWaveformBars);
-	auto result = VoiceWaveform();
-	const auto loudest = peaks.values.empty()
-		? 0.f
-		: *ranges::max_element(peaks.values);
-	for (const auto value : peaks.values) {
-		result.push_back(char(std::clamp(
-			int(std::round((loudest > 0.f ? value / loudest : 0.f) * 31)),
-			0,
-			31)));
-	}
-	return result;
-}
-
-} // namespace
 
 const Defaults &CurrentDefaults() {
 	return S().defaults;
@@ -184,7 +184,9 @@ void Divert(
 						(display.height() - side) / 2,
 						side,
 						side),
-					.till = std::min(info.duration, kShortLimit),
+					.till = (info.duration > 0)
+						? std::min(info.duration, kShortLimit)
+						: kShortLimit,
 				};
 				const auto result = Media::Encode::Run(
 					Media::Encode::Job{ .source = std::move(source) });

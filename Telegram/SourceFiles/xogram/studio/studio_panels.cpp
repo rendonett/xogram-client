@@ -226,9 +226,10 @@ void ColorDock::paintEvent(QPaintEvent *e) {
 		return;
 	}
 	const auto ratio = devicePixelRatioF();
-	if (_squareCache.size() != _square.size() * ratio || _squareHue != _hue) {
-		const auto w = int(_square.width() * ratio);
-		const auto h = int(_square.height() * ratio);
+	const auto target = _square.size() * ratio;
+	if (_squareCache.size() != target || _squareHue != _hue) {
+		const auto w = std::max(target.width(), 1);
+		const auto h = std::max(target.height(), 1);
 		_squareCache = QImage(w, h, QImage::Format_RGB32);
 		for (auto y = 0; y != h; ++y) {
 			auto line = reinterpret_cast<QRgb*>(_squareCache.scanLine(y));

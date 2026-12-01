@@ -28,9 +28,9 @@ constexpr auto kKeySize = 32;
 constexpr auto kIterations = 210000;
 
 [[nodiscard]] QByteArray Key(const QString &password, const QByteArray &salt) {
-	const auto utf8 = password.toUtf8();
+	auto utf8 = password.toUtf8();
 	auto result = QByteArray(kKeySize, Qt::Uninitialized);
-	PKCS5_PBKDF2_HMAC(
+	const auto ok = PKCS5_PBKDF2_HMAC(
 		utf8.constData(),
 		utf8.size(),
 		reinterpret_cast<const unsigned char*>(salt.constData()),
@@ -39,13 +39,17 @@ constexpr auto kIterations = 210000;
 		EVP_sha512(),
 		kKeySize,
 		reinterpret_cast<unsigned char*>(result.data()));
-	return result;
+	OPENSSL_cleanse(utf8.data(), utf8.size());
+	return (ok == 1) ? result : QByteArray();
 }
 
 [[nodiscard]] QByteArray Seal(
 		const QByteArray &plain,
 		const QByteArray &key,
 		const QByteArray &iv) {
+	if (key.size() != kKeySize) {
+		return {};
+	}
 	const auto ctx = EVP_CIPHER_CTX_new();
 	auto result = QByteArray(plain.size() + kTagSize, Qt::Uninitialized);
 	auto ok = (ctx != nullptr);

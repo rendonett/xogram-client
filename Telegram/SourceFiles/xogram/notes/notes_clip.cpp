@@ -525,28 +525,47 @@ void ChooseBox(
 	box->setWidth(st::boxWideWidth);
 	const auto content = box->verticalLayout();
 	const auto weak = base::make_weak(controller.get());
+	auto ids = std::vector<FullMsgId>();
+	ids.reserve(items.size());
+	for (const auto item : items) {
+		ids.push_back(item->fullId());
+	}
 	const auto copy = std::make_shared<bool>(S().copyMedia);
-	const auto choose = [=](QString rel) {
+	const auto choose = [=, ids = std::move(ids)](QString rel) {
 		const auto strong = weak.get();
 		if (!strong) {
 			return;
 		}
+		auto live = std::vector<not_null<HistoryItem*>>();
+		live.reserve(ids.size());
+		for (const auto id : ids) {
+			if (const auto found = strong->session().data().message(id)) {
+				live.push_back(found);
+			}
+		}
+		if (live.empty()) {
+			box->closeBox();
+			return;
+		}
 		S().copyMedia = *copy;
 		box->closeBox();
-		Clip(strong, items, rel, *copy);
+		Clip(strong, live, rel, *copy);
 	};
 	const auto &settings = Current();
 	auto notes = QStringList();
-	if (!settings.current.isEmpty()) {
+	const auto isPlainNote = [](const QString &rel) {
+		return !rel.isEmpty() && rel.endsWith(u".md"_q, Qt::CaseInsensitive);
+	};
+	if (isPlainNote(settings.current)) {
 		notes.push_back(settings.current);
 	}
 	for (const auto &tab : settings.tabs) {
-		if (!notes.contains(tab)) {
+		if (isPlainNote(tab) && !notes.contains(tab)) {
 			notes.push_back(tab);
 		}
 	}
 	for (const auto &rel : AllNotes()) {
-		if (!notes.contains(rel)) {
+		if (isPlainNote(rel) && !notes.contains(rel)) {
 			notes.push_back(rel);
 		}
 	}
@@ -686,11 +705,13 @@ void FillMessageMenu(
 	}
 	const auto weak = base::make_weak(controller.get());
 	const auto id = item->fullId();
-	const auto session = &item->history()->session();
 	menu->addAction(u"Save to note"_q, [=] {
 		const auto strong = weak.get();
-		const auto found = session->data().message(id);
-		if (!strong || !found) {
+		if (!strong) {
+			return;
+		}
+		const auto found = strong->session().data().message(id);
+		if (!found) {
 			return;
 		}
 		strong->show(Box(ChooseBox, strong, Collect(found)));

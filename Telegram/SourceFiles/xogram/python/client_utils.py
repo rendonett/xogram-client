@@ -245,8 +245,12 @@ def _send_album(acc: int, params: dict, paths: list, parse_mode):
     silent = params.get("notify") is False or bool(params.get("silent"))
     as_photo = params.get("xogram_kind", "photo") == "photo"
     ents = _entities_bytes(entities)
-    native.call_on_main(lambda: native.impl.send_album(
-        acc, peer, list(paths), caption, ents, as_photo, reply, silent))
+    from xogram_runtime import guard
+    guard.before_send(
+        peer,
+        lambda: native.call_on_main(lambda: native.impl.send_album(
+            acc, peer, list(paths), caption, ents, as_photo, reply, silent)),
+        lambda: None)
     return True
 
 
@@ -264,8 +268,12 @@ def _send_file(acc: int, params: dict, path: str, parse_mode):
                 or params.get("xogram_kind") == "photo")
     spoiler = bool(params.get("hasMediaSpoilers") or params.get("with_spoiler"))
     ents = _entities_bytes(entities)
-    native.call_on_main(lambda: native.impl.send_file(
-        acc, peer, path, caption, ents, as_photo, reply, silent, spoiler))
+    from xogram_runtime import guard
+    guard.before_send(
+        peer,
+        lambda: native.call_on_main(lambda: native.impl.send_file(
+            acc, peer, path, caption, ents, as_photo, reply, silent, spoiler)),
+        lambda: None)
     return True
 
 
@@ -696,7 +704,9 @@ class MessagesController:
         return result
 
     def getAllDialogs(self):
-        return self.getDialogs(0) + self.getDialogs(1)
+        out = self.getDialogs(0)
+        out.extend(self.getDialogs(1))
+        return out
 
     def getDialog(self, dialog_id):
         for dialog in self.getAllDialogs():
