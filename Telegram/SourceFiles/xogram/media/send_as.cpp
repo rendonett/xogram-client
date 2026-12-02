@@ -203,6 +203,7 @@ void Divert(
 					waveform,
 					duration,
 					(mode == Mode::Round),
+					nullptr,
 					action);
 			});
 		});

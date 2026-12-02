@@ -22,7 +22,9 @@ public:
 		QWidget *widget) override;
 	// xogram: for saving the drawing project.
 	[[nodiscard]] const QPixmap &xogramPixmap() const { return _pixmap; }
+	[[nodiscard]] const QPixmap &pixmap() const;
 protected:
+	[[nodiscard]] QRectF visibleRect() const override;
 	void performFlip() override;
 	std::shared_ptr<ItemBase> duplicate(ItemBase::Data data) const override;
 private:

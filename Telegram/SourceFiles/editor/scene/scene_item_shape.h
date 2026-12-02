@@ -33,6 +33,10 @@ public:
 	[[nodiscard]] ShapeType xogramShape() const { return _shape; }
 	[[nodiscard]] float64 xogramStrokeWidth() const { return _strokeWidth; }
 	[[nodiscard]] bool xogramFill() const { return _fill; }
+	[[nodiscard]] ShapeType shapeType() const;
+	[[nodiscard]] float64 strokeWidth() const;
+	[[nodiscard]] bool fill() const;
+	[[nodiscard]] float64 bend() const;
 	void setColor(const QColor &color);
 	void setStrokeWidth(float64 width);
 	void setBend(float64 bend);
@@ -53,6 +57,7 @@ protected:
 	void mouseMoveEvent(QGraphicsSceneMouseEvent *event) override;
 	void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override;
 	void hoverMoveEvent(QGraphicsSceneHoverEvent *event) override;
+	[[nodiscard]] QRectF visibleRect() const override;
 private:
 	struct ArrowPoints {
 		QPointF start;

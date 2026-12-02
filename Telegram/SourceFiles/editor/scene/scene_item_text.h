@@ -102,6 +102,7 @@ public:
 	void xogramRestyle(); // the look (font, effects) changed
 
 protected:
+	[[nodiscard]] QRectF visibleRect() const override;
 	void mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) override;
 	void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override;
 	void contextMenuEvent(QGraphicsSceneContextMenuEvent *event) override;
