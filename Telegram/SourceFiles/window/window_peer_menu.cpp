@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_peer_menu.h"
 
 #include "xogram/ai/chat_ai.h"
+#include "xogram/appearance/appearance_customizer.h" // xogram: appearance
 
 #include "api/api_blocked_peers.h"
 #include "api/api_chat_filters.h"
@@ -1768,6 +1769,35 @@ void Filler::fill() {
 			_peer,
 			_request.section == Section::Profile,
 			_addAction);
+	}
+	// xogram: appearance (per-chat, per-channel, per-group, per-topic customization)
+	if ((_peer || _topic)
+		&& (_request.section == Section::ChatsList
+			|| _request.section == Section::History
+			|| _request.section == Section::Profile
+			|| _request.section == Section::Replies
+			|| _request.section == Section::ContextMenu)) {
+		const auto controller = _controller;
+		auto key = Xogram::Appearance::ThreadKey();
+		auto title = QString();
+		if (_topic) {
+			key.peerId = _topic->peer()->id.value;
+			key.topicRootId = _topic->rootId().bare;
+			key.isChannel = _topic->peer()->isBroadcast();
+			title = _topic->title();
+		} else if (_peer) {
+			key.peerId = _peer->id.value;
+			key.isChannel = _peer->isBroadcast();
+			title = _peer->name();
+		}
+		if (!key.empty()) {
+			_addAction(
+				u"Customize appearance…"_q,
+				[controller, key, title] {
+					Xogram::Appearance::ShowCustomizerBox(controller, key, title);
+				},
+				&st::menuIconPalette);
+		}
 	}
 }
 

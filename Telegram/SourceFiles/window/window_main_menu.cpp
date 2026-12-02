@@ -93,6 +93,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang_auto.h"
 #include "ayu/ui/settings/settings_main.h"
 #include "styles/style_info.h"
+#include "xogram/appearance/appearance_customizer.h"
 #include "xogram/net/ws_bridge_box.h"
 #include "xogram/tour.h"
 #include "xogram/plugins/xogram_plugins.h"
@@ -876,6 +877,12 @@ void MainMenu::setupMenu() {
 		{ &st::menuIconSettings }
 	)->setClickedCallback([=] {
 		controller->showSettings();
+	});
+	addAction(
+		rpl::single(u"Appearance & Glass"_q),
+		{ &st::menuIconPalette }
+	)->setClickedCallback([=] {
+		Xogram::Appearance::ShowCustomizerBox(controller);
 	});
 	addAction(
 		rpl::single(u"Plugins"_q),

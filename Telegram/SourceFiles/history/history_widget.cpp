@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_widget.h"
 
 #include "xogram/ai/chat_ai.h"
+#include "xogram/appearance/appearance_background.h" // xogram: appearance
 #include "api/api_bot.h"
 #include "api/api_chat_participants.h"
 #include "api/api_compose_with_ai.h"
@@ -478,6 +479,14 @@ HistoryWidget::HistoryWidget(
 	_mediaEditManager.updateRequests() | rpl::on_next([this] {
 		updateOverStates(mapFromGlobal(QCursor::pos()));
 		updateField();
+	}, lifetime());
+
+	// xogram: appearance live repaint
+	Xogram::Appearance::Changes() | rpl::on_next([=] {
+		update();
+		if (_list) {
+			_list->update();
+		}
 	}, lifetime());
 
 	setupSendMenu(_send.get(), [=](SendMenu::Action action, SendMenu::Details) {
@@ -12058,6 +12067,15 @@ void HistoryWidget::paintEvent(QPaintEvent *e) {
 	if (hasPendingResizedItems()) {
 		updateListSize();
 	}
+
+	// xogram: appearance
+	const auto xogramScope = Xogram::Appearance::ThreadPaintScope(
+		{
+			.peerId = _peer ? _peer->id.value : 0,
+			.topicRootId = 0,
+			.isChannel = _peer ? _peer->isBroadcast() : false,
+		},
+		size());
 
 	Window::SectionWidget::PaintBackground(
 		controller(),

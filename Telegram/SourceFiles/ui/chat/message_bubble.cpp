@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ui/chat/message_bubble.h"
 
+#include "xogram/appearance/appearance_bubbles.h" // xogram: appearance
+
 #include "ui/chat/chat_style.h"
 #include "ui/chat/torn_edge.h"
 #include "ui/image/image_prepare.h"
@@ -362,6 +364,9 @@ void FinishBubblePatternOnMain(not_null<BubblePattern*> pattern) {
 }
 
 void PaintBubble(QPainter &p, const SimpleBubble &args) {
+	if (Xogram::Appearance::PaintBubble(p, args)) { // xogram: appearance
+		return;
+	}
 	if (UsePatternBubble(args)) {
 		PaintPatternBubble(p, args);
 	} else {

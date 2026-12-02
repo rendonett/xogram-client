@@ -120,6 +120,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/ayu_settings.h"
 #include "ayu/features/streamer_mode/streamer_mode.h"
 #include "xogram/plugins/xogram_plugins.h"
+#include "xogram/appearance/appearance_background.h"
+#include "xogram/appearance/appearance_settings.h"
 #include "xogram/net/ws_bridge.h"
 
 
@@ -279,6 +281,7 @@ Application::~Application() {
 		Local::writeSettings();
 	}
 
+	Xogram::Appearance::ClearBackgroundCache();
 	_windowStack.clear();
 	setLastActiveWindow(nullptr);
 	_windowInSettings = _lastActivePrimaryWindow = nullptr;
@@ -459,6 +462,7 @@ void Application::run() {
 
 	Xogram::Plugins::Start();
 	Xogram::WsBridge::Start();
+	Xogram::Appearance::Init();
 	startDomain();
 	Xogram::Plugins::LoadPlugins();
 	startTray();

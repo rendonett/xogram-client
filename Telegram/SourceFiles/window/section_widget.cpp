@@ -44,6 +44,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 
+// xogram: appearance
+#include "data/data_forum_topic.h"
+#include "xogram/appearance/appearance_background.h"
+
 
 namespace Window {
 namespace {
@@ -347,6 +351,37 @@ void SectionWidget::PaintBackground(
 		not_null<Ui::ChatTheme*> theme,
 		not_null<QWidget*> widget,
 		QRect clip) {
+	// xogram: appearance (animated/static per-chat, per-topic, or global wallpaper)
+	{
+		auto key = Xogram::Appearance::CurrentPaintContext().active
+			? Xogram::Appearance::CurrentPaintContext().thread
+			: Xogram::Appearance::ThreadKey();
+		if (key.empty()) {
+			const auto active = controller->activeChatCurrent();
+			if (const auto topic = active.topic()) {
+				key.peerId = topic->peer()->id.value;
+				key.topicRootId = topic->rootId().bare;
+				key.isChannel = topic->peer()->isBroadcast();
+			} else if (const auto peer = active.peer()) {
+				key.peerId = peer->id.value;
+				key.isChannel = peer->isBroadcast();
+			}
+		}
+		const auto fillHeight = controller->content()->height();
+		const auto fromy = controller->content()->backgroundFromY();
+		const auto fill = QSize(widget->width(), fillHeight);
+		const auto paused = controller->isGifPausedAtLeastFor(GifPauseReason::Any);
+		auto p = QPainter(widget);
+		auto adjustedClip = clip;
+		if (fromy) {
+			p.translate(0, fromy);
+			adjustedClip = clip.translated(0, -fromy);
+		}
+		if (Xogram::Appearance::PaintBackground(p, key, widget, fill, adjustedClip, paused)) {
+			return;
+		}
+	}
+
 	if (const auto id = theme->background().giftId) {
 		const auto fillHeight = controller->content()->height();
 		const auto fill = QSize(widget->width(), fillHeight);

@@ -29,6 +29,8 @@
 #include "xogram/notes/notes_math.h"
 #include "xogram/notes/notes_reminders.h"
 #include "xogram/notes/notes_settings.h"
+#include "xogram/appearance/appearance_background.h"
+#include "xogram/appearance/appearance_settings.h"
 
 #include "api/api_common.h"
 #include "apiwrap.h"
@@ -225,16 +227,34 @@ struct ThemeSpec {
 		c.dark = (Luminance(c.bg) < 0.35);
 	}
 	if (!found) {
-		c.bg = Opaque(st::windowBg->c);
-		c.fg = st::windowFg->c;
-		c.sub = st::windowSubTextFg->c;
-		c.accent = st::windowActiveTextFg->c;
-		c.link = c.accent;
-		c.heading = c.fg;
-		c.dark = (Luminance(c.bg) < 0.35);
-		c.sideBg = Mix(c.bg, c.fg, c.dark ? 0.045 : 0.03);
-		c.code = c.dark ? QColor(0xe6, 0xc0, 0x7b) : QColor(0xb0, 0x3a, 0x2e);
-		c.mark = c.dark ? QColor(0x6b, 0x5a, 0x1a) : QColor(0xff, 0xe5, 0x80);
+		const auto &app = Xogram::Appearance::Current();
+		if (app.notes.customColors) {
+			c.bg = Opaque(app.notes.surfaceColor);
+			c.sideBg = Opaque(app.notes.sidebarColor);
+			c.fg = app.notes.textColor;
+			c.accent = app.notes.accentColor;
+			c.sub = Mix(c.fg, c.bg, 0.42);
+			c.link = c.accent;
+			c.heading = c.fg;
+			c.dark = (Luminance(c.bg) < 0.35);
+			c.code = c.dark ? QColor(0xe6, 0xc0, 0x7b) : QColor(0xb0, 0x3a, 0x2e);
+			c.mark = c.dark ? QColor(0x6b, 0x5a, 0x1a) : QColor(0xff, 0xe5, 0x80);
+		} else {
+			c.bg = (app.notes.syncWithTheme && app.palette.enabled)
+				? Opaque(app.palette.notesBg)
+				: Opaque(st::windowBg->c);
+			c.fg = st::windowFg->c;
+			c.sub = st::windowSubTextFg->c;
+			c.accent = (app.notes.syncWithTheme && app.palette.enabled)
+				? app.palette.notesAccent
+				: st::windowActiveTextFg->c;
+			c.link = c.accent;
+			c.heading = c.fg;
+			c.dark = (Luminance(c.bg) < 0.35);
+			c.sideBg = Mix(c.bg, c.fg, c.dark ? 0.045 : 0.03);
+			c.code = c.dark ? QColor(0xe6, 0xc0, 0x7b) : QColor(0xb0, 0x3a, 0x2e);
+			c.mark = c.dark ? QColor(0x6b, 0x5a, 0x1a) : QColor(0xff, 0xe5, 0x80);
+		}
 	}
 	// Any theme must stay readable: body text needs a high contrast,
 	// secondary text and accents a moderate one.
@@ -3599,10 +3619,12 @@ Panel::Panel(
 	applyAppearance();
 	rpl::merge(
 		style::PaletteChanged(),
-		AppearanceChanges()
+		AppearanceChanges(),
+		Xogram::Appearance::Changes()
 	) | rpl::on_next([=] {
 		applyAppearance();
 		updateGeometries();
+		update();
 	}, lifetime());
 	FolderChanges() | rpl::on_next([=] {
 		folderChanged();
@@ -3775,14 +3797,18 @@ void Panel::applyAppearance() {
 	_colors = ComputeColors(Current().theme);
 	const auto size = Current().fontSize;
 	_editor->setFont(BaseFont(size));
+	const auto &app = Xogram::Appearance::Current();
+	const auto useGlass = app.notes.transparent
+		&& (!app.notes.syncWithTheme || Xogram::Appearance::HasAnyTransparencyOrWallpaper());
 	auto palette = _editor->palette();
-	palette.setColor(QPalette::Base, _colors.bg);
-	palette.setColor(QPalette::Window, _colors.bg);
+	palette.setColor(QPalette::Base, useGlass ? Qt::transparent : _colors.bg);
+	palette.setColor(QPalette::Window, useGlass ? Qt::transparent : _colors.bg);
 	palette.setColor(QPalette::Text, _colors.fg);
 	palette.setColor(QPalette::Highlight, _colors.selection);
 	palette.setColor(QPalette::HighlightedText, _colors.fg);
 	palette.setColor(QPalette::PlaceholderText, _colors.sub);
 	_editor->setPalette(palette);
+	_editor->setAutoFillBackground(false);
 	_editor->viewport()->setPalette(palette);
 	_editor->viewport()->setAutoFillBackground(false);
 	const auto handle = Mix(_colors.bg, _colors.fg, 0.25);
@@ -4077,10 +4103,43 @@ void Panel::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto left = _compact ? st::lineWidth : 0;
 	const auto header = st::notesHeaderHeight;
-	p.fillRect(rect(), _colors.bg);
-	p.fillRect(0, 0, width(), header, _colors.sideBg);
+	const auto &app = Xogram::Appearance::Current();
+	const auto useGlass = app.notes.transparent
+		&& (!app.notes.syncWithTheme || Xogram::Appearance::HasAnyTransparencyOrWallpaper());
+	auto bgColor = _colors.bg;
+	auto sideColor = _colors.sideBg;
+	if (useGlass) {
+		const auto backdrop = Xogram::Appearance::GlassBackdropFor(
+			{},
+			size(),
+			app.notes.glassBlur);
+		if (!backdrop.isNull()) {
+			// Register for live animated wallpaper updates behind Notes too.
+			(void)Xogram::Appearance::PaintBackground(
+				p, {}, this, size(), QRect(), false);
+			p.drawPixmap(rect(), backdrop);
+			bgColor.setAlpha(int(std::round(std::clamp(app.notes.opacity, 15, 100) * 2.55)));
+			sideColor.setAlpha(int(std::round(std::clamp(app.notes.sidebarOpacity, 15, 100) * 2.55)));
+		} else {
+			// Subtle Liquid Glass sheen even without a custom image wallpaper.
+			auto baseGrad = QLinearGradient(0, 0, 0, height());
+			baseGrad.setColorAt(0.0, Mix(_colors.bg, _colors.accent, _colors.dark ? 0.08 : 0.04));
+			baseGrad.setColorAt(1.0, _colors.bg);
+			p.fillRect(rect(), baseGrad);
+			bgColor.setAlpha(int(std::round(std::clamp(app.notes.opacity, 15, 100) * 2.55)));
+			sideColor.setAlpha(int(std::round(std::clamp(app.notes.sidebarOpacity, 15, 100) * 2.55)));
+		}
+	}
+	p.fillRect(rect(), bgColor);
+	p.fillRect(0, 0, width(), header, sideColor);
+	if (useGlass) {
+		auto sheen = QLinearGradient(0, 0, 0, header);
+		sheen.setColorAt(0.0, QColor(255, 255, 255, _colors.dark ? 22 : 68));
+		sheen.setColorAt(1.0, QColor(255, 255, 255, 0));
+		p.fillRect(0, 0, width(), header, sheen);
+	}
 	if (treeShown()) {
-		p.fillRect(left, header, treeWidth(), height() - header, _colors.sideBg);
+		p.fillRect(left, header, treeWidth(), height() - header, sideColor);
 		p.fillRect(
 			contentLeft() - st::lineWidth,
 			header,

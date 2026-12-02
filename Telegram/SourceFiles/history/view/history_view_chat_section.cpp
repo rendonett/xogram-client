@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_chat_section.h"
 
+#include "xogram/appearance/appearance_background.h" // xogram: appearance
+
 #include "api/api_bot.h"
 #include "api/api_chat_participants.h"
 #include "api/api_editing.h"
@@ -542,6 +544,14 @@ ChatWidget::ChatWidget(
 	controller->adaptive().value(
 	) | rpl::on_next([=] {
 		updateAdaptiveLayout();
+	}, lifetime());
+
+	// xogram: appearance live repaint (topics, replies, comments, channels)
+	Xogram::Appearance::Changes() | rpl::on_next([=] {
+		update();
+		if (_inner) {
+			_inner->update();
+		}
 	}, lifetime());
 
 	_scroll->setHandleTouch(false);
@@ -4738,6 +4748,14 @@ void ChatWidget::paintEvent(QPaintEvent *e) {
 	const auto aboveHeight = _topBar->height();
 	const auto bg = e->rect().intersected(
 		QRect(0, aboveHeight, width(), height() - aboveHeight));
+	// xogram: appearance (forum topic / replies / sublist / channel scope)
+	const auto xogramScope = Xogram::Appearance::ThreadPaintScope(
+		{
+			.peerId = _peer ? _peer->id.value : 0,
+			.topicRootId = _topic ? _topic->rootId().bare : _repliesRootId.bare,
+			.isChannel = _peer ? _peer->isBroadcast() : false,
+		},
+		size());
 	SectionWidget::PaintBackground(controller(), _theme.get(), this, bg);
 
 	if (_suggestOptions && !_bottom->isButtonActive()) {

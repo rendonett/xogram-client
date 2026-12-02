@@ -1,0 +1,1452 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+#include "xogram/appearance/appearance_customizer.h"
+
+#include "ui/layers/generic_box.h"
+#include "ui/painter.h"
+#include "ui/rp_widget.h"
+#include "ui/toast/toast.h"
+#include "ui/vertical_list.h"
+#include "ui/widgets/buttons.h"
+#include "ui/widgets/checkbox.h"
+#include "ui/widgets/labels.h"
+#include "ui/wrap/vertical_layout.h"
+#include "window/themes/window_theme.h"
+#include "window/window_session_controller.h"
+#include "xogram/appearance/appearance_background.h"
+#include "xogram/appearance/appearance_bubbles.h"
+#include "styles/style_boxes.h"
+#include "styles/style_layers.h"
+#include "styles/style_settings.h"
+#include "styles/style_widgets.h"
+
+#include <QtCore/QFileInfo>
+#include <QtGui/QLinearGradient>
+#include <QtGui/QMouseEvent>
+#include <QtGui/QPainterPath>
+#include <QtWidgets/QColorDialog>
+#include <QtWidgets/QFileDialog>
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+namespace Xogram::Appearance {
+namespace {
+
+constexpr auto kCustomizerWidth = 600;
+
+[[nodiscard]] QColor Blend(const QColor &a, const QColor &b, double t) {
+	t = std::clamp(t, 0.0, 1.0);
+	return QColor(
+		int(std::round(a.red() + (b.red() - a.red()) * t)),
+		int(std::round(a.green() + (b.green() - a.green()) * t)),
+		int(std::round(a.blue() + (b.blue() - a.blue()) * t)),
+		int(std::round(a.alpha() + (b.alpha() - a.alpha()) * t)));
+}
+
+[[nodiscard]] QColor Alpha(QColor c, int a) {
+	c.setAlpha(std::clamp(a, 0, 255));
+	return c;
+}
+
+[[nodiscard]] bool IsDarkColor(const QColor &c) {
+	return (0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()) < 135.0;
+}
+
+[[nodiscard]] QString BubbleModeName(BubbleStyleMode m) {
+	switch (m) {
+	case BubbleStyleMode::Default: return u"Default"_q;
+	case BubbleStyleMode::LiquidGlass: return u"Liquid Glass"_q;
+	case BubbleStyleMode::FrostedGlass: return u"Frosted Glass"_q;
+	case BubbleStyleMode::OutlineNeon: return u"Outline Neon"_q;
+	case BubbleStyleMode::GradientGlow: return u"Gradient Glow"_q;
+	case BubbleStyleMode::SolidCustom: return u"Custom Solid"_q;
+	}
+	return u"Default"_q;
+}
+
+// --- Sleek interactive slider row --------------------------------------------
+
+class SliderRow final : public Ui::RpWidget {
+public:
+	SliderRow(
+		QWidget *parent,
+		QString label,
+		int minVal,
+		int maxVal,
+		int initial,
+		Fn<QString(int)> format,
+		Fn<void(int)> onChange)
+	: RpWidget(parent)
+	, _label(std::move(label))
+	, _min(minVal)
+	, _max(maxVal)
+	, _value(std::clamp(initial, minVal, maxVal))
+	, _format(std::move(format))
+	, _onChange(std::move(onChange)) {
+		setCursor(style::cur_pointer);
+		setMouseTracking(true);
+		resize(width(), 44);
+	}
+
+	void setValue(int v) {
+		v = std::clamp(v, _min, _max);
+		if (_value != v) {
+			_value = v;
+			update();
+		}
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		return 44;
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+
+		const auto pad = 16;
+		const auto trackTop = 28;
+		const auto trackH = 5;
+		const auto trackLeft = pad;
+		const auto trackW = std::max(40, width() - pad * 2);
+
+		p.setFont(st::normalFont);
+		p.setPen(st::windowFg);
+		p.drawText(QRect(pad, 4, trackW - 70, 18), _label, style::al_left);
+
+		p.setPen(st::windowActiveTextFg);
+		const auto valText = _format ? _format(_value) : QString::number(_value);
+		p.drawText(QRect(width() - pad - 74, 4, 74, 18), valText, style::al_right);
+
+		const auto ratio = (_max > _min)
+			? (double(_value - _min) / double(_max - _min))
+			: 0.0;
+		const auto fillW = int(std::round(trackW * ratio));
+
+		// Track background
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::sliderBgInactive);
+		p.drawRoundedRect(QRectF(trackLeft, trackTop, trackW, trackH), 2.5, 2.5);
+
+		// Active track
+		p.setBrush(st::windowBgActive);
+		p.drawRoundedRect(QRectF(trackLeft, trackTop, std::max(4, fillW), trackH), 2.5, 2.5);
+
+		// Knob
+		const auto knobX = trackLeft + fillW;
+		const auto knobY = trackTop + trackH / 2.0;
+		const auto knobR = _dragging ? 7.5 : (_hovered ? 7.0 : 6.0);
+		p.setBrush(st::windowBgActive);
+		p.setPen(QPen(st::windowBg->c, 2.0));
+		p.drawEllipse(QPointF(knobX, knobY), knobR, knobR);
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		if (e->button() == Qt::LeftButton) {
+			_dragging = true;
+			updateFromX(e->pos().x());
+		}
+	}
+
+	void mouseMoveEvent(QMouseEvent *e) override {
+		_hovered = true;
+		if (_dragging) {
+			updateFromX(e->pos().x());
+		} else {
+			update();
+		}
+	}
+
+	void mouseReleaseEvent(QMouseEvent *e) override {
+		if (e->button() == Qt::LeftButton && _dragging) {
+			_dragging = false;
+			update();
+		}
+	}
+
+	void leaveEventHook(QEvent *) override {
+		_hovered = false;
+		update();
+	}
+
+private:
+	void updateFromX(int x) {
+		const auto pad = 16;
+		const auto trackW = std::max(1, width() - pad * 2);
+		const auto ratio = std::clamp(double(x - pad) / double(trackW), 0.0, 1.0);
+		const auto next = _min + int(std::round(ratio * (_max - _min)));
+		if (next != _value) {
+			_value = next;
+			update();
+			if (_onChange) {
+				_onChange(_value);
+			}
+		}
+	}
+
+	QString _label;
+	int _min = 0;
+	int _max = 100;
+	int _value = 0;
+	Fn<QString(int)> _format;
+	Fn<void(int)> _onChange;
+	bool _dragging = false;
+	bool _hovered = false;
+};
+
+// --- Clickable chip strip (tabs, modes, presets, elements) -------------------
+
+struct ChipItem {
+	QString id;
+	QString label;
+	std::optional<QColor> dotColor;
+};
+
+class ChipStrip final : public Ui::RpWidget {
+public:
+	ChipStrip(
+		QWidget *parent,
+		std::vector<ChipItem> items,
+		QString selectedId,
+		Fn<void(QString)> onSelect,
+		bool wrapRows = true)
+	: RpWidget(parent)
+	, _items(std::move(items))
+	, _selected(std::move(selectedId))
+	, _onSelect(std::move(onSelect))
+	, _wrap(wrapRows) {
+		setCursor(style::cur_pointer);
+		setMouseTracking(true);
+	}
+
+	void setSelected(const QString &id) {
+		if (_selected != id) {
+			_selected = id;
+			update();
+		}
+	}
+
+	void setItems(std::vector<ChipItem> items) {
+		_items = std::move(items);
+		relayout(width());
+		resize(width(), _contentHeight);
+		update();
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		relayout(newWidth);
+		return _contentHeight;
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		p.setFont(st::normalFont);
+
+		for (auto i = 0; i != int(_items.size()); ++i) {
+			if (i >= int(_rects.size())) {
+				break;
+			}
+			const auto &item = _items[i];
+			const auto &r = _rects[i];
+			const auto active = (item.id == _selected);
+			const auto hovered = (i == _hovered);
+
+			const auto bg = active
+				? st::windowBgActive->c
+				: (hovered ? st::windowBgRipple->c : st::windowBgOver->c);
+			p.setPen(active
+				? QPen(Alpha(Qt::white, 90), 1.0)
+				: QPen(st::shadowFg->c, 1.0));
+			p.setBrush(bg);
+			p.drawRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 10.0, 10.0);
+
+			auto textLeft = r.left() + 10;
+			if (item.dotColor) {
+				p.setPen(QPen(Alpha(Qt::white, 170), 1.0));
+				p.setBrush(*item.dotColor);
+				p.drawEllipse(QRectF(textLeft, r.center().y() - 5.5, 11.0, 11.0));
+				textLeft += 16;
+			}
+			p.setPen(active ? st::windowFgActive->c : st::windowFg->c);
+			p.drawText(
+				QRect(textLeft, r.top(), r.right() - textLeft - 8, r.height()),
+				item.label,
+				style::al_left);
+		}
+	}
+
+	void mouseMoveEvent(QMouseEvent *e) override {
+		auto next = -1;
+		for (auto i = 0; i != int(_rects.size()); ++i) {
+			if (_rects[i].contains(e->pos())) {
+				next = i;
+				break;
+			}
+		}
+		if (next != _hovered) {
+			_hovered = next;
+			update();
+		}
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		if (e->button() != Qt::LeftButton) {
+			return;
+		}
+		for (auto i = 0; i != int(_rects.size()); ++i) {
+			if (_rects[i].contains(e->pos())) {
+				_selected = _items[i].id;
+				update();
+				if (_onSelect) {
+					_onSelect(_items[i].id);
+				}
+				return;
+			}
+		}
+	}
+
+	void leaveEventHook(QEvent *) override {
+		_hovered = -1;
+		update();
+	}
+
+private:
+	void relayout(int w) {
+		_rects.clear();
+		if (w <= 0) {
+			_contentHeight = 36;
+			return;
+		}
+		const auto padX = 16;
+		const auto padY = 6;
+		const auto gap = 6;
+		const auto chipH = 28;
+		auto x = padX;
+		auto y = padY;
+		const auto maxRight = std::max(padX + 60, w - padX);
+		for (const auto &item : _items) {
+			const auto dotW = item.dotColor ? 16 : 0;
+			const auto chipW = std::min(
+				maxRight - padX,
+				st::normalFont->width(item.label) + 22 + dotW);
+			if (_wrap && x > padX && (x + chipW) > maxRight) {
+				x = padX;
+				y += chipH + gap;
+			}
+			_rects.emplace_back(x, y, chipW, chipH);
+			x += chipW + gap;
+		}
+		_contentHeight = y + chipH + padY;
+	}
+
+	std::vector<ChipItem> _items;
+	std::vector<QRect> _rects;
+	QString _selected;
+	Fn<void(QString)> _onSelect;
+	bool _wrap = true;
+	int _hovered = -1;
+	int _contentHeight = 36;
+};
+
+// --- Color Swatch Row (quick picks + QColorDialog) ---------------------------
+
+class ColorSwatchRow final : public Ui::RpWidget {
+public:
+	ColorSwatchRow(
+		QWidget *parent,
+		QString label,
+		QColor initial,
+		bool allowAlpha,
+		Fn<void(QColor)> onChange)
+	: RpWidget(parent)
+	, _label(std::move(label))
+	, _color(initial)
+	, _allowAlpha(allowAlpha)
+	, _onChange(std::move(onChange)) {
+		setCursor(style::cur_pointer);
+		resize(width(), 40);
+	}
+
+	void setColor(const QColor &c) {
+		_color = c;
+		update();
+	}
+
+protected:
+	int resizeGetHeight(int) override {
+		return 40;
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		const auto pad = 16;
+
+		p.setFont(st::normalFont);
+		p.setPen(st::windowFg);
+		p.drawText(QRect(pad, 0, width() - 180, height()), _label, style::al_left);
+
+		// Quick curated swatches + main color pill
+		const auto pillW = 92;
+		const auto pillH = 26;
+		_pillRect = QRect(width() - pad - pillW, (height() - pillH) / 2, pillW, pillH);
+
+		// Checkerboard under transparent colors
+		p.setPen(QPen(st::shadowFg->c, 1.0));
+		p.setBrush(_color);
+		p.drawRoundedRect(QRectF(_pillRect).adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0);
+
+		const auto hex = _color.name(QColor::HexRgb).toUpper();
+		p.setPen(IsDarkColor(_color) ? Qt::white : QColor(20, 24, 32));
+		p.drawText(_pillRect, hex, style::al_center);
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		if (e->button() != Qt::LeftButton) {
+			return;
+		}
+		auto opts = QColorDialog::ColorDialogOptions();
+		if (_allowAlpha) {
+			opts |= QColorDialog::ShowAlphaChannel;
+		}
+		const auto chosen = QColorDialog::getColor(
+			_color,
+			window(),
+			_label,
+			opts);
+		if (chosen.isValid()) {
+			_color = chosen;
+			update();
+			if (_onChange) {
+				_onChange(chosen);
+			}
+		}
+	}
+
+private:
+	QString _label;
+	QColor _color;
+	bool _allowAlpha = false;
+	Fn<void(QColor)> _onChange;
+	QRect _pillRect;
+};
+
+// --- Interactive Live Mini-Telegram Preview Widget ---------------------------
+
+struct HitZone {
+	ThemeElement element = ThemeElement::WindowBg;
+	QRect rect;
+	QString label;
+};
+
+class LivePreviewWidget final : public Ui::RpWidget {
+public:
+	LivePreviewWidget(
+		QWidget *parent,
+		ThreadKey threadKey,
+		QString chatTitle,
+		Fn<void(ThemeElement)> onPickElement)
+	: RpWidget(parent)
+	, _threadKey(std::move(threadKey))
+	, _chatTitle(chatTitle.isEmpty() ? u"xogram Chat"_q : std::move(chatTitle))
+	, _onPick(std::move(onPickElement)) {
+		setMouseTracking(true);
+		setCursor(style::cur_pointer);
+		resize(width(), 246);
+	}
+
+	void setSelectedElement(ThemeElement el) {
+		if (_selected != el) {
+			_selected = el;
+			update();
+		}
+	}
+
+	void setPreviewScopeGlobal(bool globalOnly) {
+		if (_previewGlobalOnly != globalOnly) {
+			_previewGlobalOnly = globalOnly;
+			update();
+		}
+	}
+
+protected:
+	int resizeGetHeight(int) override {
+		return 246;
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+
+		const auto &s = Current();
+		const auto &pal = s.palette;
+		const auto useCustomPal = pal.enabled;
+
+		const auto col = [&](ThemeElement el, const QColor &fallback) {
+			return useCustomPal ? pal.colorOf(el) : fallback;
+		};
+
+		const auto cWindow = col(ThemeElement::WindowBg, st::windowBg->c);
+		const auto cChatList = col(ThemeElement::ChatListBg, st::dialogsBg->c);
+		const auto cChatSel = col(ThemeElement::ChatListSelected, st::dialogsBgActive->c);
+		const auto cTopBar = col(ThemeElement::TopBarBg, st::topBarBg->c);
+		const auto cCompose = col(ThemeElement::ComposeBarBg, st::historyComposeAreaBg->c);
+		const auto cText = col(ThemeElement::PrimaryText, st::windowFg->c);
+		const auto cSub = col(ThemeElement::SecondaryText, st::windowSubTextFg->c);
+		const auto cAccent = col(ThemeElement::Accent, st::windowBgActive->c);
+		const auto cInBubble = col(ThemeElement::IncomingBubble, st::msgInBg->c);
+		const auto cOutBubble = col(ThemeElement::OutgoingBubble, st::msgOutBg->c);
+		const auto cInText = col(ThemeElement::IncomingText, st::historyTextInFg->c);
+		const auto cOutText = col(ThemeElement::OutgoingText, st::historyTextOutFg->c);
+		const auto cDivider = col(ThemeElement::Divider, st::shadowFg->c);
+		const auto cNotesBg = s.notes.customColors
+			? s.notes.surfaceColor
+			: col(ThemeElement::NotesBg, cWindow);
+		const auto cNotesAccent = s.notes.customColors
+			? s.notes.accentColor
+			: col(ThemeElement::NotesAccent, cAccent);
+
+		const auto outer = rect().adjusted(14, 6, -14, -6);
+		auto outerClip = QPainterPath();
+		outerClip.addRoundedRect(QRectF(outer), 14.0, 14.0);
+
+		p.save();
+		p.setClipPath(outerClip);
+
+		// Layout: Chat list (132px) | Chat viewport (flex) | Mini Notes (128px)
+		const auto sideW = 132;
+		const auto notesW = 128;
+		const auto chatW = std::max(140, outer.width() - sideW - notesW);
+		const auto topH = 34;
+		const auto composeH = 34;
+
+		const auto listRect = QRect(outer.left(), outer.top(), sideW, outer.height());
+		const auto chatAllRect = QRect(listRect.right() + 1, outer.top(), chatW, outer.height());
+		const auto topBarRect = QRect(chatAllRect.left(), chatAllRect.top(), chatAllRect.width(), topH);
+		const auto composeRect = QRect(chatAllRect.left(), chatAllRect.bottom() - composeH + 1, chatAllRect.width(), composeH);
+		const auto chatAreaRect = QRect(
+			chatAllRect.left(),
+			topBarRect.bottom() + 1,
+			chatAllRect.width(),
+			std::max(40, composeRect.top() - topBarRect.bottom() - 1));
+		const auto notesRect = QRect(chatAllRect.right() + 1, outer.top(), notesW, outer.height());
+
+		// 1. Paint Chat List
+		p.fillRect(listRect, cChatList);
+		const auto rowH = 44;
+		const auto activeRowRect = QRect(listRect.left() + 6, listRect.top() + 36, listRect.width() - 12, rowH);
+		p.setPen(Qt::NoPen);
+		p.setBrush(cChatSel);
+		p.drawRoundedRect(activeRowRect, 8, 8);
+
+		// Mini search bar in chat list
+		p.setBrush(Blend(cChatList, IsDarkColor(cChatList) ? Qt::white : Qt::black, 0.08));
+		p.drawRoundedRect(QRect(listRect.left() + 8, listRect.top() + 8, listRect.width() - 16, 20), 9, 9);
+
+		// 3 mini chat rows
+		const auto drawRow = [&](int idx, const QString &name, const QString &msg, bool active, bool badge) {
+			const auto ry = listRect.top() + 36 + idx * (rowH + 4);
+			const auto avRect = QRect(listRect.left() + 12, ry + 8, 26, 26);
+			p.setBrush(active ? cAccent : Blend(cAccent, cSub, 0.45));
+			p.drawEllipse(avRect);
+			p.setFont(st::semiboldFont);
+			p.setPen(active ? (IsDarkColor(cChatSel) ? Qt::white : QColor(20, 24, 32)) : cText);
+			p.drawText(QRect(avRect.right() + 7, ry + 6, listRect.width() - 56, 16), name, style::al_left);
+			p.setFont(st::normalFont);
+			p.setPen(active ? Alpha(IsDarkColor(cChatSel) ? Qt::white : QColor(20, 24, 32), 190) : cSub);
+			p.drawText(QRect(avRect.right() + 7, ry + 22, listRect.width() - 56, 15), msg, style::al_left);
+			if (badge) {
+				const auto br = QRect(listRect.right() - 24, ry + 21, 14, 14);
+				p.setBrush(cAccent);
+				p.drawEllipse(br);
+			}
+		};
+		drawRow(0, _chatTitle.left(10), u"Liquid glass…"_q, true, false);
+		drawRow(1, u"Channel"_q, u"New update!"_q, false, true);
+		drawRow(2, u"Topics #1"_q, u"Design ideas"_q, false, false);
+
+		// 2. Paint Chat Background (REAL wallpaper + filters!)
+		const auto *activeBg = _previewGlobalOnly
+			? (s.globalBackground.active() ? &s.globalBackground : nullptr)
+			: ResolveBackground(_threadKey);
+
+		auto paintedWallpaper = false;
+		if (activeBg) {
+			p.save();
+			p.translate(chatAreaRect.topLeft());
+			paintedWallpaper = PaintBackgroundConfig(
+				p,
+				*activeBg,
+				this,
+				chatAreaRect.size(),
+				QRect(QPoint(), chatAreaRect.size()),
+				false);
+			p.restore();
+		}
+		if (!paintedWallpaper) {
+			auto bgGrad = QLinearGradient(chatAreaRect.topLeft(), chatAreaRect.bottomRight());
+			bgGrad.setColorAt(0.0, Blend(cWindow, cAccent, 0.16));
+			bgGrad.setColorAt(1.0, Blend(cWindow, Qt::black, IsDarkColor(cWindow) ? 0.35 : 0.08));
+			p.fillRect(chatAreaRect, bgGrad);
+		}
+
+		// Glass backdrop for bubbles
+		const auto &inStyle = s.bubbles.incoming;
+		const auto &outStyle = s.bubbles.unifyAll ? s.bubbles.incoming : s.bubbles.outgoing;
+		auto backdropIn = activeBg
+			? GlassBackdropForConfig(*activeBg, chatAreaRect.size(), inStyle.glassBlur)
+			: QPixmap();
+		auto backdropOut = activeBg
+			? GlassBackdropForConfig(*activeBg, chatAreaRect.size(), outStyle.glassBlur)
+			: QPixmap();
+
+		// Incoming & outgoing bubbles
+		const auto inRect = QRect(chatAreaRect.left() + 12, chatAreaRect.top() + 14, std::min(182, chatAreaRect.width() - 40), 48);
+		const auto outRect = QRect(
+			chatAreaRect.right() - 12 - std::min(176, chatAreaRect.width() - 40),
+			inRect.bottom() + 12,
+			std::min(176, chatAreaRect.width() - 40),
+			48);
+
+		auto roundIn = Ui::BubbleRounding{
+			Ui::BubbleCornerRounding::Large,
+			Ui::BubbleCornerRounding::Large,
+			Ui::BubbleCornerRounding::Tail,
+			Ui::BubbleCornerRounding::Large,
+		};
+		auto roundOut = Ui::BubbleRounding{
+			Ui::BubbleCornerRounding::Large,
+			Ui::BubbleCornerRounding::Large,
+			Ui::BubbleCornerRounding::Large,
+			Ui::BubbleCornerRounding::Tail,
+		};
+
+		const auto drawPreviewBubble = [&](
+				const QRect &r,
+				const Ui::BubbleRounding &rounding,
+				const BubbleStyle &bs,
+				const QColor &baseC,
+				const QColor &txtC,
+				bool outbg,
+				const QPixmap &backdrop,
+				const QString &line1,
+				const QString &line2) {
+			if (bs.mode == BubbleStyleMode::Default) {
+				p.setPen(Qt::NoPen);
+				p.setBrush(baseC);
+				p.drawRoundedRect(r, 14, 14);
+			} else {
+				const auto src = QRect(r.topLeft() - chatAreaRect.topLeft(), r.size())
+					.intersected(QRect(QPoint(), backdrop.size()));
+				PaintBubbleStyled(
+					p, r, rounding, bs, baseC, cAccent, outbg, false, true, backdrop, src);
+			}
+			p.setFont(st::normalFont);
+			p.setPen(txtC);
+			p.drawText(QRect(r.left() + 10, r.top() + 7, r.width() - 20, 18), line1, style::al_left);
+			p.setPen(Alpha(txtC, 180));
+			p.drawText(QRect(r.left() + 10, r.top() + 24, r.width() - 20, 16), line2, style::al_left);
+		};
+
+		drawPreviewBubble(
+			inRect, roundIn, inStyle, cInBubble, cInText, false, backdropIn,
+			u"Look at this glass ✨"_q, u"12:41"_q);
+		drawPreviewBubble(
+			outRect, roundOut, outStyle, cOutBubble, cOutText, true, backdropOut,
+			u"Click any element!"_q, u"12:42 ✓✓"_q);
+
+		// 3. Top bar & Compose bar
+		p.fillRect(topBarRect, cTopBar);
+		p.setFont(st::semiboldFont);
+		p.setPen(cText);
+		p.drawText(QRect(topBarRect.left() + 12, topBarRect.top(), topBarRect.width() - 48, topBarRect.height()),
+			_chatTitle, style::al_left);
+		const auto accentDotRect = QRect(topBarRect.right() - 26, topBarRect.top() + 9, 16, 16);
+		p.setPen(Qt::NoPen);
+		p.setBrush(cAccent);
+		p.drawEllipse(accentDotRect);
+
+		p.fillRect(composeRect, cCompose);
+		p.setPen(Qt::NoPen);
+		p.setBrush(Blend(cCompose, IsDarkColor(cCompose) ? Qt::white : Qt::black, 0.08));
+		p.drawRoundedRect(QRect(composeRect.left() + 10, composeRect.top() + 7, composeRect.width() - 46, 20), 10, 10);
+		p.setFont(st::normalFont);
+		p.setPen(cSub);
+		p.drawText(QRect(composeRect.left() + 18, composeRect.top() + 7, composeRect.width() - 60, 20), u"Message…"_q, style::al_left);
+		const auto sendBtnRect = QRect(composeRect.right() - 28, composeRect.top() + 6, 22, 22);
+		p.setBrush(cAccent);
+		p.drawEllipse(sendBtnRect);
+
+		// 4. Mini Notes Panel (with synced transparency / glass!)
+		const auto notesGlass = s.notes.transparent
+			&& (!s.notes.syncWithTheme || HasAnyTransparencyOrWallpaper());
+		if (notesGlass && activeBg) {
+			const auto nBackdrop = GlassBackdropForConfig(*activeBg, notesRect.size(), s.notes.glassBlur);
+			if (!nBackdrop.isNull()) {
+				p.drawPixmap(notesRect, nBackdrop);
+			}
+			const auto alpha = int(std::round(std::clamp(s.notes.opacity, 15, 100) * 2.55));
+			p.fillRect(notesRect, Alpha(cNotesBg, alpha));
+			// Top specular glaze
+			auto nGloss = QLinearGradient(notesRect.topLeft(), QPointF(notesRect.left(), notesRect.top() + 40));
+			nGloss.setColorAt(0.0, Alpha(Qt::white, IsDarkColor(cNotesBg) ? 28 : 75));
+			nGloss.setColorAt(1.0, QColor(255, 255, 255, 0));
+			p.fillRect(notesRect, nGloss);
+		} else {
+			p.fillRect(notesRect, cNotesBg);
+		}
+		p.setFont(st::semiboldFont);
+		p.setPen(cNotesAccent);
+		p.drawText(QRect(notesRect.left() + 10, notesRect.top() + 9, notesRect.width() - 16, 18), u"Notes"_q, style::al_left);
+		p.setFont(st::normalFont);
+		p.setPen(IsDarkColor(cNotesBg) ? QColor(235, 240, 250) : QColor(28, 32, 42));
+		p.drawText(QRect(notesRect.left() + 10, notesRect.top() + 34, notesRect.width() - 18, 16), u"# Today"_q, style::al_left);
+		p.setPen(Alpha(IsDarkColor(cNotesBg) ? Qt::white : Qt::black, 165));
+		p.drawText(QRect(notesRect.left() + 10, notesRect.top() + 54, notesRect.width() - 18, 16), u"• Glass UI"_q, style::al_left);
+		p.drawText(QRect(notesRect.left() + 10, notesRect.top() + 72, notesRect.width() - 18, 16), u"• Synced bg"_q, style::al_left);
+
+		// Dividers
+		p.fillRect(listRect.right(), outer.top(), 1, outer.height(), cDivider);
+		p.fillRect(chatAllRect.right(), outer.top(), 1, outer.height(), cDivider);
+		p.fillRect(topBarRect.left(), topBarRect.bottom(), topBarRect.width(), 1, cDivider);
+		p.fillRect(composeRect.left(), composeRect.top(), composeRect.width(), 1, cDivider);
+
+		// Rebuild hit zones (specific zones first!)
+		_zones = {
+			{ ThemeElement::OutgoingBubble, outRect, u"Outgoing Bubble"_q },
+			{ ThemeElement::IncomingBubble, inRect, u"Incoming Bubble"_q },
+			{ ThemeElement::Accent, sendBtnRect, u"Accent Color"_q },
+			{ ThemeElement::Accent, accentDotRect, u"Accent Color"_q },
+			{ ThemeElement::ChatListSelected, activeRowRect, u"Active Chat"_q },
+			{ ThemeElement::TopBarBg, topBarRect, u"Top Header Bar"_q },
+			{ ThemeElement::ComposeBarBg, composeRect, u"Compose Bar"_q },
+			{ ThemeElement::NotesAccent, QRect(notesRect.left(), notesRect.top(), notesRect.width(), 30), u"Notes Accent"_q },
+			{ ThemeElement::NotesBg, notesRect, u"Notes Surface"_q },
+			{ ThemeElement::ChatListBg, listRect, u"Chat List"_q },
+			{ ThemeElement::WindowBg, chatAreaRect, u"Window / Chat Background"_q },
+		};
+
+		// Highlight selected & hovered zone
+		const auto drawOutline = [&](const QRect &r, const QColor &c, bool dashed) {
+			auto pen = QPen(c, 2.0);
+			if (dashed) {
+				pen.setStyle(Qt::DashLine);
+			}
+			p.setPen(pen);
+			p.setBrush(Qt::NoBrush);
+			p.drawRoundedRect(QRectF(r).adjusted(1, 1, -1, -1), 8.0, 8.0);
+		};
+		for (const auto &z : _zones) {
+			if (z.element == _selected) {
+				drawOutline(z.rect, cAccent, false);
+				break;
+			}
+		}
+		if (_hoveredZone >= 0 && _hoveredZone < int(_zones.size())) {
+			const auto &hz = _zones[_hoveredZone];
+			drawOutline(hz.rect, Alpha(Qt::white, 220), true);
+			// Floating tooltip pill
+			const auto tip = u"Click: "_q + hz.label;
+			const auto tw = st::normalFont->width(tip) + 18;
+			const auto th = 22;
+			const auto tx = std::clamp(hz.rect.center().x() - tw / 2, outer.left() + 8, outer.right() - tw - 8);
+			const auto ty = std::max(outer.top() + 6, hz.rect.top() - th - 4);
+			const auto tr = QRect(tx, ty, tw, th);
+			p.setPen(QPen(Alpha(Qt::white, 110), 1.0));
+			p.setBrush(QColor(14, 18, 26, 220));
+			p.drawRoundedRect(tr, 8, 8);
+			p.setFont(st::normalFont);
+			p.setPen(Qt::white);
+			p.drawText(tr, tip, style::al_center);
+		}
+
+		p.restore();
+
+		// Outer crisp frame border
+		p.setPen(QPen(Alpha(cDivider, 180), 1.2));
+		p.setBrush(Qt::NoBrush);
+		p.drawRoundedRect(QRectF(outer).adjusted(0.5, 0.5, -0.5, -0.5), 14.0, 14.0);
+	}
+
+	void mouseMoveEvent(QMouseEvent *e) override {
+		auto hit = -1;
+		for (auto i = 0; i != int(_zones.size()); ++i) {
+			if (_zones[i].rect.contains(e->pos())) {
+				hit = i;
+				break;
+			}
+		}
+		if (hit != _hoveredZone) {
+			_hoveredZone = hit;
+			update();
+		}
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		if (e->button() != Qt::LeftButton) {
+			return;
+		}
+		for (const auto &z : _zones) {
+			if (z.rect.contains(e->pos())) {
+				_selected = z.element;
+				update();
+				if (_onPick) {
+					_onPick(z.element);
+				}
+				return;
+			}
+		}
+	}
+
+	void leaveEventHook(QEvent *) override {
+		_hoveredZone = -1;
+		update();
+	}
+
+private:
+	ThreadKey _threadKey;
+	QString _chatTitle;
+	Fn<void(ThemeElement)> _onPick;
+	std::vector<HitZone> _zones;
+	ThemeElement _selected = ThemeElement::OutgoingBubble;
+	bool _previewGlobalOnly = false;
+	int _hoveredZone = -1;
+};
+
+} // namespace
+
+void ShowCustomizerBox(
+		not_null<Window::SessionController*> controller,
+		ThreadKey initialThread,
+		QString initialTitle) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setWidth(kCustomizerWidth);
+		box->setTitle(rpl::single(initialThread.empty()
+			? u"Appearance & Liquid Glass"_q
+			: u"Customize: %1"_q.arg(initialTitle.isEmpty() ? initialThread.id() : initialTitle)));
+
+		struct UiState {
+			QString activeTab = u"backgrounds"_q;
+			bool scopePerThread = false;
+			QString bubbleTarget = u"all"_q;
+			ThemeElement selectedElement = ThemeElement::Accent;
+			LivePreviewWidget *preview = nullptr;
+			ChipStrip *tabStrip = nullptr;
+			Ui::VerticalLayout *bodyHost = nullptr;
+			Fn<void()> rebuildBody;
+		};
+		const auto st = box->lifetime().make_state<UiState>();
+		st->scopePerThread = !initialThread.empty();
+
+		const auto content = box->verticalLayout();
+
+		// 1. Live Interactive Mini-Telegram Preview (pinned at top)
+		st->preview = content->add(object_ptr<LivePreviewWidget>(
+			content,
+			initialThread,
+			initialTitle,
+			[=](ThemeElement el) {
+				st->selectedElement = el;
+				if (st->activeTab != u"colors"_q) {
+					st->activeTab = u"colors"_q;
+					if (st->tabStrip) {
+						st->tabStrip->setSelected(u"colors"_q);
+					}
+				}
+				if (st->rebuildBody) {
+					st->rebuildBody();
+				}
+			}));
+		st->preview->setPreviewScopeGlobal(!st->scopePerThread);
+
+		// 2. Main Tab Strip
+		st->tabStrip = content->add(object_ptr<ChipStrip>(
+			content,
+			std::vector<ChipItem>{
+				{ u"backgrounds"_q, u"Backgrounds"_q, std::nullopt },
+				{ u"messages"_q, u"Messages & Glass"_q, std::nullopt },
+				{ u"colors"_q, u"Colors & Presets"_q, std::nullopt },
+				{ u"notes"_q, u"Notes"_q, std::nullopt },
+			},
+			st->activeTab,
+			[=](QString tab) {
+				st->activeTab = std::move(tab);
+				if (st->rebuildBody) {
+					st->rebuildBody();
+				}
+			},
+			false));
+
+		Ui::AddDivider(content);
+		st->bodyHost = content->add(object_ptr<Ui::VerticalLayout>(content));
+
+		const auto refreshAll = [=](bool applyPal = false) {
+			NotifyChanged(applyPal);
+			if (st->preview) {
+				st->preview->update();
+			}
+		};
+
+		const auto activeBgPtr = [=]() -> BackgroundConfig & {
+			auto &cur = Current();
+			if (st->scopePerThread && !initialThread.empty()) {
+				return cur.threadBackgrounds[initialThread.id()];
+			}
+			return cur.globalBackground;
+		};
+
+		const auto activeBubblePtr = [=]() -> BubbleStyle & {
+			auto &b = Current().bubbles;
+			if (st->bubbleTarget == u"outgoing"_q) {
+				return b.outgoing;
+			} else if (st->bubbleTarget == u"channel"_q) {
+				return b.channel;
+			}
+			return b.incoming;
+		};
+
+		st->rebuildBody = [=] {
+			while (st->bodyHost->count() > 0) {
+				delete st->bodyHost->widgetAt(0);
+			}
+			const auto host = st->bodyHost;
+
+			// ================================================================
+			// TAB 1: BACKGROUNDS (Static / GIF / Video + Filters + Per-Thread)
+			// ================================================================
+			if (st->activeTab == u"backgrounds"_q) {
+				if (!initialThread.empty()) {
+					const auto threadDesc = initialThread.hasTopic()
+						? u"This Topic (%1)"_q.arg(initialTitle.isEmpty() ? initialThread.id() : initialTitle)
+						: u"This Chat (%1)"_q.arg(initialTitle.isEmpty() ? initialThread.id() : initialTitle);
+					host->add(object_ptr<ChipStrip>(
+						host,
+						std::vector<ChipItem>{
+							{ u"thread"_q, threadDesc, std::nullopt },
+							{ u"global"_q, u"Global (All Chats)"_q, std::nullopt },
+						},
+						st->scopePerThread ? u"thread"_q : u"global"_q,
+						[=](QString sc) {
+							st->scopePerThread = (sc == u"thread"_q);
+							if (st->preview) {
+								st->preview->setPreviewScopeGlobal(!st->scopePerThread);
+							}
+							st->rebuildBody();
+						}));
+				}
+
+				auto &bg = activeBgPtr();
+				const auto statusText = bg.active()
+					? u"%1 (%2)"_q
+						.arg(QFileInfo(bg.path).fileName())
+						.arg(bg.type == BackgroundType::Video
+							? u"Video"_q
+							: (bg.type == BackgroundType::Gif ? u"GIF / Animated"_q : u"Image"_q))
+					: u"No custom background set (using default)"_q;
+				Ui::AddSubsectionTitle(host, rpl::single(statusText));
+
+				host->add(object_ptr<ChipStrip>(
+					host,
+					std::vector<ChipItem>{
+						{ u"pick"_q, u"Choose Image / GIF / Video…"_q, std::nullopt },
+						{ u"clear"_q, u"Clear Background"_q, std::nullopt },
+						{ u"pause"_q, bg.paused ? u"Resume Animation"_q : u"Pause Animation"_q, std::nullopt },
+					},
+					QString(),
+					[=](QString act) {
+						if (act == u"pick"_q) {
+							const auto file = QFileDialog::getOpenFileName(
+								box->window(),
+								u"Choose Background (Image, GIF, Video)"_q,
+								QString(),
+								u"Media (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.mp4 *.webm *.mov *.mkv *.m4v);;All Files (*)"_q);
+							if (!file.isEmpty()) {
+								const auto imported = ImportBackgroundFile(file);
+								if (!imported.isEmpty()) {
+									auto &target = activeBgPtr();
+									target.path = imported;
+									target.type = DetectBackgroundType(imported);
+									target.paused = false;
+									if (st->scopePerThread && !initialThread.empty() && !initialTitle.isEmpty()) {
+										Current().threadLabels[initialThread.id()] = initialTitle;
+									}
+									refreshAll(false);
+									st->rebuildBody();
+								}
+							}
+						} else if (act == u"clear"_q) {
+							if (st->scopePerThread && !initialThread.empty()) {
+								Current().threadBackgrounds.erase(initialThread.id());
+								Current().threadLabels.erase(initialThread.id());
+							} else {
+								Current().globalBackground = BackgroundConfig();
+							}
+							refreshAll(false);
+							st->rebuildBody();
+						} else if (act == u"pause"_q) {
+							auto &target = activeBgPtr();
+							target.paused = !target.paused;
+							refreshAll(false);
+							st->rebuildBody();
+						}
+					}));
+
+				// Fit mode
+				host->add(object_ptr<ChipStrip>(
+					host,
+					std::vector<ChipItem>{
+						{ u"0"_q, u"Fit: Cover"_q, std::nullopt },
+						{ u"1"_q, u"Fit: Contain"_q, std::nullopt },
+						{ u"2"_q, u"Fit: Tile"_q, std::nullopt },
+					},
+					QString::number(int(bg.fit)),
+					[=](QString v) {
+						activeBgPtr().fit = BackgroundFit(v.toInt());
+						refreshAll(false);
+					}));
+
+				// Filter sliders
+				host->add(object_ptr<SliderRow>(
+					host, u"Brightness"_q, -100, 100, bg.brightness,
+					[](int v) { return u"%1%2"_q.arg(v > 0 ? u"+"_q : QString()).arg(v); },
+					[=](int v) { activeBgPtr().brightness = v; refreshAll(false); }));
+
+				host->add(object_ptr<SliderRow>(
+					host, u"Contrast"_q, -100, 100, bg.contrast,
+					[](int v) { return u"%1%2"_q.arg(v > 0 ? u"+"_q : QString()).arg(v); },
+					[=](int v) { activeBgPtr().contrast = v; refreshAll(false); }));
+
+				host->add(object_ptr<SliderRow>(
+					host, u"Saturation"_q, -100, 100, bg.saturation,
+					[](int v) { return u"%1%2"_q.arg(v > 0 ? u"+"_q : QString()).arg(v); },
+					[=](int v) { activeBgPtr().saturation = v; refreshAll(false); }));
+
+				host->add(object_ptr<SliderRow>(
+					host, u"Blur"_q, 0, 60, bg.blur,
+					[](int v) { return u"%1 px"_q.arg(v); },
+					[=](int v) { activeBgPtr().blur = v; refreshAll(false); }));
+
+				host->add(object_ptr<SliderRow>(
+					host, u"Glow / Bloom"_q, 0, 100, bg.glow,
+					[](int v) { return u"%1%"_q.arg(v); },
+					[=](int v) { activeBgPtr().glow = v; refreshAll(false); }));
+
+				host->add(object_ptr<SliderRow>(
+					host, u"Vignette"_q, 0, 100, bg.vignette,
+					[](int v) { return u"%1%"_q.arg(v); },
+					[=](int v) { activeBgPtr().vignette = v; refreshAll(false); }));
+
+				host->add(object_ptr<SliderRow>(
+					host, u"Tint Overlay Opacity"_q, 0, 100, bg.tintOpacity,
+					[](int v) { return u"%1%"_q.arg(v); },
+					[=](int v) { activeBgPtr().tintOpacity = v; refreshAll(false); }));
+
+				host->add(object_ptr<ColorSwatchRow>(
+					host, u"Tint Color"_q, bg.tintColor, false,
+					[=](QColor c) { activeBgPtr().tintColor = c; refreshAll(false); }));
+
+				if (bg.type == BackgroundType::Gif || bg.type == BackgroundType::Video) {
+					host->add(object_ptr<SliderRow>(
+						host, u"Playback Speed"_q, 25, 200, int(std::round(bg.speed * 100.0)),
+						[](int v) { return u"%1x"_q.arg(v / 100.0, 0, 'f', 2); },
+						[=](int v) { activeBgPtr().speed = v / 100.0; refreshAll(false); }));
+				}
+
+				// List existing per-chat / per-topic custom overrides
+				if (!Current().threadBackgrounds.empty()) {
+					Ui::AddDivider(host);
+					Ui::AddSubsectionTitle(host, rpl::single(u"Custom Chat / Topic Backgrounds"_q));
+					auto overrideChips = std::vector<ChipItem>();
+					for (const auto &[tid, tbg] : Current().threadBackgrounds) {
+						if (!tbg.active()) {
+							continue;
+						}
+						const auto lit = Current().threadLabels.find(tid);
+						const auto name = (lit != end(Current().threadLabels) && !lit->second.isEmpty())
+							? lit->second
+							: tid;
+						overrideChips.push_back({ tid, u"× "_q + name, std::nullopt });
+					}
+					host->add(object_ptr<ChipStrip>(
+						host,
+						std::move(overrideChips),
+						QString(),
+						[=](QString tid) {
+							Current().threadBackgrounds.erase(tid);
+							Current().threadLabels.erase(tid);
+							refreshAll(false);
+							st->rebuildBody();
+						}));
+				}
+			}
+
+			// ================================================================
+			// TAB 2: MESSAGES & LIQUID GLASS
+			// ================================================================
+			else if (st->activeTab == u"messages"_q) {
+				auto &bubbles = Current().bubbles;
+				if (bubbles.unifyAll && st->bubbleTarget != u"all"_q) {
+					st->bubbleTarget = u"all"_q;
+				}
+				host->add(object_ptr<ChipStrip>(
+					host,
+					std::vector<ChipItem>{
+						{ u"all"_q, u"All Messages (Unified)"_q, std::nullopt },
+						{ u"incoming"_q, u"Incoming"_q, std::nullopt },
+						{ u"outgoing"_q, u"Outgoing"_q, std::nullopt },
+						{ u"channel"_q, u"Channels"_q, std::nullopt },
+					},
+					bubbles.unifyAll ? u"all"_q : st->bubbleTarget,
+					[=](QString t) {
+						st->bubbleTarget = t;
+						Current().bubbles.unifyAll = (t == u"all"_q);
+						refreshAll(false);
+						st->rebuildBody();
+					}));
+
+				auto &bs = activeBubblePtr();
+				Ui::AddSubsectionTitle(host, rpl::single(u"Bubble Visual Style"_q));
+				host->add(object_ptr<ChipStrip>(
+					host,
+					std::vector<ChipItem>{
+						{ u"0"_q, BubbleModeName(BubbleStyleMode::Default), std::nullopt },
+						{ u"1"_q, BubbleModeName(BubbleStyleMode::LiquidGlass), std::nullopt },
+						{ u"2"_q, BubbleModeName(BubbleStyleMode::FrostedGlass), std::nullopt },
+						{ u"3"_q, BubbleModeName(BubbleStyleMode::OutlineNeon), std::nullopt },
+						{ u"4"_q, BubbleModeName(BubbleStyleMode::GradientGlow), std::nullopt },
+						{ u"5"_q, BubbleModeName(BubbleStyleMode::SolidCustom), std::nullopt },
+					},
+					QString::number(int(bs.mode)),
+					[=](QString v) {
+						activeBubblePtr().mode = BubbleStyleMode(v.toInt());
+						refreshAll(false);
+						st->rebuildBody();
+					}));
+
+				if (bs.mode != BubbleStyleMode::Default) {
+					host->add(object_ptr<SliderRow>(
+						host, u"Bubble Opacity"_q, 10, 100, bs.opacity,
+						[](int v) { return u"%1%"_q.arg(v); },
+						[=](int v) { activeBubblePtr().opacity = v; refreshAll(false); }));
+
+					host->add(object_ptr<SliderRow>(
+						host, u"Corner Radius"_q, 0, 24, bs.radius,
+						[](int v) { return u"%1 px"_q.arg(v); },
+						[=](int v) { activeBubblePtr().radius = v; refreshAll(false); }));
+
+					host->add(object_ptr<SliderRow>(
+						host, u"Glass Frost Blur"_q, 0, 100, bs.glassBlur,
+						[](int v) { return u"%1%"_q.arg(v); },
+						[=](int v) { activeBubblePtr().glassBlur = v; refreshAll(false); }));
+
+					host->add(object_ptr<SliderRow>(
+						host, u"Specular Highlight"_q, 0, 100, bs.specular,
+						[](int v) { return u"%1%"_q.arg(v); },
+						[=](int v) { activeBubblePtr().specular = v; refreshAll(false); }));
+
+					host->add(object_ptr<SliderRow>(
+						host, u"Glass / Neon Border Width"_q, 0, 3, bs.borderWidth,
+						[](int v) { return u"%1 px"_q.arg(v); },
+						[=](int v) { activeBubblePtr().borderWidth = v; refreshAll(false); }));
+
+					host->add(object_ptr<SliderRow>(
+						host, u"Shadow / Glow Intensity"_q, 0, 100, bs.shadow,
+						[](int v) { return u"%1%"_q.arg(v); },
+						[=](int v) { activeBubblePtr().shadow = v; refreshAll(false); }));
+
+					const auto customColBtn = host->add(
+						object_ptr<Ui::SettingsButton>(
+							host,
+							rpl::single(u"Use Custom Bubble Colors"_q),
+							st::settingsButtonNoIcon));
+					customColBtn->toggleOn(rpl::single(bs.useCustomColors));
+					customColBtn->toggledChanges(
+					) | rpl::on_next([=](bool on) {
+						activeBubblePtr().useCustomColors = on;
+						refreshAll(false);
+						st->rebuildBody();
+					}, customColBtn->lifetime());
+
+					if (bs.useCustomColors) {
+						host->add(object_ptr<ColorSwatchRow>(
+							host, u"Primary Fill Color"_q, bs.fillColor1, false,
+							[=](QColor c) { activeBubblePtr().fillColor1 = c; refreshAll(false); }));
+						host->add(object_ptr<ColorSwatchRow>(
+							host, u"Secondary / Gradient Color"_q, bs.fillColor2, false,
+							[=](QColor c) { activeBubblePtr().fillColor2 = c; refreshAll(false); }));
+						host->add(object_ptr<ColorSwatchRow>(
+							host, u"Border / Neon Color"_q, bs.borderColor, true,
+							[=](QColor c) { activeBubblePtr().borderColor = c; refreshAll(false); }));
+					}
+				}
+			}
+
+			// ================================================================
+			// TAB 3: COLORS & PRESETS (Click-to-Paint Visual Theme Studio)
+			// ================================================================
+			else if (st->activeTab == u"colors"_q) {
+				Ui::AddSubsectionTitle(host, rpl::single(u"Curated Styles (One-Click)"_q));
+				auto presetChips = std::vector<ChipItem>();
+				for (const auto &pr : BuiltInPresets()) {
+					presetChips.push_back({ pr.id, pr.name, pr.palette.accent });
+				}
+				host->add(object_ptr<ChipStrip>(
+					host,
+					std::move(presetChips),
+					Current().palette.activePreset,
+					[=](QString pid) {
+						ApplyPreset(pid);
+						if (st->preview) {
+							st->preview->update();
+						}
+						st->rebuildBody();
+					}));
+
+				auto &pal = Current().palette;
+				const auto enablePal = host->add(
+					object_ptr<Ui::SettingsButton>(
+						host,
+						rpl::single(u"Enable Custom Color Palette"_q),
+						st::settingsButtonNoIcon));
+				enablePal->toggleOn(rpl::single(pal.enabled));
+				enablePal->toggledChanges(
+				) | rpl::on_next([=](bool on) {
+					Current().palette.enabled = on;
+					if (on) {
+						refreshAll(true);
+					} else {
+						Window::Theme::ResetToSomeDefault();
+						refreshAll(false);
+					}
+					st->rebuildBody();
+				}, enablePal->lifetime());
+
+				Ui::AddSubsectionTitle(host, rpl::single(u"Pick Any Element (or click preview above)"_q));
+				auto elChips = std::vector<ChipItem>();
+				for (auto i = 0; i != int(ThemeElement::Count); ++i) {
+					const auto el = ThemeElement(i);
+					elChips.push_back({
+						QString::number(i),
+						ElementName(el),
+						Current().palette.colorOf(el),
+					});
+				}
+				host->add(object_ptr<ChipStrip>(
+					host,
+					std::move(elChips),
+					QString::number(int(st->selectedElement)),
+					[=](QString idx) {
+						st->selectedElement = ThemeElement(idx.toInt());
+						if (st->preview) {
+							st->preview->setSelectedElement(st->selectedElement);
+						}
+						st->rebuildBody();
+					}));
+
+				const auto curEl = st->selectedElement;
+				const auto curColor = Current().palette.colorOf(curEl);
+				const auto setElColor = [=](const QColor &c) {
+					auto &p = Current().palette;
+					p.enabled = true;
+					p.activePreset = u"Custom"_q;
+					p.setColorOf(curEl, c);
+					if (curEl == ThemeElement::WindowBg) {
+						p.dark = IsDarkColor(c);
+					}
+					refreshAll(true);
+				};
+
+				host->add(object_ptr<ColorSwatchRow>(
+					host,
+					u"Color: "_q + ElementName(curEl),
+					curColor,
+					false,
+					[=](QColor c) {
+						setElColor(c);
+						st->rebuildBody();
+					}));
+
+				int h = 0, sVal = 0, lVal = 0;
+				curColor.getHsl(&h, &sVal, &lVal);
+				if (h < 0) {
+					h = 0;
+				}
+				host->add(object_ptr<SliderRow>(
+					host, u"Hue"_q, 0, 359, h,
+					[](int v) { return u"%1°"_q.arg(v); },
+					[=](int nh) {
+						auto c = Current().palette.colorOf(curEl);
+						int oh = 0, os = 0, ol = 0;
+						c.getHsl(&oh, &os, &ol);
+						c.setHsl(nh, std::max(os, 12), ol);
+						setElColor(c);
+					}));
+				host->add(object_ptr<SliderRow>(
+					host, u"Saturation"_q, 0, 255, sVal,
+					[](int v) { return u"%1%"_q.arg(int(std::round(v * 100.0 / 255.0))); },
+					[=](int ns) {
+						auto c = Current().palette.colorOf(curEl);
+						int oh = 0, os = 0, ol = 0;
+						c.getHsl(&oh, &os, &ol);
+						c.setHsl(std::max(oh, 0), ns, ol);
+						setElColor(c);
+					}));
+				host->add(object_ptr<SliderRow>(
+					host, u"Lightness"_q, 0, 255, lVal,
+					[](int v) { return u"%1%"_q.arg(int(std::round(v * 100.0 / 255.0))); },
+					[=](int nl) {
+						auto c = Current().palette.colorOf(curEl);
+						int oh = 0, os = 0, ol = 0;
+						c.getHsl(&oh, &os, &ol);
+						c.setHsl(std::max(oh, 0), os, nl);
+						setElColor(c);
+					}));
+
+				Ui::AddDivider(host);
+				host->add(object_ptr<ChipStrip>(
+					host,
+					std::vector<ChipItem>{
+						{ u"export"_q, u"Export .xotheme…"_q, std::nullopt },
+						{ u"import"_q, u"Import .xotheme…"_q, std::nullopt },
+						{ u"reset"_q, u"Reset Everything"_q, std::nullopt },
+					},
+					QString(),
+					[=](QString act) {
+						if (act == u"export"_q) {
+							const auto p = QFileDialog::getSaveFileName(
+								box->window(),
+								u"Export xogram Theme"_q,
+								u"my_style.xotheme"_q,
+								u"xogram Theme (*.xotheme *.json)"_q);
+							if (!p.isEmpty()) {
+								QString err;
+								if (ExportThemeFile(p, &err)) {
+									Ui::Toast::Show(u"Theme exported"_q);
+								} else {
+									Ui::Toast::Show(err);
+								}
+							}
+						} else if (act == u"import"_q) {
+							const auto p = QFileDialog::getOpenFileName(
+								box->window(),
+								u"Import xogram Theme"_q,
+								QString(),
+								u"xogram Theme (*.xotheme *.json)"_q);
+							if (!p.isEmpty()) {
+								QString err;
+								if (ImportThemeFile(p, &err)) {
+									Ui::Toast::Show(u"Theme imported"_q);
+									if (st->preview) {
+										st->preview->update();
+									}
+									st->rebuildBody();
+								} else {
+									Ui::Toast::Show(err);
+								}
+							}
+						} else if (act == u"reset"_q) {
+							ResetToDefault();
+							if (st->preview) {
+								st->preview->update();
+							}
+							st->rebuildBody();
+							Ui::Toast::Show(u"Reset to default appearance"_q);
+						}
+					}));
+			}
+
+			// ================================================================
+			// TAB 4: NOTES TRANSPARENCY & STYLE SYNC
+			// ================================================================
+			else if (st->activeTab == u"notes"_q) {
+				auto &n = Current().notes;
+				const auto syncBtn = host->add(
+					object_ptr<Ui::SettingsButton>(
+						host,
+						rpl::single(u"Sync Notes style with app theme & glass"_q),
+						st::settingsButtonNoIcon));
+				syncBtn->toggleOn(rpl::single(n.syncWithTheme));
+				syncBtn->toggledChanges(
+				) | rpl::on_next([=](bool on) {
+					Current().notes.syncWithTheme = on;
+					refreshAll(false);
+					st->rebuildBody();
+				}, syncBtn->lifetime());
+
+				const auto transBtn = host->add(
+					object_ptr<Ui::SettingsButton>(
+						host,
+						rpl::single(u"Translucent glass Notes background"_q),
+						st::settingsButtonNoIcon));
+				transBtn->toggleOn(rpl::single(n.transparent));
+				transBtn->toggledChanges(
+				) | rpl::on_next([=](bool on) {
+					Current().notes.transparent = on;
+					refreshAll(false);
+					st->rebuildBody();
+				}, transBtn->lifetime());
+
+				host->add(object_ptr<SliderRow>(
+					host, u"Notes Surface Opacity"_q, 15, 100, n.opacity,
+					[](int v) { return u"%1%"_q.arg(v); },
+					[=](int v) { Current().notes.opacity = v; refreshAll(false); }));
+
+				host->add(object_ptr<SliderRow>(
+					host, u"Notes Sidebar Opacity"_q, 15, 100, n.sidebarOpacity,
+					[](int v) { return u"%1%"_q.arg(v); },
+					[=](int v) { Current().notes.sidebarOpacity = v; refreshAll(false); }));
+
+				host->add(object_ptr<SliderRow>(
+					host, u"Notes Glass Blur"_q, 0, 100, n.glassBlur,
+					[](int v) { return u"%1%"_q.arg(v); },
+					[=](int v) { Current().notes.glassBlur = v; refreshAll(false); }));
+
+				const auto customNotesBtn = host->add(
+					object_ptr<Ui::SettingsButton>(
+						host,
+						rpl::single(u"Custom Notes Colors (override sync)"_q),
+						st::settingsButtonNoIcon));
+				customNotesBtn->toggleOn(rpl::single(n.customColors));
+				customNotesBtn->toggledChanges(
+				) | rpl::on_next([=](bool on) {
+					Current().notes.customColors = on;
+					refreshAll(false);
+					st->rebuildBody();
+				}, customNotesBtn->lifetime());
+
+				if (n.customColors) {
+					host->add(object_ptr<ColorSwatchRow>(
+						host, u"Notes Surface Color"_q, n.surfaceColor, false,
+						[=](QColor c) { Current().notes.surfaceColor = c; refreshAll(false); }));
+					host->add(object_ptr<ColorSwatchRow>(
+						host, u"Notes Sidebar Color"_q, n.sidebarColor, false,
+						[=](QColor c) { Current().notes.sidebarColor = c; refreshAll(false); }));
+					host->add(object_ptr<ColorSwatchRow>(
+						host, u"Notes Accent Color"_q, n.accentColor, false,
+						[=](QColor c) { Current().notes.accentColor = c; refreshAll(false); }));
+					host->add(object_ptr<ColorSwatchRow>(
+						host, u"Notes Text Color"_q, n.textColor, false,
+						[=](QColor c) { Current().notes.textColor = c; refreshAll(false); }));
+				}
+			}
+
+			host->resizeToWidth(box->width());
+		};
+
+		st->rebuildBody();
+
+		box->addButton(rpl::single(u"Done"_q), [=] {
+			SaveNow();
+			box->closeBox();
+		});
+	}));
+}
+
+} // namespace Xogram::Appearance

@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/history_inner_widget.h"
 
+#include "xogram/appearance/appearance_background.h" // xogram: appearance
+
 #include "api/api_attached_stickers.h"
 #include "api/api_polls.h"
 #include "api/api_stickers_creator.h"
@@ -1513,6 +1515,20 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 	}
 
 	Painter p(this);
+	// xogram: appearance (thread context & viewport offset for Liquid Glass bubbles)
+	const auto xogramOrigin = _widget
+		? mapTo(_widget, QPoint(0, 0))
+		: QPoint(0, 0);
+	const auto xogramScope = Xogram::Appearance::ThreadPaintScope(
+		{
+			.peerId = _peer ? _peer->id.value : 0,
+			.topicRootId = 0,
+			.isChannel = _peer ? _peer->isBroadcast() : false,
+		},
+		QSize(
+			_widget ? _widget->width() : width(),
+			_controller->content()->height()),
+		xogramOrigin);
 	auto clip = e->rect();
 
 	auto context = preparePaintContext(clip);

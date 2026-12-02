@@ -172,6 +172,14 @@ set(xogram_files
         xogram/media/link_download.h
         xogram/media/send_as.cpp
         xogram/media/send_as.h
+        xogram/appearance/appearance_background.cpp
+        xogram/appearance/appearance_background.h
+        xogram/appearance/appearance_bubbles.cpp
+        xogram/appearance/appearance_bubbles.h
+        xogram/appearance/appearance_customizer.cpp
+        xogram/appearance/appearance_customizer.h
+        xogram/appearance/appearance_settings.cpp
+        xogram/appearance/appearance_settings.h
         xogram/net/ws_bridge.cpp
         xogram/net/ws_bridge.h
         xogram/net/ws_bridge_box.cpp

@@ -1,0 +1,196 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+#pragma once
+
+#include <QtGui/QColor>
+#include <QtCore/QString>
+#include <map>
+#include <vector>
+
+namespace Xogram::Appearance {
+
+struct ThreadKey {
+	uint64 peerId = 0;
+	int64 topicRootId = 0;
+	bool isChannel = false;
+
+	[[nodiscard]] bool empty() const {
+		return peerId == 0;
+	}
+	[[nodiscard]] bool hasTopic() const {
+		return peerId != 0 && topicRootId != 0;
+	}
+	[[nodiscard]] QString id() const;
+	[[nodiscard]] QString peerOnlyId() const;
+
+	friend bool operator==(const ThreadKey &, const ThreadKey &) = default;
+};
+
+enum class BackgroundType {
+	None,
+	Image,
+	Gif,
+	Video,
+};
+
+enum class BackgroundFit {
+	Cover,
+	Contain,
+	Tile,
+};
+
+struct BackgroundConfig {
+	BackgroundType type = BackgroundType::None;
+	QString path;
+	BackgroundFit fit = BackgroundFit::Cover;
+	int brightness = 0;    // -100..100
+	int contrast = 0;      // -100..100
+	int saturation = 0;    // -100..100
+	int blur = 0;          // 0..60
+	int glow = 0;          // 0..100
+	int vignette = 0;      // 0..100
+	QColor tintColor = QColor(0, 0, 0);
+	int tintOpacity = 0;   // 0..100
+	double speed = 1.0;    // 0.25..2.0
+	bool paused = false;
+
+	[[nodiscard]] bool active() const {
+		return (type != BackgroundType::None) && !path.isEmpty();
+	}
+	[[nodiscard]] uint64 filterHash() const;
+};
+
+enum class BubbleStyleMode {
+	Default,
+	LiquidGlass,
+	FrostedGlass,
+	OutlineNeon,
+	GradientGlow,
+	SolidCustom,
+};
+
+struct BubbleStyle {
+	BubbleStyleMode mode = BubbleStyleMode::Default;
+	int opacity = 78;       // 10..100
+	int radius = 16;        // 0..24
+	int glassBlur = 75;     // 0..100
+	int specular = 70;      // 0..100
+	int borderWidth = 1;    // 0..3
+	int shadow = 45;        // 0..100
+	bool useCustomColors = false;
+	QColor fillColor1 = QColor(30, 38, 54);
+	QColor fillColor2 = QColor(42, 72, 118);
+	QColor borderColor = QColor(255, 255, 255, 110);
+};
+
+struct BubbleSettings {
+	bool unifyAll = true;
+	BubbleStyle incoming;
+	BubbleStyle outgoing;
+	BubbleStyle channel;
+
+	BubbleSettings();
+};
+
+enum class ThemeElement {
+	WindowBg,
+	ChatListBg,
+	ChatListSelected,
+	TopBarBg,
+	ComposeBarBg,
+	PrimaryText,
+	SecondaryText,
+	Accent,
+	IncomingBubble,
+	OutgoingBubble,
+	IncomingText,
+	OutgoingText,
+	Divider,
+	ButtonBg,
+	NotesBg,
+	NotesAccent,
+	Count,
+};
+
+struct PaletteConfig {
+	bool enabled = false;
+	QString activePreset = u"Default"_q;
+	bool dark = true;
+
+	QColor windowBg = QColor(0x16, 0x1b, 0x24);
+	QColor chatListBg = QColor(0x12, 0x16, 0x1e);
+	QColor chatListSelected = QColor(0x25, 0x3b, 0x5c);
+	QColor topBarBg = QColor(0x15, 0x1a, 0x23);
+	QColor composeBarBg = QColor(0x15, 0x1a, 0x23);
+	QColor primaryText = QColor(0xf0, 0xf4, 0xfc);
+	QColor secondaryText = QColor(0x8e, 0x9b, 0xb0);
+	QColor accent = QColor(0x4f, 0xa8, 0xff);
+	QColor incomingBubble = QColor(0x1f, 0x27, 0x36);
+	QColor outgoingBubble = QColor(0x26, 0x4c, 0x7a);
+	QColor incomingText = QColor(0xf2, 0xf5, 0xfc);
+	QColor outgoingText = QColor(0xff, 0xff, 0xff);
+	QColor divider = QColor(0x28, 0x32, 0x44);
+	QColor buttonBg = QColor(0x3a, 0x86, 0xe8);
+	QColor notesBg = QColor(0x16, 0x1b, 0x24);
+	QColor notesAccent = QColor(0x4f, 0xa8, 0xff);
+
+	[[nodiscard]] QColor colorOf(ThemeElement el) const;
+	void setColorOf(ThemeElement el, const QColor &c);
+};
+
+struct NotesAppearance {
+	bool syncWithTheme = true;
+	bool transparent = true;
+	int opacity = 72;        // 15..100
+	int sidebarOpacity = 64; // 15..100
+	int glassBlur = 75;      // 0..100
+	bool customColors = false;
+	QColor surfaceColor = QColor(0x16, 0x1b, 0x24);
+	QColor sidebarColor = QColor(0x11, 0x15, 0x1d);
+	QColor accentColor = QColor(0x4f, 0xa8, 0xff);
+	QColor textColor = QColor(0xf0, 0xf4, 0xfc);
+};
+
+struct Settings {
+	BackgroundConfig globalBackground;
+	std::map<QString, BackgroundConfig> threadBackgrounds;
+	std::map<QString, QString> threadLabels; // human-readable labels for overrides
+	BubbleSettings bubbles;
+	PaletteConfig palette;
+	NotesAppearance notes;
+};
+
+struct ThemePreset {
+	QString id;
+	QString name;
+	QString subtitle;
+	PaletteConfig palette;
+	BubbleSettings bubbles;
+	NotesAppearance notes;
+};
+
+void Init();
+[[nodiscard]] Settings &Current();
+void SaveDelayed();
+void SaveNow();
+void NotifyChanged(bool applyPalette = false);
+[[nodiscard]] rpl::producer<> Changes();
+
+[[nodiscard]] const BackgroundConfig *ResolveBackground(const ThreadKey &key);
+[[nodiscard]] bool HasAnyTransparencyOrWallpaper();
+[[nodiscard]] QString ImportBackgroundFile(const QString &sourcePath);
+[[nodiscard]] BackgroundType DetectBackgroundType(const QString &path);
+
+[[nodiscard]] const std::vector<ThemePreset> &BuiltInPresets();
+void ApplyPreset(const QString &presetId);
+void ResetToDefault();
+void ApplyLivePalette();
+[[nodiscard]] QByteArray CompilePaletteBytes(const PaletteConfig &p);
+
+[[nodiscard]] QString ElementName(ThemeElement el);
+[[nodiscard]] bool ExportThemeFile(const QString &path, QString *error = nullptr);
+[[nodiscard]] bool ImportThemeFile(const QString &path, QString *error = nullptr);
+
+} // namespace Xogram::Appearance

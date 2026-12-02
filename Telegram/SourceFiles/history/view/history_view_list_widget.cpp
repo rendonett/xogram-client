@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_list_widget.h"
 
+#include "data/data_forum_topic.h"
+#include "xogram/appearance/appearance_background.h" // xogram: appearance
+
 #include "api/api_views.h"
 #include "api/api_who_reacted.h"
 #include "apiwrap.h"
@@ -3492,6 +3495,29 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 	});
 
 	Painter p(this);
+	// xogram: appearance (Liquid Glass context for forum topics, channels, replies)
+	auto xogramKey = Xogram::Appearance::ThreadKey();
+	auto xogramViewport = size();
+	auto xogramOrigin = QPoint(0, 0);
+	if (const auto w = controllerOrNull()) {
+		const auto active = w->activeChatCurrent();
+		if (const auto topic = active.topic()) {
+			xogramKey.peerId = topic->peer()->id.value;
+			xogramKey.topicRootId = topic->rootId().bare;
+			xogramKey.isChannel = topic->peer()->isBroadcast();
+		} else if (const auto peer = active.peer()) {
+			xogramKey.peerId = peer->id.value;
+			xogramKey.isChannel = peer->isBroadcast();
+		}
+		if (const auto section = parentWidget() ? parentWidget()->parentWidget() : nullptr) {
+			xogramViewport = QSize(section->width(), w->content()->height());
+			xogramOrigin = mapTo(section, QPoint(0, 0));
+		}
+	}
+	const auto xogramScope = Xogram::Appearance::ThreadPaintScope(
+		xogramKey,
+		xogramViewport,
+		xogramOrigin);
 
 	_pathGradient->startFrame(
 		0,
