@@ -21,6 +21,7 @@ public:
 	struct Areas {
 		DragArea *document = nullptr;
 		DragArea *photo = nullptr;
+		DragArea *convert = nullptr;
 	};
 
 	using CallbackComputeState
@@ -53,6 +54,9 @@ public:
 
 	void setDroppedCallback(Fn<void(const QMimeData *data)> callback) {
 		_droppedCallback = std::move(callback);
+	}
+	[[nodiscard]] bool hasDroppedCallback() const {
+		return _droppedCallback != nullptr;
 	}
 	void setArchiveDroppedCallback(Fn<void(const QMimeData *data)> callback) {
 		_archiveDroppedCallback = std::move(callback);

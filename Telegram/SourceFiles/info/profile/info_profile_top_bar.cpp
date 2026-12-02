@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "info/profile/info_profile_top_bar.h"
 
+#include "xogram/appearance/appearance_settings.h" // xogram: appearance
+
 #include "api/api_peer_colors.h"
 #include "api/api_peer_photo.h"
 #include "api/api_statistics.h"
@@ -2143,8 +2145,10 @@ void TopBar::paintEdges(
 }
 
 void TopBar::paintEdges(QPainter &p, const QRect &clip) const {
+	// xogram: appearance custom profile cover color
+	const auto &pal = Xogram::Appearance::Current().palette;
 	if (!_solidBg) {
-		paintEdges(p, clip, st::boxDividerBg);
+		paintEdges(p, clip, pal.enabled ? QBrush(pal.profileCoverBg) : QBrush(st::boxDividerBg));
 	} else {
 		paintEdges(p, clip, *_solidBg);
 	}

@@ -98,17 +98,25 @@ enum class ThemeElement {
 	WindowBg,
 	ChatListBg,
 	ChatListSelected,
+	FolderRailBg,
 	TopBarBg,
 	ComposeBarBg,
+	ProfileCoverBg,
+	ProfileButtonBg,
+	ProfileButtonFg,
 	PrimaryText,
 	SecondaryText,
 	Accent,
+	UnreadBadgeBg,
 	IncomingBubble,
 	OutgoingBubble,
 	IncomingText,
 	OutgoingText,
-	Divider,
+	ServicePillBg,
 	ButtonBg,
+	DangerFg,
+	PopupBg,
+	Divider,
 	NotesBg,
 	NotesAccent,
 	Count,
@@ -122,17 +130,25 @@ struct PaletteConfig {
 	QColor windowBg = QColor(0x16, 0x1b, 0x24);
 	QColor chatListBg = QColor(0x12, 0x16, 0x1e);
 	QColor chatListSelected = QColor(0x25, 0x3b, 0x5c);
+	QColor folderRailBg = QColor(0x0d, 0x10, 0x17);
 	QColor topBarBg = QColor(0x15, 0x1a, 0x23);
 	QColor composeBarBg = QColor(0x15, 0x1a, 0x23);
+	QColor profileCoverBg = QColor(0x1c, 0x23, 0x31);
+	QColor profileButtonBg = QColor(0x14, 0x19, 0x24);
+	QColor profileButtonFg = QColor(0xf0, 0xf4, 0xfc);
 	QColor primaryText = QColor(0xf0, 0xf4, 0xfc);
 	QColor secondaryText = QColor(0x8e, 0x9b, 0xb0);
 	QColor accent = QColor(0x4f, 0xa8, 0xff);
+	QColor unreadBadgeBg = QColor(0x4f, 0xa8, 0xff);
 	QColor incomingBubble = QColor(0x1f, 0x27, 0x36);
 	QColor outgoingBubble = QColor(0x26, 0x4c, 0x7a);
 	QColor incomingText = QColor(0xf2, 0xf5, 0xfc);
 	QColor outgoingText = QColor(0xff, 0xff, 0xff);
-	QColor divider = QColor(0x28, 0x32, 0x44);
+	QColor servicePillBg = QColor(0x15, 0x1a, 0x23);
 	QColor buttonBg = QColor(0x3a, 0x86, 0xe8);
+	QColor dangerFg = QColor(0xef, 0x5b, 0x5b);
+	QColor popupBg = QColor(0x18, 0x1e, 0x2a);
+	QColor divider = QColor(0x28, 0x32, 0x44);
 	QColor notesBg = QColor(0x16, 0x1b, 0x24);
 	QColor notesAccent = QColor(0x4f, 0xa8, 0xff);
 
@@ -142,6 +158,7 @@ struct PaletteConfig {
 
 struct NotesAppearance {
 	bool syncWithTheme = true;
+	bool overrideNotesTheme = true; // override Notes' own theme preset for 100% unified style
 	bool transparent = true;
 	int opacity = 72;        // 15..100
 	int sidebarOpacity = 64; // 15..100
@@ -156,7 +173,7 @@ struct NotesAppearance {
 struct Settings {
 	BackgroundConfig globalBackground;
 	std::map<QString, BackgroundConfig> threadBackgrounds;
-	std::map<QString, QString> threadLabels; // human-readable labels for overrides
+	std::map<QString, QString> threadLabels;
 	BubbleSettings bubbles;
 	PaletteConfig palette;
 	NotesAppearance notes;
@@ -175,7 +192,7 @@ void Init();
 [[nodiscard]] Settings &Current();
 void SaveDelayed();
 void SaveNow();
-void NotifyChanged(bool applyPalette = false);
+void NotifyChanged(bool applyPalette = false, bool immediatePalette = false);
 [[nodiscard]] rpl::producer<> Changes();
 
 [[nodiscard]] const BackgroundConfig *ResolveBackground(const ThreadKey &key);
@@ -187,6 +204,7 @@ void NotifyChanged(bool applyPalette = false);
 void ApplyPreset(const QString &presetId);
 void ResetToDefault();
 void ApplyLivePalette();
+void ApplyLivePaletteDebounced();
 [[nodiscard]] QByteArray CompilePaletteBytes(const PaletteConfig &p);
 
 [[nodiscard]] QString ElementName(ThemeElement el);

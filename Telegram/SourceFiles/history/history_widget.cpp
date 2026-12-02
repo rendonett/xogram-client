@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "xogram/ai/chat_ai.h"
 #include "xogram/appearance/appearance_background.h" // xogram: appearance
+#include "xogram/media/converter.h" // xogram: universal converter
 #include "api/api_bot.h"
 #include "api/api_chat_participants.h"
 #include "api/api_compose_with_ai.h"
@@ -782,6 +783,46 @@ HistoryWidget::HistoryWidget(
 		}
 		Window::ActivateWindow(controller);
 	});
+	if (_attachDragAreas.convert) {
+		_attachDragAreas.convert->setDroppedCallback(crl::guard(this, [=](
+				const QMimeData *data) {
+			Window::ActivateWindow(controller);
+			auto paths = QStringList();
+			for (const auto &url : Core::ReadMimeUrls(data)) {
+				const auto local = url.toLocalFile();
+				if (!local.isEmpty() && QFileInfo(local).isFile()) {
+					paths.push_back(local);
+				}
+			}
+			if (paths.isEmpty()) {
+				const auto img = Core::ReadMimeImage(data).image;
+				if (!img.isNull()) {
+					const auto tmp = QDir::temp().filePath(
+						u"xogram-drop-%1.png"_q.arg(QDateTime::currentMSecsSinceEpoch()));
+					if (img.save(tmp, "PNG")) {
+						paths.push_back(tmp);
+					}
+				}
+			}
+			if (paths.isEmpty()) {
+				return;
+			}
+			Xogram::Convert::ShowUniversalConverterBox(
+				controller->uiShow(),
+				std::move(paths),
+				crl::guard(this, [=](QStringList converted, bool asSticker) {
+					auto list = Storage::PrepareMediaList(
+						converted,
+						st::sendMediaPreviewSize,
+						session().premium());
+					if (asSticker) {
+						list.overrideSendImagesAsPhotos = false;
+					}
+					confirmSendingFiles(std::move(list), QString());
+				}),
+				u"Convert & Send"_q);
+		}));
+	}
 
 	Core::App().mediaDevices().recordAvailabilityValue(
 	) | rpl::on_next([=](Webrtc::RecordAvailability value) {

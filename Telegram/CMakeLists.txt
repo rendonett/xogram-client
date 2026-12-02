@@ -3597,6 +3597,13 @@ if (LINUX AND DESKTOP_APP_USE_PACKAGED)
     install(TARGETS Telegram RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" BUNDLE DESTINATION "${CMAKE_INSTALL_BINDIR}")
     install(DIRECTORY "${src_loc}/xogram/python/" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/xogram/python" PATTERN "__pycache__" EXCLUDE)
     install(FILES "${src_loc}/mtproto/scheme/api.tl" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/xogram/python/xogram_runtime")
+    if (EXISTS "${CMAKE_SOURCE_DIR}/../plugins")
+        install(DIRECTORY "${CMAKE_SOURCE_DIR}/../plugins/"
+            DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/xogram/bundled_plugins"
+            FILES_MATCHING PATTERN "*.plugin"
+            PATTERN "*.key" EXCLUDE
+            PATTERN "__pycache__" EXCLUDE)
+    endif()
     install(FILES "Resources/art/icon16.png" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/16x16/apps" RENAME "org.xogram.desktop.png")
     install(FILES "Resources/art/icon16@2x.png" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/16x16@2/apps" RENAME "org.xogram.desktop.png")
     install(FILES "Resources/art/icon32.png" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/32x32/apps" RENAME "org.xogram.desktop.png")

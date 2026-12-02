@@ -23,13 +23,15 @@
 namespace Xogram::Appearance {
 namespace {
 
-constexpr auto kSaveDelay = crl::time(400);
+constexpr auto kSaveDelay = crl::time(450);
+constexpr auto kPaletteDebounceDelay = crl::time(45);
 
 struct State {
 	Settings settings;
 	bool loaded = false;
 	rpl::event_stream<> changes;
 	base::Timer saveTimer;
+	base::Timer paletteTimer;
 };
 
 State &S() {
@@ -103,6 +105,11 @@ State &S() {
 [[nodiscard]] QColor WithAlpha(QColor c, int a) {
 	c.setAlpha(std::clamp(a, 0, 255));
 	return c;
+}
+
+[[nodiscard]] QColor ContrastFg(const QColor &bg) {
+	const auto lum = 0.299 * bg.red() + 0.587 * bg.green() + 0.114 * bg.blue();
+	return (lum > 160.0) ? QColor(0x14, 0x1a, 0x24) : QColor(0xff, 0xff, 0xff);
 }
 
 [[nodiscard]] QJsonObject SerializeBackground(const BackgroundConfig &b) {
@@ -193,17 +200,25 @@ State &S() {
 	o[u"windowBg"_q] = ColorToHex(p.windowBg);
 	o[u"chatListBg"_q] = ColorToHex(p.chatListBg);
 	o[u"chatListSelected"_q] = ColorToHex(p.chatListSelected);
+	o[u"folderRailBg"_q] = ColorToHex(p.folderRailBg);
 	o[u"topBarBg"_q] = ColorToHex(p.topBarBg);
 	o[u"composeBarBg"_q] = ColorToHex(p.composeBarBg);
+	o[u"profileCoverBg"_q] = ColorToHex(p.profileCoverBg);
+	o[u"profileButtonBg"_q] = ColorToHex(p.profileButtonBg);
+	o[u"profileButtonFg"_q] = ColorToHex(p.profileButtonFg);
 	o[u"primaryText"_q] = ColorToHex(p.primaryText);
 	o[u"secondaryText"_q] = ColorToHex(p.secondaryText);
 	o[u"accent"_q] = ColorToHex(p.accent);
+	o[u"unreadBadgeBg"_q] = ColorToHex(p.unreadBadgeBg);
 	o[u"incomingBubble"_q] = ColorToHex(p.incomingBubble);
 	o[u"outgoingBubble"_q] = ColorToHex(p.outgoingBubble);
 	o[u"incomingText"_q] = ColorToHex(p.incomingText);
 	o[u"outgoingText"_q] = ColorToHex(p.outgoingText);
-	o[u"divider"_q] = ColorToHex(p.divider);
+	o[u"servicePillBg"_q] = ColorToHex(p.servicePillBg);
 	o[u"buttonBg"_q] = ColorToHex(p.buttonBg);
+	o[u"dangerFg"_q] = ColorToHex(p.dangerFg);
+	o[u"popupBg"_q] = ColorToHex(p.popupBg);
+	o[u"divider"_q] = ColorToHex(p.divider);
 	o[u"notesBg"_q] = ColorToHex(p.notesBg);
 	o[u"notesAccent"_q] = ColorToHex(p.notesAccent);
 	return o;
@@ -217,17 +232,25 @@ State &S() {
 	p.windowBg = ColorFromHex(o[u"windowBg"_q].toString(), p.windowBg);
 	p.chatListBg = ColorFromHex(o[u"chatListBg"_q].toString(), p.chatListBg);
 	p.chatListSelected = ColorFromHex(o[u"chatListSelected"_q].toString(), p.chatListSelected);
+	p.folderRailBg = ColorFromHex(o[u"folderRailBg"_q].toString(), Mix(p.chatListBg, Qt::black, p.dark ? 0.2 : 0.04));
 	p.topBarBg = ColorFromHex(o[u"topBarBg"_q].toString(), p.topBarBg);
 	p.composeBarBg = ColorFromHex(o[u"composeBarBg"_q].toString(), p.composeBarBg);
+	p.profileCoverBg = ColorFromHex(o[u"profileCoverBg"_q].toString(), Mix(p.windowBg, p.divider, 0.45));
+	p.profileButtonBg = ColorFromHex(o[u"profileButtonBg"_q].toString(), p.windowBg);
+	p.profileButtonFg = ColorFromHex(o[u"profileButtonFg"_q].toString(), p.primaryText);
 	p.primaryText = ColorFromHex(o[u"primaryText"_q].toString(), p.primaryText);
 	p.secondaryText = ColorFromHex(o[u"secondaryText"_q].toString(), p.secondaryText);
 	p.accent = ColorFromHex(o[u"accent"_q].toString(), p.accent);
+	p.unreadBadgeBg = ColorFromHex(o[u"unreadBadgeBg"_q].toString(), p.accent);
 	p.incomingBubble = ColorFromHex(o[u"incomingBubble"_q].toString(), p.incomingBubble);
 	p.outgoingBubble = ColorFromHex(o[u"outgoingBubble"_q].toString(), p.outgoingBubble);
 	p.incomingText = ColorFromHex(o[u"incomingText"_q].toString(), p.incomingText);
 	p.outgoingText = ColorFromHex(o[u"outgoingText"_q].toString(), p.outgoingText);
-	p.divider = ColorFromHex(o[u"divider"_q].toString(), p.divider);
+	p.servicePillBg = ColorFromHex(o[u"servicePillBg"_q].toString(), p.topBarBg);
 	p.buttonBg = ColorFromHex(o[u"buttonBg"_q].toString(), p.buttonBg);
+	p.dangerFg = ColorFromHex(o[u"dangerFg"_q].toString(), p.dangerFg);
+	p.popupBg = ColorFromHex(o[u"popupBg"_q].toString(), p.windowBg);
+	p.divider = ColorFromHex(o[u"divider"_q].toString(), p.divider);
 	p.notesBg = ColorFromHex(o[u"notesBg"_q].toString(), p.notesBg);
 	p.notesAccent = ColorFromHex(o[u"notesAccent"_q].toString(), p.notesAccent);
 	return p;
@@ -236,6 +259,7 @@ State &S() {
 [[nodiscard]] QJsonObject SerializeNotes(const NotesAppearance &n) {
 	auto o = QJsonObject();
 	o[u"syncWithTheme"_q] = n.syncWithTheme;
+	o[u"overrideNotesTheme"_q] = n.overrideNotesTheme;
 	o[u"transparent"_q] = n.transparent;
 	o[u"opacity"_q] = n.opacity;
 	o[u"sidebarOpacity"_q] = n.sidebarOpacity;
@@ -251,6 +275,7 @@ State &S() {
 [[nodiscard]] NotesAppearance DeserializeNotes(const QJsonObject &o) {
 	auto n = NotesAppearance();
 	n.syncWithTheme = o[u"syncWithTheme"_q].toBool(true);
+	n.overrideNotesTheme = o[u"overrideNotesTheme"_q].toBool(true);
 	n.transparent = o[u"transparent"_q].toBool(true);
 	n.opacity = std::clamp(o[u"opacity"_q].toInt(72), 15, 100);
 	n.sidebarOpacity = std::clamp(o[u"sidebarOpacity"_q].toInt(64), 15, 100);
@@ -265,7 +290,7 @@ State &S() {
 
 [[nodiscard]] QJsonObject SerializeAll(const Settings &s, bool includeThreads) {
 	auto root = QJsonObject();
-	root[u"version"_q] = 1;
+	root[u"version"_q] = 2;
 	root[u"globalBackground"_q] = SerializeBackground(s.globalBackground);
 	if (includeThreads) {
 		auto threads = QJsonObject();
@@ -333,6 +358,7 @@ void LoadFromDisk() {
 	}
 	st.loaded = true;
 	st.saveTimer.setCallback([] { SaveNow(); });
+	st.paletteTimer.setCallback([] { ApplyLivePalette(); });
 	auto f = QFile(ConfigPath());
 	if (!f.open(QIODevice::ReadOnly)) {
 		return;
@@ -409,17 +435,25 @@ QColor PaletteConfig::colorOf(ThemeElement el) const {
 	case ThemeElement::WindowBg: return windowBg;
 	case ThemeElement::ChatListBg: return chatListBg;
 	case ThemeElement::ChatListSelected: return chatListSelected;
+	case ThemeElement::FolderRailBg: return folderRailBg;
 	case ThemeElement::TopBarBg: return topBarBg;
 	case ThemeElement::ComposeBarBg: return composeBarBg;
+	case ThemeElement::ProfileCoverBg: return profileCoverBg;
+	case ThemeElement::ProfileButtonBg: return profileButtonBg;
+	case ThemeElement::ProfileButtonFg: return profileButtonFg;
 	case ThemeElement::PrimaryText: return primaryText;
 	case ThemeElement::SecondaryText: return secondaryText;
 	case ThemeElement::Accent: return accent;
+	case ThemeElement::UnreadBadgeBg: return unreadBadgeBg;
 	case ThemeElement::IncomingBubble: return incomingBubble;
 	case ThemeElement::OutgoingBubble: return outgoingBubble;
 	case ThemeElement::IncomingText: return incomingText;
 	case ThemeElement::OutgoingText: return outgoingText;
-	case ThemeElement::Divider: return divider;
+	case ThemeElement::ServicePillBg: return servicePillBg;
 	case ThemeElement::ButtonBg: return buttonBg;
+	case ThemeElement::DangerFg: return dangerFg;
+	case ThemeElement::PopupBg: return popupBg;
+	case ThemeElement::Divider: return divider;
 	case ThemeElement::NotesBg: return notesBg;
 	case ThemeElement::NotesAccent: return notesAccent;
 	case ThemeElement::Count: break;
@@ -432,17 +466,25 @@ void PaletteConfig::setColorOf(ThemeElement el, const QColor &c) {
 	case ThemeElement::WindowBg: windowBg = c; break;
 	case ThemeElement::ChatListBg: chatListBg = c; break;
 	case ThemeElement::ChatListSelected: chatListSelected = c; break;
+	case ThemeElement::FolderRailBg: folderRailBg = c; break;
 	case ThemeElement::TopBarBg: topBarBg = c; break;
 	case ThemeElement::ComposeBarBg: composeBarBg = c; break;
+	case ThemeElement::ProfileCoverBg: profileCoverBg = c; break;
+	case ThemeElement::ProfileButtonBg: profileButtonBg = c; break;
+	case ThemeElement::ProfileButtonFg: profileButtonFg = c; break;
 	case ThemeElement::PrimaryText: primaryText = c; break;
 	case ThemeElement::SecondaryText: secondaryText = c; break;
 	case ThemeElement::Accent: accent = c; break;
+	case ThemeElement::UnreadBadgeBg: unreadBadgeBg = c; break;
 	case ThemeElement::IncomingBubble: incomingBubble = c; break;
 	case ThemeElement::OutgoingBubble: outgoingBubble = c; break;
 	case ThemeElement::IncomingText: incomingText = c; break;
 	case ThemeElement::OutgoingText: outgoingText = c; break;
-	case ThemeElement::Divider: divider = c; break;
+	case ThemeElement::ServicePillBg: servicePillBg = c; break;
 	case ThemeElement::ButtonBg: buttonBg = c; break;
+	case ThemeElement::DangerFg: dangerFg = c; break;
+	case ThemeElement::PopupBg: popupBg = c; break;
+	case ThemeElement::Divider: divider = c; break;
 	case ThemeElement::NotesBg: notesBg = c; break;
 	case ThemeElement::NotesAccent: notesAccent = c; break;
 	case ThemeElement::Count: break;
@@ -479,9 +521,22 @@ void SaveNow() {
 	file.commit();
 }
 
-void NotifyChanged(bool applyPalette) {
+void ApplyLivePaletteDebounced() {
+	LoadFromDisk();
+	if (!S().settings.palette.enabled) {
+		return;
+	}
+	S().paletteTimer.callOnce(kPaletteDebounceDelay);
+}
+
+void NotifyChanged(bool applyPalette, bool immediatePalette) {
 	if (applyPalette && S().settings.palette.enabled) {
-		ApplyLivePalette();
+		if (immediatePalette) {
+			S().paletteTimer.cancel();
+			ApplyLivePalette();
+		} else {
+			ApplyLivePaletteDebounced();
+		}
 	}
 	SaveDelayed();
 	S().changes.fire({});
@@ -583,6 +638,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.enabled = false;
 			p.palette.activePreset = p.id;
 			p.notes.syncWithTheme = true;
+			p.notes.overrideNotesTheme = true;
 			p.notes.transparent = false;
 			list.push_back(std::move(p));
 		}
@@ -599,17 +655,25 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.windowBg = QColor(0x10, 0x15, 0x1f);
 			p.palette.chatListBg = QColor(0x0d, 0x11, 0x19);
 			p.palette.chatListSelected = QColor(0x1e, 0x35, 0x56);
+			p.palette.folderRailBg = QColor(0x09, 0x0c, 0x12);
 			p.palette.topBarBg = QColor(0x11, 0x17, 0x22);
 			p.palette.composeBarBg = QColor(0x11, 0x17, 0x22);
+			p.palette.profileCoverBg = QColor(0x17, 0x20, 0x30);
+			p.palette.profileButtonBg = QColor(0x10, 0x16, 0x22);
+			p.palette.profileButtonFg = QColor(0xf2, 0xf6, 0xff);
 			p.palette.primaryText = QColor(0xf2, 0xf6, 0xff);
 			p.palette.secondaryText = QColor(0x8c, 0x9c, 0xb8);
 			p.palette.accent = QColor(0x52, 0xb2, 0xff);
+			p.palette.unreadBadgeBg = QColor(0x52, 0xb2, 0xff);
 			p.palette.incomingBubble = QColor(0x1c, 0x26, 0x38);
 			p.palette.outgoingBubble = QColor(0x21, 0x52, 0x8f);
 			p.palette.incomingText = QColor(0xf4, 0xf8, 0xff);
 			p.palette.outgoingText = QColor(0xff, 0xff, 0xff);
-			p.palette.divider = QColor(0x24, 0x31, 0x46);
+			p.palette.servicePillBg = QColor(0x12, 0x19, 0x26);
 			p.palette.buttonBg = QColor(0x3a, 0x94, 0xf2);
+			p.palette.dangerFg = QColor(0xff, 0x62, 0x62);
+			p.palette.popupBg = QColor(0x13, 0x1a, 0x26);
+			p.palette.divider = QColor(0x24, 0x31, 0x46);
 			p.palette.notesBg = QColor(0x12, 0x18, 0x24);
 			p.palette.notesAccent = QColor(0x52, 0xb2, 0xff);
 
@@ -635,6 +699,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 
 			p.bubbles.channel = p.bubbles.incoming;
 			p.notes.syncWithTheme = true;
+			p.notes.overrideNotesTheme = true;
 			p.notes.transparent = true;
 			p.notes.opacity = 64;
 			p.notes.sidebarOpacity = 56;
@@ -654,17 +719,25 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.windowBg = QColor(0xf4, 0xf7, 0xfc);
 			p.palette.chatListBg = QColor(0xec, 0xf1, 0xf8);
 			p.palette.chatListSelected = QColor(0xd2, 0xe4, 0xfc);
+			p.palette.folderRailBg = QColor(0xe4, 0xeb, 0xf5);
 			p.palette.topBarBg = QColor(0xf6, 0xf9, 0xfe);
 			p.palette.composeBarBg = QColor(0xf6, 0xf9, 0xfe);
+			p.palette.profileCoverBg = QColor(0xe6, 0xee, 0xf8);
+			p.palette.profileButtonBg = QColor(0xff, 0xff, 0xff);
+			p.palette.profileButtonFg = QColor(0x16, 0x1d, 0x2b);
 			p.palette.primaryText = QColor(0x16, 0x1d, 0x2b);
 			p.palette.secondaryText = QColor(0x64, 0x74, 0x8b);
 			p.palette.accent = QColor(0x25, 0x7c, 0xf4);
+			p.palette.unreadBadgeBg = QColor(0x25, 0x7c, 0xf4);
 			p.palette.incomingBubble = QColor(0xff, 0xff, 0xff);
 			p.palette.outgoingBubble = QColor(0xdc, 0xec, 0xff);
 			p.palette.incomingText = QColor(0x14, 0x1b, 0x29);
 			p.palette.outgoingText = QColor(0x0f, 0x26, 0x48);
-			p.palette.divider = QColor(0xd7, 0xe1, 0xee);
+			p.palette.servicePillBg = QColor(0xe8, 0xf0, 0xfa);
 			p.palette.buttonBg = QColor(0x25, 0x7c, 0xf4);
+			p.palette.dangerFg = QColor(0xd9, 0x3b, 0x3b);
+			p.palette.popupBg = QColor(0xff, 0xff, 0xff);
+			p.palette.divider = QColor(0xd7, 0xe1, 0xee);
 			p.palette.notesBg = QColor(0xf6, 0xf9, 0xff);
 			p.palette.notesAccent = QColor(0x25, 0x7c, 0xf4);
 
@@ -689,6 +762,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 
 			p.bubbles.channel = p.bubbles.incoming;
 			p.notes.syncWithTheme = true;
+			p.notes.overrideNotesTheme = true;
 			p.notes.transparent = true;
 			p.notes.opacity = 76;
 			p.notes.sidebarOpacity = 70;
@@ -708,17 +782,25 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.windowBg = QColor(0x0d, 0x0e, 0x11);
 			p.palette.chatListBg = QColor(0x0a, 0x0b, 0x0d);
 			p.palette.chatListSelected = QColor(0x22, 0x25, 0x2c);
+			p.palette.folderRailBg = QColor(0x06, 0x07, 0x09);
 			p.palette.topBarBg = QColor(0x10, 0x11, 0x15);
 			p.palette.composeBarBg = QColor(0x10, 0x11, 0x15);
+			p.palette.profileCoverBg = QColor(0x16, 0x18, 0x1e);
+			p.palette.profileButtonBg = QColor(0x0f, 0x10, 0x14);
+			p.palette.profileButtonFg = QColor(0xf4, 0xf5, 0xf7);
 			p.palette.primaryText = QColor(0xf4, 0xf5, 0xf7);
 			p.palette.secondaryText = QColor(0x88, 0x8d, 0x98);
 			p.palette.accent = QColor(0xbd, 0xc7, 0xd8);
+			p.palette.unreadBadgeBg = QColor(0x9a, 0xa5, 0xb8);
 			p.palette.incomingBubble = QColor(0x19, 0x1b, 0x20);
 			p.palette.outgoingBubble = QColor(0x2b, 0x2f, 0x38);
 			p.palette.incomingText = QColor(0xf2, 0xf3, 0xf5);
 			p.palette.outgoingText = QColor(0xff, 0xff, 0xff);
-			p.palette.divider = QColor(0x23, 0x26, 0x2e);
+			p.palette.servicePillBg = QColor(0x14, 0x16, 0x1b);
 			p.palette.buttonBg = QColor(0x46, 0x4d, 0x5c);
+			p.palette.dangerFg = QColor(0xf0, 0x62, 0x62);
+			p.palette.popupBg = QColor(0x12, 0x13, 0x18);
+			p.palette.divider = QColor(0x23, 0x26, 0x2e);
 			p.palette.notesBg = QColor(0x0f, 0x10, 0x14);
 			p.palette.notesAccent = QColor(0xc8, 0xd2, 0xe2);
 
@@ -742,6 +824,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 
 			p.bubbles.channel = p.bubbles.incoming;
 			p.notes.syncWithTheme = true;
+			p.notes.overrideNotesTheme = true;
 			p.notes.transparent = true;
 			p.notes.opacity = 72;
 			p.notes.sidebarOpacity = 64;
@@ -761,17 +844,25 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.windowBg = QColor(0x0c, 0x0a, 0x18);
 			p.palette.chatListBg = QColor(0x09, 0x07, 0x13);
 			p.palette.chatListSelected = QColor(0x28, 0x16, 0x45);
+			p.palette.folderRailBg = QColor(0x06, 0x05, 0x0e);
 			p.palette.topBarBg = QColor(0x10, 0x0d, 0x20);
 			p.palette.composeBarBg = QColor(0x10, 0x0d, 0x20);
+			p.palette.profileCoverBg = QColor(0x18, 0x11, 0x30);
+			p.palette.profileButtonBg = QColor(0x11, 0x0c, 0x24);
+			p.palette.profileButtonFg = QColor(0x00, 0xe5, 0xff);
 			p.palette.primaryText = QColor(0xf2, 0xee, 0xff);
 			p.palette.secondaryText = QColor(0x98, 0x8b, 0xbc);
 			p.palette.accent = QColor(0x00, 0xe5, 0xff);
+			p.palette.unreadBadgeBg = QColor(0xd9, 0x38, 0xff);
 			p.palette.incomingBubble = QColor(0x17, 0x12, 0x2c);
 			p.palette.outgoingBubble = QColor(0x2b, 0x16, 0x4a);
 			p.palette.incomingText = QColor(0xf4, 0xf0, 0xff);
 			p.palette.outgoingText = QColor(0xff, 0xff, 0xff);
-			p.palette.divider = QColor(0x2e, 0x21, 0x4f);
+			p.palette.servicePillBg = QColor(0x15, 0x10, 0x2a);
 			p.palette.buttonBg = QColor(0xc8, 0x2e, 0xff);
+			p.palette.dangerFg = QColor(0xff, 0x4d, 0x88);
+			p.palette.popupBg = QColor(0x12, 0x0e, 0x24);
+			p.palette.divider = QColor(0x2e, 0x21, 0x4f);
 			p.palette.notesBg = QColor(0x0e, 0x0b, 0x1c);
 			p.palette.notesAccent = QColor(0x00, 0xe5, 0xff);
 
@@ -795,6 +886,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 
 			p.bubbles.channel = p.bubbles.incoming;
 			p.notes.syncWithTheme = true;
+			p.notes.overrideNotesTheme = true;
 			p.notes.transparent = true;
 			p.notes.opacity = 68;
 			p.notes.sidebarOpacity = 60;
@@ -814,17 +906,25 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.windowBg = QColor(0x19, 0x14, 0x10);
 			p.palette.chatListBg = QColor(0x14, 0x10, 0x0d);
 			p.palette.chatListSelected = QColor(0x3a, 0x28, 0x19);
+			p.palette.folderRailBg = QColor(0x0f, 0x0c, 0x0a);
 			p.palette.topBarBg = QColor(0x1c, 0x16, 0x12);
 			p.palette.composeBarBg = QColor(0x1c, 0x16, 0x12);
+			p.palette.profileCoverBg = QColor(0x26, 0x1e, 0x17);
+			p.palette.profileButtonBg = QColor(0x1a, 0x14, 0x0f);
+			p.palette.profileButtonFg = QColor(0xfa, 0xf2, 0xe8);
 			p.palette.primaryText = QColor(0xfa, 0xf2, 0xe8);
 			p.palette.secondaryText = QColor(0xb0, 0x9b, 0x86);
 			p.palette.accent = QColor(0xf5, 0xa6, 0x42);
+			p.palette.unreadBadgeBg = QColor(0xe8, 0x92, 0x2d);
 			p.palette.incomingBubble = QColor(0x28, 0x20, 0x1a);
 			p.palette.outgoingBubble = QColor(0x5a, 0x3b, 0x1e);
 			p.palette.incomingText = QColor(0xfc, 0xf4, 0xeb);
 			p.palette.outgoingText = QColor(0xff, 0xfa, 0xf2);
-			p.palette.divider = QColor(0x36, 0x2b, 0x22);
+			p.palette.servicePillBg = QColor(0x22, 0x1b, 0x15);
 			p.palette.buttonBg = QColor(0xd9, 0x85, 0x29);
+			p.palette.dangerFg = QColor(0xf2, 0x5f, 0x5c);
+			p.palette.popupBg = QColor(0x1f, 0x19, 0x14);
+			p.palette.divider = QColor(0x36, 0x2b, 0x22);
 			p.palette.notesBg = QColor(0x1b, 0x15, 0x11);
 			p.palette.notesAccent = QColor(0xf5, 0xa6, 0x42);
 
@@ -850,10 +950,137 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 
 			p.bubbles.channel = p.bubbles.incoming;
 			p.notes.syncWithTheme = true;
+			p.notes.overrideNotesTheme = true;
 			p.notes.transparent = true;
 			p.notes.opacity = 70;
 			p.notes.sidebarOpacity = 62;
 			p.notes.glassBlur = 75;
+			list.push_back(std::move(p));
+		}
+
+		// 7. Midnight OLED Glass
+		{
+			ThemePreset p;
+			p.id = u"MidnightOled"_q;
+			p.name = u"Midnight OLED"_q;
+			p.subtitle = u"True pitch-black OLED surfaces & emerald glass"_q;
+			p.palette.enabled = true;
+			p.palette.activePreset = p.id;
+			p.palette.dark = true;
+			p.palette.windowBg = QColor(0x04, 0x05, 0x07);
+			p.palette.chatListBg = QColor(0x02, 0x03, 0x04);
+			p.palette.chatListSelected = QColor(0x10, 0x2e, 0x26);
+			p.palette.folderRailBg = QColor(0x00, 0x00, 0x00);
+			p.palette.topBarBg = QColor(0x06, 0x08, 0x0a);
+			p.palette.composeBarBg = QColor(0x06, 0x08, 0x0a);
+			p.palette.profileCoverBg = QColor(0x0b, 0x12, 0x10);
+			p.palette.profileButtonBg = QColor(0x06, 0x0a, 0x09);
+			p.palette.profileButtonFg = QColor(0x34, 0xe8, 0xa8);
+			p.palette.primaryText = QColor(0xf4, 0xfa, 0xf7);
+			p.palette.secondaryText = QColor(0x7c, 0x91, 0x89);
+			p.palette.accent = QColor(0x2d, 0xd4, 0x9b);
+			p.palette.unreadBadgeBg = QColor(0x2d, 0xd4, 0x9b);
+			p.palette.incomingBubble = QColor(0x10, 0x15, 0x16);
+			p.palette.outgoingBubble = QColor(0x11, 0x45, 0x36);
+			p.palette.incomingText = QColor(0xf2, 0xfa, 0xf7);
+			p.palette.outgoingText = QColor(0xff, 0xff, 0xff);
+			p.palette.servicePillBg = QColor(0x0a, 0x0e, 0x0f);
+			p.palette.buttonBg = QColor(0x1f, 0xa8, 0x7a);
+			p.palette.dangerFg = QColor(0xff, 0x5c, 0x5c);
+			p.palette.popupBg = QColor(0x09, 0x0b, 0x0e);
+			p.palette.divider = QColor(0x18, 0x22, 0x20);
+			p.palette.notesBg = QColor(0x05, 0x07, 0x08);
+			p.palette.notesAccent = QColor(0x2d, 0xd4, 0x9b);
+
+			p.bubbles.unifyAll = false;
+			p.bubbles.incoming.mode = BubbleStyleMode::LiquidGlass;
+			p.bubbles.incoming.opacity = 54;
+			p.bubbles.incoming.radius = 18;
+			p.bubbles.incoming.glassBlur = 85;
+			p.bubbles.incoming.specular = 78;
+			p.bubbles.incoming.borderWidth = 1;
+			p.bubbles.incoming.shadow = 60;
+			p.bubbles.incoming.useCustomColors = true;
+			p.bubbles.incoming.fillColor1 = QColor(14, 22, 22);
+			p.bubbles.incoming.fillColor2 = QColor(8, 12, 13);
+			p.bubbles.incoming.borderColor = QColor(160, 255, 220, 88);
+
+			p.bubbles.outgoing = p.bubbles.incoming;
+			p.bubbles.outgoing.opacity = 64;
+			p.bubbles.outgoing.fillColor1 = QColor(20, 96, 74);
+			p.bubbles.outgoing.fillColor2 = QColor(12, 62, 48);
+			p.bubbles.outgoing.borderColor = QColor(120, 255, 205, 135);
+
+			p.bubbles.channel = p.bubbles.incoming;
+			p.notes.syncWithTheme = true;
+			p.notes.overrideNotesTheme = true;
+			p.notes.transparent = true;
+			p.notes.opacity = 62;
+			p.notes.sidebarOpacity = 54;
+			p.notes.glassBlur = 85;
+			list.push_back(std::move(p));
+		}
+
+		// 8. Sakura Rose Glass
+		{
+			ThemePreset p;
+			p.id = u"SakuraGlass"_q;
+			p.name = u"Sakura Glass"_q;
+			p.subtitle = u"Soft twilight plum with blossom rose liquid glass"_q;
+			p.palette.enabled = true;
+			p.palette.activePreset = p.id;
+			p.palette.dark = true;
+			p.palette.windowBg = QColor(0x19, 0x13, 0x1d);
+			p.palette.chatListBg = QColor(0x14, 0x0f, 0x18);
+			p.palette.chatListSelected = QColor(0x42, 0x23, 0x3c);
+			p.palette.folderRailBg = QColor(0x0f, 0x0b, 0x13);
+			p.palette.topBarBg = QColor(0x1d, 0x16, 0x22);
+			p.palette.composeBarBg = QColor(0x1d, 0x16, 0x22);
+			p.palette.profileCoverBg = QColor(0x28, 0x1c, 0x2d);
+			p.palette.profileButtonBg = QColor(0x1b, 0x14, 0x20);
+			p.palette.profileButtonFg = QColor(0xff, 0xd6, 0xe8);
+			p.palette.primaryText = QColor(0xfc, 0xf2, 0xf8);
+			p.palette.secondaryText = QColor(0xb8, 0x9b, 0xb2);
+			p.palette.accent = QColor(0xff, 0x7a, 0xb8);
+			p.palette.unreadBadgeBg = QColor(0xff, 0x6b, 0xb0);
+			p.palette.incomingBubble = QColor(0x29, 0x1e, 0x2e);
+			p.palette.outgoingBubble = QColor(0x6b, 0x2c, 0x54);
+			p.palette.incomingText = QColor(0xfc, 0xf2, 0xf8);
+			p.palette.outgoingText = QColor(0xff, 0xff, 0xff);
+			p.palette.servicePillBg = QColor(0x23, 0x19, 0x29);
+			p.palette.buttonBg = QColor(0xe6, 0x55, 0x9c);
+			p.palette.dangerFg = QColor(0xff, 0x59, 0x73);
+			p.palette.popupBg = QColor(0x20, 0x17, 0x26);
+			p.palette.divider = QColor(0x3a, 0x2a, 0x42);
+			p.palette.notesBg = QColor(0x1b, 0x14, 0x20);
+			p.palette.notesAccent = QColor(0xff, 0x7a, 0xb8);
+
+			p.bubbles.unifyAll = false;
+			p.bubbles.incoming.mode = BubbleStyleMode::LiquidGlass;
+			p.bubbles.incoming.opacity = 62;
+			p.bubbles.incoming.radius = 18;
+			p.bubbles.incoming.glassBlur = 82;
+			p.bubbles.incoming.specular = 86;
+			p.bubbles.incoming.borderWidth = 1;
+			p.bubbles.incoming.shadow = 48;
+			p.bubbles.incoming.useCustomColors = true;
+			p.bubbles.incoming.fillColor1 = QColor(44, 30, 50);
+			p.bubbles.incoming.fillColor2 = QColor(30, 20, 36);
+			p.bubbles.incoming.borderColor = QColor(255, 205, 232, 115);
+
+			p.bubbles.outgoing = p.bubbles.incoming;
+			p.bubbles.outgoing.opacity = 70;
+			p.bubbles.outgoing.fillColor1 = QColor(148, 56, 108);
+			p.bubbles.outgoing.fillColor2 = QColor(102, 36, 78);
+			p.bubbles.outgoing.borderColor = QColor(255, 190, 224, 155);
+
+			p.bubbles.channel = p.bubbles.incoming;
+			p.notes.syncWithTheme = true;
+			p.notes.overrideNotesTheme = true;
+			p.notes.transparent = true;
+			p.notes.opacity = 66;
+			p.notes.sidebarOpacity = 58;
+			p.notes.glassBlur = 80;
 			list.push_back(std::move(p));
 		}
 
@@ -872,6 +1099,7 @@ void ApplyPreset(const QString &presetId) {
 			if (!s.palette.enabled) {
 				Window::Theme::ResetToSomeDefault();
 			} else {
+				S().paletteTimer.cancel();
 				ApplyLivePalette();
 			}
 			SaveDelayed();
@@ -884,6 +1112,7 @@ void ApplyPreset(const QString &presetId) {
 void ResetToDefault() {
 	auto &s = Current();
 	s = Settings();
+	S().paletteTimer.cancel();
 	Window::Theme::ResetToSomeDefault();
 	SaveNow();
 	S().changes.fire({});
@@ -899,21 +1128,16 @@ QByteArray CompilePaletteBytes(const PaletteConfig &p) {
 	const auto bgRipple = Mix(p.windowBg, hoverMix, dark ? 0.13 : 0.09);
 	const auto listOver = Mix(p.chatListBg, hoverMix, dark ? 0.07 : 0.05);
 	const auto listRipple = Mix(p.chatListBg, hoverMix, dark ? 0.13 : 0.09);
+	const auto popOver = Mix(p.popupBg, hoverMix, dark ? 0.08 : 0.05);
+	const auto popRipple = Mix(p.popupBg, hoverMix, dark ? 0.15 : 0.10);
 	const auto accentHover = Mix(p.accent, white, 0.12);
 	const auto buttonHover = Mix(p.buttonBg, white, 0.12);
 	const auto buttonRipple = Mix(p.buttonBg, black, 0.12);
 	const auto inSel = Mix(p.incomingBubble, p.accent, 0.25);
 	const auto outSel = Mix(p.outgoingBubble, p.accent, 0.28);
-	const auto activeFg = ((0.299 * p.chatListSelected.red()
-		+ 0.587 * p.chatListSelected.green()
-		+ 0.114 * p.chatListSelected.blue()) > 155.)
-		? QColor(0x14, 0x1a, 0x24)
-		: QColor(0xff, 0xff, 0xff);
-	const auto btnFg = ((0.299 * p.buttonBg.red()
-		+ 0.587 * p.buttonBg.green()
-		+ 0.114 * p.buttonBg.blue()) > 170.)
-		? QColor(0x14, 0x1a, 0x24)
-		: QColor(0xff, 0xff, 0xff);
+	const auto activeFg = ContrastFg(p.chatListSelected);
+	const auto btnFg = ContrastFg(p.buttonBg);
+	const auto badgeFg = ContrastFg(p.unreadBadgeBg);
 
 	auto lines = QStringList();
 	const auto set = [&](const char *key, const QColor &c) {
@@ -922,7 +1146,7 @@ QByteArray CompilePaletteBytes(const PaletteConfig &p) {
 			.arg(ColorToHex(c)));
 	};
 
-	// Window & general surfaces
+	// Window, boxes, and general surfaces
 	set("windowBg", p.windowBg);
 	set("windowFg", p.primaryText);
 	set("windowBgOver", bgOver);
@@ -941,20 +1165,48 @@ QByteArray CompilePaletteBytes(const PaletteConfig &p) {
 	set("slideFadeOutBg", WithAlpha(black, 0x3c));
 	set("boxBg", p.windowBg);
 	set("boxTextFg", p.primaryText);
+	set("boxTextFgGood", QColor(0x4a, 0xc9, 0x6b));
+	set("boxTextFgError", p.dangerFg);
 	set("boxTitleFg", p.primaryText);
-	set("boxDividerBg", Mix(p.windowBg, p.divider, 0.55));
-	set("boxDividerFg", p.secondaryText);
+	set("boxTitleAdditionalFg", p.secondaryText);
+	set("boxTitleCloseFg", p.secondaryText);
+	set("boxTitleCloseFgOver", p.primaryText);
+	set("cancelIconFg", p.secondaryText);
+	set("cancelIconFgOver", p.primaryText);
+	set("boxDividerBg", p.profileCoverBg);
+	set("boxDividerFg", p.divider);
 	set("boxSearchBg", p.windowBg);
-	set("menuBg", p.windowBg);
-	set("menuBgOver", bgOver);
-	set("menuBgRipple", bgRipple);
+	set("placeholderFg", p.secondaryText);
+	set("placeholderFgActive", Mix(p.secondaryText, p.primaryText, 0.25));
+	set("inputBorderFg", p.divider);
+	set("filterInputBorderFg", p.accent);
+	set("filterInputInactiveBg", listOver);
+	set("filterInputActiveBg", bgOver);
+
+	// Popups, context menus, emoji/sticker panels, tooltips, toasts
+	set("menuBg", p.popupBg);
+	set("menuBgOver", popOver);
+	set("menuBgRipple", popRipple);
 	set("menuIconFg", p.secondaryText);
 	set("menuIconFgOver", p.primaryText);
 	set("menuSubmenuArrowFg", p.secondaryText);
 	set("menuSeparatorFg", p.divider);
+	set("emojiPanBg", p.popupBg);
+	set("emojiPanCategories", Mix(p.popupBg, p.divider, 0.35));
+	set("emojiPanHeaderFg", p.secondaryText);
+	set("emojiPanHeaderBg", WithAlpha(p.popupBg, 0xf2));
+	set("stickerPanDeleteBg", WithAlpha(black, 0xcc));
+	set("stickerPanDeleteFg", white);
+	set("toastBg", WithAlpha(p.popupBg, 0xe8));
+	set("toastFg", p.primaryText);
+	set("tooltipBg", p.popupBg);
+	set("tooltipFg", p.primaryText);
+	set("tooltipBorderFg", p.divider);
 	set("mainMenuBg", p.chatListBg);
-	set("mainMenuCoverBg", p.topBarBg);
+	set("mainMenuCoverBg", p.profileCoverBg);
 	set("mainMenuCoverFg", p.primaryText);
+	set("mainMenuCloudBg", p.buttonBg);
+	set("mainMenuCloudFg", btnFg);
 
 	// Title & top bar
 	set("titleBg", p.topBarBg);
@@ -962,8 +1214,31 @@ QByteArray CompilePaletteBytes(const PaletteConfig &p) {
 	set("titleFg", p.secondaryText);
 	set("titleFgActive", p.primaryText);
 	set("titleShadow", p.divider);
+	set("titleButtonBg", p.topBarBg);
+	set("titleButtonBgActive", p.topBarBg);
+	set("titleButtonBgOver", bgOver);
+	set("titleButtonBgActiveOver", bgOver);
+	set("titleButtonFg", p.secondaryText);
+	set("titleButtonFgActive", p.primaryText);
+	set("titleButtonFgOver", p.primaryText);
+	set("titleButtonFgActiveOver", p.primaryText);
 	set("topBarBg", p.topBarBg);
+
+	// Profile & calls & media viewer
+	set("profileStatusFgOver", p.accent);
+	set("profileVerifiedCheckBg", p.accent);
+	set("profileVerifiedCheckFg", btnFg);
+	set("profileAdminStartFg", p.accent);
 	set("historyPeerUserpicBg", p.accent);
+	set("mediaviewBg", WithAlpha(Mix(p.windowBg, black, 0.45), 0xee));
+	set("mediaviewMenuBg", p.popupBg);
+	set("mediaviewFileBg", p.windowBg);
+	set("groupCallBg", p.windowBg);
+	set("groupCallActiveFg", p.accent);
+	set("groupCallMembersBg", p.profileCoverBg);
+	set("groupCallMembersBgOver", bgOver);
+	set("groupCallMembersBgRipple", bgRipple);
+	set("groupCallMembersFg", p.primaryText);
 
 	// Chat list / dialogs
 	set("dialogsBg", p.chatListBg);
@@ -972,7 +1247,7 @@ QByteArray CompilePaletteBytes(const PaletteConfig &p) {
 	set("dialogsDateFg", p.secondaryText);
 	set("dialogsTextFg", p.secondaryText);
 	set("dialogsTextFgService", p.accent);
-	set("dialogsDraftFg", QColor(0xe6, 0x55, 0x55));
+	set("dialogsDraftFg", p.dangerFg);
 	set("dialogsBgOver", listOver);
 	set("dialogsNameFgOver", p.primaryText);
 	set("dialogsTextFgOver", Mix(p.secondaryText, p.primaryText, 0.2));
@@ -985,26 +1260,27 @@ QByteArray CompilePaletteBytes(const PaletteConfig &p) {
 	set("dialogsTextFgServiceActive", activeFg);
 	set("dialogsRippleBg", listRipple);
 	set("dialogsRippleBgActive", Mix(p.chatListSelected, hoverMix, 0.1));
-	set("dialogsUnreadBg", p.accent);
+	set("dialogsUnreadBg", p.unreadBadgeBg);
 	set("dialogsUnreadBgMuted", Mix(p.divider, p.secondaryText, 0.45));
-	set("dialogsUnreadFg", btnFg);
+	set("dialogsUnreadFg", badgeFg);
+	set("dialogsUnreadBgActive", activeFg);
+	set("dialogsUnreadFgActive", p.chatListSelected);
 	set("dialogsPinnedIconFg", p.secondaryText);
 	set("dialogsPinnedIconFgActive", activeFg);
-	set("filterInputInactiveBg", listOver);
-	set("filterInputActiveBg", bgOver);
-	set("filterInputBorderFg", p.accent);
+	set("dialogsMenuIconFg", p.secondaryText);
+	set("dialogsMenuIconFgOver", p.primaryText);
 
-	// Filters bar (leftmost folder rail)
-	set("sideBarBg", Mix(p.chatListBg, black, dark ? 0.16 : 0.04));
+	// Folder rail (leftmost sidebar)
+	set("sideBarBg", p.folderRailBg);
 	set("sideBarBgActive", p.chatListSelected);
 	set("sideBarBgRipple", listRipple);
 	set("sideBarTextFg", p.secondaryText);
 	set("sideBarTextFgActive", p.accent);
 	set("sideBarIconFg", p.secondaryText);
 	set("sideBarIconFgActive", p.accent);
-	set("sideBarBadgeBg", p.accent);
+	set("sideBarBadgeBg", p.unreadBadgeBg);
 	set("sideBarBadgeBgMuted", Mix(p.divider, p.secondaryText, 0.5));
-	set("sideBarBadgeFg", btnFg);
+	set("sideBarBadgeFg", badgeFg);
 
 	// Compose / input bar
 	set("historyComposeAreaBg", p.composeBarBg);
@@ -1022,8 +1298,13 @@ QByteArray CompilePaletteBytes(const PaletteConfig &p) {
 	set("historyComposeButtonBg", p.composeBarBg);
 	set("historyComposeButtonBgOver", bgOver);
 	set("historyComposeButtonBgRipple", bgRipple);
+	set("historyToDownBg", p.popupBg);
+	set("historyToDownBgOver", popOver);
+	set("historyToDownBgRipple", popRipple);
+	set("historyToDownFg", p.secondaryText);
+	set("historyToDownFgOver", p.primaryText);
 
-	// Message bubbles & text
+	// Message bubbles, text, service pills
 	set("msgInBg", p.incomingBubble);
 	set("msgInBgSelected", inSel);
 	set("msgOutBg", p.outgoingBubble);
@@ -1052,21 +1333,26 @@ QByteArray CompilePaletteBytes(const PaletteConfig &p) {
 	set("msgOutReplyBarColor", dark ? Mix(p.accent, white, 0.35) : p.accent);
 	set("historyOutIconFg", p.accent);
 	set("historyOutIconFgSelected", p.accent);
-	set("msgServiceBg", WithAlpha(p.topBarBg, 0xb8));
-	set("msgServiceBgSelected", WithAlpha(p.chatListSelected, 0xd0));
-	set("msgServiceFg", p.primaryText);
+	set("msgServiceBg", WithAlpha(p.servicePillBg, 0xc8));
+	set("msgServiceBgSelected", WithAlpha(p.chatListSelected, 0xd8));
+	set("msgServiceFg", ContrastFg(p.servicePillBg));
 
-	// Buttons & controls
+	// Buttons, switches, sliders & controls
 	set("activeButtonBg", p.buttonBg);
 	set("activeButtonBgOver", buttonHover);
 	set("activeButtonBgRipple", buttonRipple);
 	set("activeButtonFg", btnFg);
 	set("activeButtonFgOver", btnFg);
+	set("activeButtonSecondaryFg", Mix(btnFg, p.buttonBg, 0.2));
 	set("lightButtonFg", p.accent);
 	set("lightButtonFgOver", accentHover);
 	set("lightButtonBg", WithAlpha(p.windowBg, 0x00));
 	set("lightButtonBgOver", WithAlpha(p.accent, 0x22));
 	set("lightButtonBgRipple", WithAlpha(p.accent, 0x38));
+	set("attentionButtonFg", p.dangerFg);
+	set("attentionButtonFgOver", p.dangerFg);
+	set("attentionButtonBgOver", WithAlpha(p.dangerFg, 0x22));
+	set("attentionButtonBgRipple", WithAlpha(p.dangerFg, 0x38));
 	set("outlineButtonBg", p.windowBg);
 	set("outlineButtonBgOver", bgOver);
 	set("outlineButtonBgRipple", bgRipple);
@@ -1074,8 +1360,8 @@ QByteArray CompilePaletteBytes(const PaletteConfig &p) {
 	set("checkboxFg", p.secondaryText);
 	set("sliderBgActive", p.accent);
 	set("sliderBgInactive", p.divider);
-	set("profileVerifiedCheckBg", p.accent);
-	set("profileVerifiedCheckFg", btnFg);
+	set("radialFg", btnFg);
+	set("radialBg", WithAlpha(black, 0x66));
 
 	// Scrollbars
 	set("scrollBarBg", WithAlpha(p.primaryText, 0x44));
@@ -1100,17 +1386,25 @@ QString ElementName(ThemeElement el) {
 	case ThemeElement::WindowBg: return u"Window Background"_q;
 	case ThemeElement::ChatListBg: return u"Chat List"_q;
 	case ThemeElement::ChatListSelected: return u"Active Chat"_q;
+	case ThemeElement::FolderRailBg: return u"Folder Rail"_q;
 	case ThemeElement::TopBarBg: return u"Top Header Bar"_q;
 	case ThemeElement::ComposeBarBg: return u"Compose Bar"_q;
+	case ThemeElement::ProfileCoverBg: return u"Profile Header"_q;
+	case ThemeElement::ProfileButtonBg: return u"Profile Buttons"_q;
+	case ThemeElement::ProfileButtonFg: return u"Profile Btn Text"_q;
 	case ThemeElement::PrimaryText: return u"Primary Text"_q;
 	case ThemeElement::SecondaryText: return u"Secondary Text"_q;
 	case ThemeElement::Accent: return u"Accent Color"_q;
+	case ThemeElement::UnreadBadgeBg: return u"Unread Badges"_q;
 	case ThemeElement::IncomingBubble: return u"Incoming Bubble"_q;
 	case ThemeElement::OutgoingBubble: return u"Outgoing Bubble"_q;
 	case ThemeElement::IncomingText: return u"Incoming Text"_q;
 	case ThemeElement::OutgoingText: return u"Outgoing Text"_q;
+	case ThemeElement::ServicePillBg: return u"Date / Service Pill"_q;
+	case ThemeElement::ButtonBg: return u"Action Buttons"_q;
+	case ThemeElement::DangerFg: return u"Danger / Warnings"_q;
+	case ThemeElement::PopupBg: return u"Menus & Emoji Panel"_q;
 	case ThemeElement::Divider: return u"Borders & Dividers"_q;
-	case ThemeElement::ButtonBg: return u"Buttons"_q;
 	case ThemeElement::NotesBg: return u"Notes Surface"_q;
 	case ThemeElement::NotesAccent: return u"Notes Accent"_q;
 	case ThemeElement::Count: break;
@@ -1155,6 +1449,7 @@ bool ImportThemeFile(const QString &path, QString *error) {
 	auto &s = Current();
 	DeserializeInto(doc.object(), s, false);
 	if (s.palette.enabled) {
+		S().paletteTimer.cancel();
 		ApplyLivePalette();
 	}
 	SaveNow();

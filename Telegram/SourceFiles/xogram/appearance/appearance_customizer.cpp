@@ -476,6 +476,14 @@ public:
 		}
 	}
 
+	void setProfileMode(bool profileMode) {
+		if (_profileMode != profileMode) {
+			_profileMode = profileMode;
+			_hoveredZone = -1;
+			update();
+		}
+	}
+
 protected:
 	int resizeGetHeight(int) override {
 		return 246;
@@ -496,15 +504,24 @@ protected:
 		const auto cWindow = col(ThemeElement::WindowBg, st::windowBg->c);
 		const auto cChatList = col(ThemeElement::ChatListBg, st::dialogsBg->c);
 		const auto cChatSel = col(ThemeElement::ChatListSelected, st::dialogsBgActive->c);
+		const auto cRail = col(ThemeElement::FolderRailBg, st::sideBarBg->c);
 		const auto cTopBar = col(ThemeElement::TopBarBg, st::topBarBg->c);
 		const auto cCompose = col(ThemeElement::ComposeBarBg, st::historyComposeAreaBg->c);
+		const auto cProfileCover = col(ThemeElement::ProfileCoverBg, st::boxDividerBg->c);
+		const auto cProfileBtn = col(ThemeElement::ProfileButtonBg, st::windowBg->c);
+		const auto cProfileBtnFg = col(ThemeElement::ProfileButtonFg, st::windowBoldFg->c);
 		const auto cText = col(ThemeElement::PrimaryText, st::windowFg->c);
 		const auto cSub = col(ThemeElement::SecondaryText, st::windowSubTextFg->c);
 		const auto cAccent = col(ThemeElement::Accent, st::windowBgActive->c);
+		const auto cBadge = col(ThemeElement::UnreadBadgeBg, st::dialogsUnreadBg->c);
 		const auto cInBubble = col(ThemeElement::IncomingBubble, st::msgInBg->c);
 		const auto cOutBubble = col(ThemeElement::OutgoingBubble, st::msgOutBg->c);
 		const auto cInText = col(ThemeElement::IncomingText, st::historyTextInFg->c);
 		const auto cOutText = col(ThemeElement::OutgoingText, st::historyTextOutFg->c);
+		const auto cService = col(ThemeElement::ServicePillBg, st::msgServiceBg->c);
+		const auto cButton = col(ThemeElement::ButtonBg, st::activeButtonBg->c);
+		const auto cDanger = col(ThemeElement::DangerFg, st::attentionButtonFg->c);
+		const auto cPopup = col(ThemeElement::PopupBg, st::menuBg->c);
 		const auto cDivider = col(ThemeElement::Divider, st::shadowFg->c);
 		const auto cNotesBg = s.notes.customColors
 			? s.notes.surfaceColor
@@ -520,221 +537,359 @@ protected:
 		p.save();
 		p.setClipPath(outerClip);
 
-		// Layout: Chat list (132px) | Chat viewport (flex) | Mini Notes (128px)
-		const auto sideW = 132;
-		const auto notesW = 128;
-		const auto chatW = std::max(140, outer.width() - sideW - notesW);
-		const auto topH = 34;
-		const auto composeH = 34;
+		if (_profileMode) {
+			// --- Interactive Profile + Menus & Controls Preview ---
+			const auto leftW = outer.width() * 58 / 100;
+			const auto profRect = QRect(outer.left(), outer.top(), leftW, outer.height());
+			const auto rightRect = QRect(profRect.right() + 1, outer.top(), outer.width() - leftW - 1, outer.height());
 
-		const auto listRect = QRect(outer.left(), outer.top(), sideW, outer.height());
-		const auto chatAllRect = QRect(listRect.right() + 1, outer.top(), chatW, outer.height());
-		const auto topBarRect = QRect(chatAllRect.left(), chatAllRect.top(), chatAllRect.width(), topH);
-		const auto composeRect = QRect(chatAllRect.left(), chatAllRect.bottom() - composeH + 1, chatAllRect.width(), composeH);
-		const auto chatAreaRect = QRect(
-			chatAllRect.left(),
-			topBarRect.bottom() + 1,
-			chatAllRect.width(),
-			std::max(40, composeRect.top() - topBarRect.bottom() - 1));
-		const auto notesRect = QRect(chatAllRect.right() + 1, outer.top(), notesW, outer.height());
+			// Profile Cover Header
+			const auto coverH = 128;
+			const auto coverRect = QRect(profRect.left(), profRect.top(), profRect.width(), coverH);
+			const auto infoRect = QRect(profRect.left(), coverRect.bottom() + 1, profRect.width(), profRect.height() - coverH - 1);
+			p.fillRect(coverRect, cProfileCover);
+			p.fillRect(infoRect, cWindow);
+			p.fillRect(profRect.left(), coverRect.bottom(), profRect.width(), 1, cDivider);
 
-		// 1. Paint Chat List
-		p.fillRect(listRect, cChatList);
-		const auto rowH = 44;
-		const auto activeRowRect = QRect(listRect.left() + 6, listRect.top() + 36, listRect.width() - 12, rowH);
-		p.setPen(Qt::NoPen);
-		p.setBrush(cChatSel);
-		p.drawRoundedRect(activeRowRect, 8, 8);
-
-		// Mini search bar in chat list
-		p.setBrush(Blend(cChatList, IsDarkColor(cChatList) ? Qt::white : Qt::black, 0.08));
-		p.drawRoundedRect(QRect(listRect.left() + 8, listRect.top() + 8, listRect.width() - 16, 20), 9, 9);
-
-		// 3 mini chat rows
-		const auto drawRow = [&](int idx, const QString &name, const QString &msg, bool active, bool badge) {
-			const auto ry = listRect.top() + 36 + idx * (rowH + 4);
-			const auto avRect = QRect(listRect.left() + 12, ry + 8, 26, 26);
-			p.setBrush(active ? cAccent : Blend(cAccent, cSub, 0.45));
-			p.drawEllipse(avRect);
+			// Avatar & Name
+			const auto av = QRect(coverRect.center().x() - 21, coverRect.top() + 10, 42, 42);
+			p.setPen(Qt::NoPen);
+			p.setBrush(cAccent);
+			p.drawEllipse(av);
 			p.setFont(st::semiboldFont);
-			p.setPen(active ? (IsDarkColor(cChatSel) ? Qt::white : QColor(20, 24, 32)) : cText);
-			p.drawText(QRect(avRect.right() + 7, ry + 6, listRect.width() - 56, 16), name, style::al_left);
+			p.setPen(cText);
+			p.drawText(QRect(coverRect.left() + 10, av.bottom() + 4, coverRect.width() - 20, 18), u"Telegram ✓"_q, style::al_center);
 			p.setFont(st::normalFont);
-			p.setPen(active ? Alpha(IsDarkColor(cChatSel) ? Qt::white : QColor(20, 24, 32), 190) : cSub);
-			p.drawText(QRect(avRect.right() + 7, ry + 22, listRect.width() - 56, 15), msg, style::al_left);
-			if (badge) {
-				const auto br = QRect(listRect.right() - 24, ry + 21, 14, 14);
-				p.setBrush(cAccent);
-				p.drawEllipse(br);
+			p.setPen(cSub);
+			p.drawText(QRect(coverRect.left() + 10, av.bottom() + 21, coverRect.width() - 20, 15), u"online · profile preview"_q, style::al_center);
+
+			// 3 Profile Action Buttons (Message, Mute, More)
+			const auto btnGap = 8;
+			const auto btnW = (coverRect.width() - 24 - btnGap * 2) / 3;
+			const auto btnY = coverRect.bottom() - 36;
+			const auto btn1 = QRect(coverRect.left() + 12, btnY, btnW, 30);
+			const auto btn2 = QRect(btn1.right() + btnGap, btnY, btnW, 30);
+			const auto btn3 = QRect(btn2.right() + btnGap, btnY, btnW, 30);
+			const QString labels[3] = { u"Message"_q, u"Mute"_q, u"More"_q };
+			const QRect btns[3] = { btn1, btn2, btn3 };
+			for (auto i = 0; i != 3; ++i) {
+				p.setPen(QPen(Alpha(cDivider, 120), 1.0));
+				p.setBrush(cProfileBtn);
+				p.drawRoundedRect(btns[i], 8, 8);
+				p.setPen(cProfileBtnFg);
+				p.drawText(btns[i], labels[i], style::al_center);
 			}
-		};
-		drawRow(0, _chatTitle.left(10), u"Liquid glass…"_q, true, false);
-		drawRow(1, u"Channel"_q, u"New update!"_q, false, true);
-		drawRow(2, u"Topics #1"_q, u"Design ideas"_q, false, false);
 
-		// 2. Paint Chat Background (REAL wallpaper + filters!)
-		const auto *activeBg = _previewGlobalOnly
-			? (s.globalBackground.active() ? &s.globalBackground : nullptr)
-			: ResolveBackground(_threadKey);
+			// Profile Info rows
+			p.setPen(cText);
+			p.drawText(QRect(infoRect.left() + 14, infoRect.top() + 10, infoRect.width() - 28, 18), u"@xogramo"_q, style::al_left);
+			p.setPen(cSub);
+			p.drawText(QRect(infoRect.left() + 14, infoRect.top() + 28, infoRect.width() - 28, 16), u"Username"_q, style::al_left);
+			p.setPen(cAccent);
+			p.drawText(QRect(infoRect.left() + 14, infoRect.top() + 52, infoRect.width() - 28, 18), u"ADD TO CONTACTS"_q, style::al_left);
+			p.setPen(cDanger);
+			const auto dangerRect = QRect(infoRect.left() + 14, infoRect.top() + 76, infoRect.width() - 28, 18);
+			p.drawText(dangerRect, u"Block User / Danger"_q, style::al_left);
 
-		auto paintedWallpaper = false;
-		if (activeBg) {
-			p.save();
-			p.translate(chatAreaRect.topLeft());
-			paintedWallpaper = PaintBackgroundConfig(
-				p,
-				*activeBg,
-				this,
-				chatAreaRect.size(),
-				QRect(QPoint(), chatAreaRect.size()),
-				false);
-			p.restore();
-		}
-		if (!paintedWallpaper) {
-			auto bgGrad = QLinearGradient(chatAreaRect.topLeft(), chatAreaRect.bottomRight());
-			bgGrad.setColorAt(0.0, Blend(cWindow, cAccent, 0.16));
-			bgGrad.setColorAt(1.0, Blend(cWindow, Qt::black, IsDarkColor(cWindow) ? 0.35 : 0.08));
-			p.fillRect(chatAreaRect, bgGrad);
-		}
+			// Right side: Popup Menu + Action Button + Unread Badge + Service Pill
+			p.fillRect(rightRect, cChatList);
+			p.fillRect(profRect.right(), outer.top(), 1, outer.height(), cDivider);
 
-		// Glass backdrop for bubbles
-		const auto &inStyle = s.bubbles.incoming;
-		const auto &outStyle = s.bubbles.unifyAll ? s.bubbles.incoming : s.bubbles.outgoing;
-		auto backdropIn = activeBg
-			? GlassBackdropForConfig(*activeBg, chatAreaRect.size(), inStyle.glassBlur)
-			: QPixmap();
-		auto backdropOut = activeBg
-			? GlassBackdropForConfig(*activeBg, chatAreaRect.size(), outStyle.glassBlur)
-			: QPixmap();
-
-		// Incoming & outgoing bubbles
-		const auto inRect = QRect(chatAreaRect.left() + 12, chatAreaRect.top() + 14, std::min(182, chatAreaRect.width() - 40), 48);
-		const auto outRect = QRect(
-			chatAreaRect.right() - 12 - std::min(176, chatAreaRect.width() - 40),
-			inRect.bottom() + 12,
-			std::min(176, chatAreaRect.width() - 40),
-			48);
-
-		auto roundIn = Ui::BubbleRounding{
-			Ui::BubbleCornerRounding::Large,
-			Ui::BubbleCornerRounding::Large,
-			Ui::BubbleCornerRounding::Tail,
-			Ui::BubbleCornerRounding::Large,
-		};
-		auto roundOut = Ui::BubbleRounding{
-			Ui::BubbleCornerRounding::Large,
-			Ui::BubbleCornerRounding::Large,
-			Ui::BubbleCornerRounding::Large,
-			Ui::BubbleCornerRounding::Tail,
-		};
-
-		const auto drawPreviewBubble = [&](
-				const QRect &r,
-				const Ui::BubbleRounding &rounding,
-				const BubbleStyle &bs,
-				const QColor &baseC,
-				const QColor &txtC,
-				bool outbg,
-				const QPixmap &backdrop,
-				const QString &line1,
-				const QString &line2) {
-			if (bs.mode == BubbleStyleMode::Default) {
-				p.setPen(Qt::NoPen);
-				p.setBrush(baseC);
-				p.drawRoundedRect(r, 14, 14);
-			} else {
-				const auto src = QRect(r.topLeft() - chatAreaRect.topLeft(), r.size())
-					.intersected(QRect(QPoint(), backdrop.size()));
-				PaintBubbleStyled(
-					p, r, rounding, bs, baseC, cAccent, outbg, false, true, backdrop, src);
-			}
+			const auto popupRect = QRect(rightRect.left() + 12, rightRect.top() + 12, rightRect.width() - 24, 96);
+			p.setPen(QPen(cDivider, 1.0));
+			p.setBrush(cPopup);
+			p.drawRoundedRect(popupRect, 10, 10);
+			p.setFont(st::semiboldFont);
+			p.setPen(cText);
+			p.drawText(QRect(popupRect.left() + 12, popupRect.top() + 10, popupRect.width() - 24, 18), u"Menu & Emoji Panel"_q, style::al_left);
 			p.setFont(st::normalFont);
-			p.setPen(txtC);
-			p.drawText(QRect(r.left() + 10, r.top() + 7, r.width() - 20, 18), line1, style::al_left);
-			p.setPen(Alpha(txtC, 180));
-			p.drawText(QRect(r.left() + 10, r.top() + 24, r.width() - 20, 16), line2, style::al_left);
-		};
+			p.setPen(cSub);
+			p.drawText(QRect(popupRect.left() + 12, popupRect.top() + 34, popupRect.width() - 24, 16), u"Reply · Copy · Pin"_q, style::al_left);
+			p.drawText(QRect(popupRect.left() + 12, popupRect.top() + 56, popupRect.width() - 24, 16), u"😀 🔥 ✨ ❤️ 🎉"_q, style::al_left);
 
-		drawPreviewBubble(
-			inRect, roundIn, inStyle, cInBubble, cInText, false, backdropIn,
-			u"Look at this glass ✨"_q, u"12:41"_q);
-		drawPreviewBubble(
-			outRect, roundOut, outStyle, cOutBubble, cOutText, true, backdropOut,
-			u"Click any element!"_q, u"12:42 ✓✓"_q);
+			const auto actBtnRect = QRect(rightRect.left() + 12, popupRect.bottom() + 14, rightRect.width() - 24, 32);
+			p.setPen(Qt::NoPen);
+			p.setBrush(cButton);
+			p.drawRoundedRect(actBtnRect, 9, 9);
+			p.setFont(st::semiboldFont);
+			p.setPen(IsDarkColor(cButton) ? Qt::white : QColor(20, 24, 32));
+			p.drawText(actBtnRect, u"Primary Action Button"_q, style::al_center);
 
-		// 3. Top bar & Compose bar
-		p.fillRect(topBarRect, cTopBar);
-		p.setFont(st::semiboldFont);
-		p.setPen(cText);
-		p.drawText(QRect(topBarRect.left() + 12, topBarRect.top(), topBarRect.width() - 48, topBarRect.height()),
-			_chatTitle, style::al_left);
-		const auto accentDotRect = QRect(topBarRect.right() - 26, topBarRect.top() + 9, 16, 16);
-		p.setPen(Qt::NoPen);
-		p.setBrush(cAccent);
-		p.drawEllipse(accentDotRect);
+			const auto pillRect = QRect(rightRect.left() + 12, actBtnRect.bottom() + 12, rightRect.width() - 64, 24);
+			p.setBrush(Alpha(cService, 215));
+			p.drawRoundedRect(pillRect, 12, 12);
+			p.setFont(st::normalFont);
+			p.setPen(IsDarkColor(cService) ? Qt::white : QColor(20, 24, 32));
+			p.drawText(pillRect, u"Today · Date Pill"_q, style::al_center);
 
-		p.fillRect(composeRect, cCompose);
-		p.setPen(Qt::NoPen);
-		p.setBrush(Blend(cCompose, IsDarkColor(cCompose) ? Qt::white : Qt::black, 0.08));
-		p.drawRoundedRect(QRect(composeRect.left() + 10, composeRect.top() + 7, composeRect.width() - 46, 20), 10, 10);
-		p.setFont(st::normalFont);
-		p.setPen(cSub);
-		p.drawText(QRect(composeRect.left() + 18, composeRect.top() + 7, composeRect.width() - 60, 20), u"Message…"_q, style::al_left);
-		const auto sendBtnRect = QRect(composeRect.right() - 28, composeRect.top() + 6, 22, 22);
-		p.setBrush(cAccent);
-		p.drawEllipse(sendBtnRect);
+			const auto badgeRect = QRect(pillRect.right() + 8, pillRect.top(), 32, 24);
+			p.setBrush(cBadge);
+			p.drawRoundedRect(badgeRect, 12, 12);
+			p.setPen(IsDarkColor(cBadge) ? Qt::white : QColor(20, 24, 32));
+			p.drawText(badgeRect, u"99"_q, style::al_center);
 
-		// 4. Mini Notes Panel (with synced transparency / glass!)
-		const auto notesGlass = s.notes.transparent
-			&& (!s.notes.syncWithTheme || HasAnyTransparencyOrWallpaper());
-		if (notesGlass && activeBg) {
-			const auto nBackdrop = GlassBackdropForConfig(*activeBg, notesRect.size(), s.notes.glassBlur);
-			if (!nBackdrop.isNull()) {
-				p.drawPixmap(notesRect, nBackdrop);
-			}
-			const auto alpha = int(std::round(std::clamp(s.notes.opacity, 15, 100) * 2.55));
-			p.fillRect(notesRect, Alpha(cNotesBg, alpha));
-			// Top specular glaze
-			auto nGloss = QLinearGradient(notesRect.topLeft(), QPointF(notesRect.left(), notesRect.top() + 40));
-			nGloss.setColorAt(0.0, Alpha(Qt::white, IsDarkColor(cNotesBg) ? 28 : 75));
-			nGloss.setColorAt(1.0, QColor(255, 255, 255, 0));
-			p.fillRect(notesRect, nGloss);
+			_zones = {
+				{ ThemeElement::ProfileButtonBg, btn1, u"Profile Buttons"_q },
+				{ ThemeElement::ProfileButtonFg, btn2, u"Profile Btn Text"_q },
+				{ ThemeElement::ProfileButtonBg, btn3, u"Profile Buttons"_q },
+				{ ThemeElement::ProfileCoverBg, coverRect, u"Profile Header"_q },
+				{ ThemeElement::DangerFg, dangerRect, u"Danger / Warnings"_q },
+				{ ThemeElement::WindowBg, infoRect, u"Window Background"_q },
+				{ ThemeElement::PopupBg, popupRect, u"Menus & Emoji Panel"_q },
+				{ ThemeElement::ButtonBg, actBtnRect, u"Action Buttons"_q },
+				{ ThemeElement::ServicePillBg, pillRect, u"Date / Service Pill"_q },
+				{ ThemeElement::UnreadBadgeBg, badgeRect, u"Unread Badges"_q },
+				{ ThemeElement::ChatListBg, rightRect, u"Chat List"_q },
+			};
 		} else {
-			p.fillRect(notesRect, cNotesBg);
+			// --- Interactive Chat + Folder Rail + Notes Preview ---
+			const auto railW = 28;
+			const auto sideW = 120;
+			const auto notesW = 122;
+			const auto chatW = std::max(140, outer.width() - railW - sideW - notesW);
+			const auto topH = 34;
+			const auto composeH = 34;
+
+			const auto railRect = QRect(outer.left(), outer.top(), railW, outer.height());
+			const auto listRect = QRect(railRect.right() + 1, outer.top(), sideW, outer.height());
+			const auto chatAllRect = QRect(listRect.right() + 1, outer.top(), chatW, outer.height());
+			const auto topBarRect = QRect(chatAllRect.left(), chatAllRect.top(), chatAllRect.width(), topH);
+			const auto composeRect = QRect(chatAllRect.left(), chatAllRect.bottom() - composeH + 1, chatAllRect.width(), composeH);
+			const auto chatAreaRect = QRect(
+				chatAllRect.left(),
+				topBarRect.bottom() + 1,
+				chatAllRect.width(),
+				std::max(40, composeRect.top() - topBarRect.bottom() - 1));
+			const auto notesRect = QRect(chatAllRect.right() + 1, outer.top(), notesW, outer.height());
+
+			// 0. Folder rail
+			p.fillRect(railRect, cRail);
+			p.setPen(Qt::NoPen);
+			p.setBrush(cAccent);
+			p.drawRoundedRect(QRect(railRect.left() + 6, railRect.top() + 14, 16, 16), 5, 5);
+			p.setBrush(Alpha(cSub, 140));
+			p.drawRoundedRect(QRect(railRect.left() + 6, railRect.top() + 40, 16, 16), 5, 5);
+			p.drawRoundedRect(QRect(railRect.left() + 6, railRect.top() + 66, 16, 16), 5, 5);
+
+			// 1. Paint Chat List
+			p.fillRect(listRect, cChatList);
+			const auto rowH = 44;
+			const auto activeRowRect = QRect(listRect.left() + 6, listRect.top() + 36, listRect.width() - 12, rowH);
+			p.setPen(Qt::NoPen);
+			p.setBrush(cChatSel);
+			p.drawRoundedRect(activeRowRect, 8, 8);
+
+			p.setBrush(Blend(cChatList, IsDarkColor(cChatList) ? Qt::white : Qt::black, 0.08));
+			p.drawRoundedRect(QRect(listRect.left() + 8, listRect.top() + 8, listRect.width() - 16, 20), 9, 9);
+
+			auto unreadDotRect = QRect();
+			const auto drawRow = [&](int idx, const QString &name, const QString &msg, bool active, bool badge) {
+				const auto ry = listRect.top() + 36 + idx * (rowH + 4);
+				const auto avRect = QRect(listRect.left() + 10, ry + 9, 24, 24);
+				p.setBrush(active ? cAccent : Blend(cAccent, cSub, 0.45));
+				p.drawEllipse(avRect);
+				p.setFont(st::semiboldFont);
+				p.setPen(active ? (IsDarkColor(cChatSel) ? Qt::white : QColor(20, 24, 32)) : cText);
+				p.drawText(QRect(avRect.right() + 6, ry + 6, listRect.width() - 50, 16), name, style::al_left);
+				p.setFont(st::normalFont);
+				p.setPen(active ? Alpha(IsDarkColor(cChatSel) ? Qt::white : QColor(20, 24, 32), 190) : cSub);
+				p.drawText(QRect(avRect.right() + 6, ry + 22, listRect.width() - 50, 15), msg, style::al_left);
+				if (badge) {
+					unreadDotRect = QRect(listRect.right() - 22, ry + 21, 14, 14);
+					p.setBrush(cBadge);
+					p.drawEllipse(unreadDotRect);
+				}
+			};
+			drawRow(0, _chatTitle.left(9), u"Liquid glass…"_q, true, false);
+			drawRow(1, u"Channel"_q, u"New update!"_q, false, true);
+			drawRow(2, u"Topics #1"_q, u"Design ideas"_q, false, false);
+
+			// 2. Paint Chat Background (REAL wallpaper + filters!)
+			const auto *activeBg = _previewGlobalOnly
+				? (s.globalBackground.active() ? &s.globalBackground : nullptr)
+				: ResolveBackground(_threadKey);
+
+			auto paintedWallpaper = false;
+			if (activeBg) {
+				p.save();
+				p.translate(chatAreaRect.topLeft());
+				paintedWallpaper = PaintBackgroundConfig(
+					p,
+					*activeBg,
+					this,
+					chatAreaRect.size(),
+					QRect(QPoint(), chatAreaRect.size()),
+					false);
+				p.restore();
+			}
+			if (!paintedWallpaper) {
+				auto bgGrad = QLinearGradient(chatAreaRect.topLeft(), chatAreaRect.bottomRight());
+				bgGrad.setColorAt(0.0, Blend(cWindow, cAccent, 0.16));
+				bgGrad.setColorAt(1.0, Blend(cWindow, Qt::black, IsDarkColor(cWindow) ? 0.35 : 0.08));
+				p.fillRect(chatAreaRect, bgGrad);
+			}
+
+			// Service / date pill
+			const auto serviceRect = QRect(chatAreaRect.center().x() - 34, chatAreaRect.top() + 5, 68, 17);
+			p.setPen(Qt::NoPen);
+			p.setBrush(Alpha(cService, 200));
+			p.drawRoundedRect(serviceRect, 8, 8);
+			p.setFont(st::normalFont);
+			p.setPen(IsDarkColor(cService) ? Qt::white : QColor(20, 24, 32));
+			p.drawText(serviceRect, u"Today"_q, style::al_center);
+
+			// Glass backdrop for bubbles (scaled cleanly to 1/4-res backdrop!)
+			const auto &inStyle = s.bubbles.incoming;
+			const auto &outStyle = s.bubbles.unifyAll ? s.bubbles.incoming : s.bubbles.outgoing;
+			auto backdropIn = activeBg
+				? GlassBackdropForConfig(*activeBg, chatAreaRect.size(), inStyle.glassBlur)
+				: QPixmap();
+			auto backdropOut = activeBg
+				? GlassBackdropForConfig(*activeBg, chatAreaRect.size(), outStyle.glassBlur)
+				: QPixmap();
+
+			const auto inRect = QRect(chatAreaRect.left() + 10, serviceRect.bottom() + 8, std::min(176, chatAreaRect.width() - 30), 46);
+			const auto outRect = QRect(
+				chatAreaRect.right() - 10 - std::min(170, chatAreaRect.width() - 30),
+				inRect.bottom() + 10,
+				std::min(170, chatAreaRect.width() - 30),
+				46);
+
+			auto roundIn = Ui::BubbleRounding{
+				Ui::BubbleCornerRounding::Large,
+				Ui::BubbleCornerRounding::Large,
+				Ui::BubbleCornerRounding::Tail,
+				Ui::BubbleCornerRounding::Large,
+			};
+			auto roundOut = Ui::BubbleRounding{
+				Ui::BubbleCornerRounding::Large,
+				Ui::BubbleCornerRounding::Large,
+				Ui::BubbleCornerRounding::Large,
+				Ui::BubbleCornerRounding::Tail,
+			};
+
+			const auto drawPreviewBubble = [&](
+					const QRect &r,
+					const Ui::BubbleRounding &rounding,
+					const BubbleStyle &bs,
+					const QColor &baseC,
+					const QColor &txtC,
+					bool outbg,
+					const QPixmap &backdrop,
+					const QString &line1,
+					const QString &line2) {
+				if (bs.mode == BubbleStyleMode::Default) {
+					p.setPen(Qt::NoPen);
+					p.setBrush(baseC);
+					p.drawRoundedRect(r, 14, 14);
+				} else {
+					auto src = QRect();
+					if (!backdrop.isNull()) {
+						const auto rel = r.topLeft() - chatAreaRect.topLeft();
+						const auto sx = double(backdrop.width()) / std::max(1, chatAreaRect.width());
+						const auto sy = double(backdrop.height()) / std::max(1, chatAreaRect.height());
+						src = QRect(
+							std::clamp(int(std::floor(rel.x() * sx)), 0, std::max(0, backdrop.width() - 1)),
+							std::clamp(int(std::floor(rel.y() * sy)), 0, std::max(0, backdrop.height() - 1)),
+							std::max(1, int(std::ceil(r.width() * sx))),
+							std::max(1, int(std::ceil(r.height() * sy))));
+					}
+					PaintBubbleStyled(
+						p, r, rounding, bs, baseC, cAccent, outbg, false, true, backdrop, src);
+				}
+				p.setFont(st::normalFont);
+				p.setPen(txtC);
+				p.drawText(QRect(r.left() + 10, r.top() + 6, r.width() - 20, 18), line1, style::al_left);
+				p.setPen(Alpha(txtC, 180));
+				p.drawText(QRect(r.left() + 10, r.top() + 23, r.width() - 20, 16), line2, style::al_left);
+			};
+
+			drawPreviewBubble(
+				inRect, roundIn, inStyle, cInBubble, cInText, false, backdropIn,
+				u"Look at this glass ✨"_q, u"12:41"_q);
+			drawPreviewBubble(
+				outRect, roundOut, outStyle, cOutBubble, cOutText, true, backdropOut,
+				u"Click any element!"_q, u"12:42 ✓✓"_q);
+
+			// 3. Top bar & Compose bar
+			p.fillRect(topBarRect, cTopBar);
+			p.setFont(st::semiboldFont);
+			p.setPen(cText);
+			p.drawText(QRect(topBarRect.left() + 10, topBarRect.top(), topBarRect.width() - 44, topBarRect.height()),
+				_chatTitle, style::al_left);
+			const auto accentDotRect = QRect(topBarRect.right() - 24, topBarRect.top() + 9, 16, 16);
+			p.setPen(Qt::NoPen);
+			p.setBrush(cAccent);
+			p.drawEllipse(accentDotRect);
+
+			p.fillRect(composeRect, cCompose);
+			p.setPen(Qt::NoPen);
+			p.setBrush(Blend(cCompose, IsDarkColor(cCompose) ? Qt::white : Qt::black, 0.08));
+			p.drawRoundedRect(QRect(composeRect.left() + 10, composeRect.top() + 7, composeRect.width() - 46, 20), 10, 10);
+			p.setFont(st::normalFont);
+			p.setPen(cSub);
+			p.drawText(QRect(composeRect.left() + 18, composeRect.top() + 7, composeRect.width() - 60, 20), u"Message…"_q, style::al_left);
+			const auto sendBtnRect = QRect(composeRect.right() - 28, composeRect.top() + 6, 22, 22);
+			p.setBrush(cAccent);
+			p.drawEllipse(sendBtnRect);
+
+			// 4. Mini Notes Panel (synced unified style!)
+			const auto notesGlass = s.notes.transparent
+				&& (!s.notes.syncWithTheme || HasAnyTransparencyOrWallpaper());
+			if (notesGlass && activeBg) {
+				const auto nBackdrop = GlassBackdropForConfig(*activeBg, notesRect.size(), s.notes.glassBlur);
+				if (!nBackdrop.isNull()) {
+					p.drawPixmap(notesRect, nBackdrop);
+				}
+				const auto alpha = int(std::round(std::clamp(s.notes.opacity, 15, 100) * 2.55));
+				p.fillRect(notesRect, Alpha(cNotesBg, alpha));
+				auto nGloss = QLinearGradient(notesRect.topLeft(), QPointF(notesRect.left(), notesRect.top() + 40));
+				nGloss.setColorAt(0.0, Alpha(Qt::white, IsDarkColor(cNotesBg) ? 28 : 75));
+				nGloss.setColorAt(1.0, QColor(255, 255, 255, 0));
+				p.fillRect(notesRect, nGloss);
+			} else {
+				p.fillRect(notesRect, cNotesBg);
+			}
+			p.setFont(st::semiboldFont);
+			p.setPen(cNotesAccent);
+			p.drawText(QRect(notesRect.left() + 10, notesRect.top() + 9, notesRect.width() - 16, 18), u"Notes"_q, style::al_left);
+			p.setFont(st::normalFont);
+			p.setPen(IsDarkColor(cNotesBg) ? QColor(235, 240, 250) : QColor(28, 32, 42));
+			p.drawText(QRect(notesRect.left() + 10, notesRect.top() + 34, notesRect.width() - 18, 16), u"# Unified"_q, style::al_left);
+			p.setPen(Alpha(IsDarkColor(cNotesBg) ? Qt::white : Qt::black, 165));
+			p.drawText(QRect(notesRect.left() + 10, notesRect.top() + 54, notesRect.width() - 18, 16), u"• Glass UI"_q, style::al_left);
+			p.drawText(QRect(notesRect.left() + 10, notesRect.top() + 72, notesRect.width() - 18, 16), u"• 60fps fast"_q, style::al_left);
+
+			// Dividers
+			p.fillRect(railRect.right(), outer.top(), 1, outer.height(), cDivider);
+			p.fillRect(listRect.right(), outer.top(), 1, outer.height(), cDivider);
+			p.fillRect(chatAllRect.right(), outer.top(), 1, outer.height(), cDivider);
+			p.fillRect(topBarRect.left(), topBarRect.bottom(), topBarRect.width(), 1, cDivider);
+			p.fillRect(composeRect.left(), composeRect.top(), composeRect.width(), 1, cDivider);
+
+			_zones = {
+				{ ThemeElement::OutgoingBubble, outRect, u"Outgoing Bubble"_q },
+				{ ThemeElement::IncomingBubble, inRect, u"Incoming Bubble"_q },
+				{ ThemeElement::ServicePillBg, serviceRect, u"Date / Service Pill"_q },
+				{ ThemeElement::Accent, sendBtnRect, u"Accent Color"_q },
+				{ ThemeElement::Accent, accentDotRect, u"Accent Color"_q },
+				{ ThemeElement::UnreadBadgeBg, unreadDotRect, u"Unread Badges"_q },
+				{ ThemeElement::ChatListSelected, activeRowRect, u"Active Chat"_q },
+				{ ThemeElement::TopBarBg, topBarRect, u"Top Header Bar"_q },
+				{ ThemeElement::ComposeBarBg, composeRect, u"Compose Bar"_q },
+				{ ThemeElement::NotesAccent, QRect(notesRect.left(), notesRect.top(), notesRect.width(), 30), u"Notes Accent"_q },
+				{ ThemeElement::NotesBg, notesRect, u"Notes Surface"_q },
+				{ ThemeElement::FolderRailBg, railRect, u"Folder Rail"_q },
+				{ ThemeElement::ChatListBg, listRect, u"Chat List"_q },
+				{ ThemeElement::WindowBg, chatAreaRect, u"Window / Chat Background"_q },
+			};
 		}
-		p.setFont(st::semiboldFont);
-		p.setPen(cNotesAccent);
-		p.drawText(QRect(notesRect.left() + 10, notesRect.top() + 9, notesRect.width() - 16, 18), u"Notes"_q, style::al_left);
-		p.setFont(st::normalFont);
-		p.setPen(IsDarkColor(cNotesBg) ? QColor(235, 240, 250) : QColor(28, 32, 42));
-		p.drawText(QRect(notesRect.left() + 10, notesRect.top() + 34, notesRect.width() - 18, 16), u"# Today"_q, style::al_left);
-		p.setPen(Alpha(IsDarkColor(cNotesBg) ? Qt::white : Qt::black, 165));
-		p.drawText(QRect(notesRect.left() + 10, notesRect.top() + 54, notesRect.width() - 18, 16), u"• Glass UI"_q, style::al_left);
-		p.drawText(QRect(notesRect.left() + 10, notesRect.top() + 72, notesRect.width() - 18, 16), u"• Synced bg"_q, style::al_left);
-
-		// Dividers
-		p.fillRect(listRect.right(), outer.top(), 1, outer.height(), cDivider);
-		p.fillRect(chatAllRect.right(), outer.top(), 1, outer.height(), cDivider);
-		p.fillRect(topBarRect.left(), topBarRect.bottom(), topBarRect.width(), 1, cDivider);
-		p.fillRect(composeRect.left(), composeRect.top(), composeRect.width(), 1, cDivider);
-
-		// Rebuild hit zones (specific zones first!)
-		_zones = {
-			{ ThemeElement::OutgoingBubble, outRect, u"Outgoing Bubble"_q },
-			{ ThemeElement::IncomingBubble, inRect, u"Incoming Bubble"_q },
-			{ ThemeElement::Accent, sendBtnRect, u"Accent Color"_q },
-			{ ThemeElement::Accent, accentDotRect, u"Accent Color"_q },
-			{ ThemeElement::ChatListSelected, activeRowRect, u"Active Chat"_q },
-			{ ThemeElement::TopBarBg, topBarRect, u"Top Header Bar"_q },
-			{ ThemeElement::ComposeBarBg, composeRect, u"Compose Bar"_q },
-			{ ThemeElement::NotesAccent, QRect(notesRect.left(), notesRect.top(), notesRect.width(), 30), u"Notes Accent"_q },
-			{ ThemeElement::NotesBg, notesRect, u"Notes Surface"_q },
-			{ ThemeElement::ChatListBg, listRect, u"Chat List"_q },
-			{ ThemeElement::WindowBg, chatAreaRect, u"Window / Chat Background"_q },
-		};
 
 		// Highlight selected & hovered zone
 		const auto drawOutline = [&](const QRect &r, const QColor &c, bool dashed) {
+			if (r.isEmpty()) {
+				return;
+			}
 			auto pen = QPen(c, 2.0);
 			if (dashed) {
 				pen.setStyle(Qt::DashLine);
@@ -752,7 +907,6 @@ protected:
 		if (_hoveredZone >= 0 && _hoveredZone < int(_zones.size())) {
 			const auto &hz = _zones[_hoveredZone];
 			drawOutline(hz.rect, Alpha(Qt::white, 220), true);
-			// Floating tooltip pill
 			const auto tip = u"Click: "_q + hz.label;
 			const auto tw = st::normalFont->width(tip) + 18;
 			const auto th = 22;
@@ -817,6 +971,7 @@ private:
 	std::vector<HitZone> _zones;
 	ThemeElement _selected = ThemeElement::OutgoingBubble;
 	bool _previewGlobalOnly = false;
+	bool _profileMode = false;
 	int _hoveredZone = -1;
 };
 
@@ -866,6 +1021,21 @@ void ShowCustomizerBox(
 			}));
 		st->preview->setPreviewScopeGlobal(!st->scopePerThread);
 
+		// 1b. Preview Mode Switch (Chat + Notes vs Profile & Controls)
+		content->add(object_ptr<ChipStrip>(
+			content,
+			std::vector<ChipItem>{
+				{ u"chat"_q, u"Preview: Chat & Notes"_q, std::nullopt },
+				{ u"profile"_q, u"Preview: Profile & Menus"_q, std::nullopt },
+			},
+			u"chat"_q,
+			[=](QString m) {
+				if (st->preview) {
+					st->preview->setProfileMode(m == u"profile"_q);
+				}
+			},
+			false));
+
 		// 2. Main Tab Strip
 		st->tabStrip = content->add(object_ptr<ChipStrip>(
 			content,
@@ -887,8 +1057,8 @@ void ShowCustomizerBox(
 		Ui::AddDivider(content);
 		st->bodyHost = content->add(object_ptr<Ui::VerticalLayout>(content));
 
-		const auto refreshAll = [=](bool applyPal = false) {
-			NotifyChanged(applyPal);
+		const auto refreshAll = [=](bool applyPal = false, bool immediatePal = false) {
+			NotifyChanged(applyPal, immediatePal);
 			if (st->preview) {
 				st->preview->update();
 			}
@@ -1379,6 +1549,21 @@ void ShowCustomizerBox(
 					refreshAll(false);
 					st->rebuildBody();
 				}, syncBtn->lifetime());
+
+				if (n.syncWithTheme) {
+					const auto overrideBtn = host->add(
+						object_ptr<Ui::SettingsButton>(
+							host,
+							rpl::single(u"Override Notes' own theme preset (unified Telegram look)"_q),
+							st::settingsButtonNoIcon));
+					overrideBtn->toggleOn(rpl::single(n.overrideNotesTheme));
+					overrideBtn->toggledChanges(
+					) | rpl::on_next([=](bool on) {
+						Current().notes.overrideNotesTheme = on;
+						refreshAll(false);
+						st->rebuildBody();
+					}, overrideBtn->lifetime());
+				}
 
 				const auto transBtn = host->add(
 					object_ptr<Ui::SettingsButton>(

@@ -1496,7 +1496,10 @@ QImage SendFilesBox::preparePriceTagBg(QSize size) const {
 
 void SendFilesBox::addMenuButton() {
 	const auto details = _sendMenuDetails();
-	if (!hasSendMenu(details) && !canArchiveAll() && !hasArchives()) {
+	const auto hasLocalFiles = ranges::any_of(_list.files, [](const Ui::PreparedFile &f) {
+		return !f.path.isEmpty();
+	});
+	if (!hasSendMenu(details) && !canArchiveAll() && !hasArchives() && !hasLocalFiles) {
 		return;
 	}
 
@@ -1535,6 +1538,49 @@ void SendFilesBox::addMenuButton() {
 				},
 				&st::menuIconStickers);
 		}
+		if (hasLocalFiles) {
+			_menu->addAction(
+				u"Convert format…"_q,
+				crl::guard(this, [=] {
+					auto paths = QStringList();
+					for (const auto &f : _list.files) {
+						if (!f.path.isEmpty()) {
+							paths.push_back(f.path);
+						}
+					}
+					if (paths.isEmpty()) {
+						return;
+					}
+					Xogram::Convert::ShowUniversalConverterBox(
+						_show,
+						std::move(paths),
+						crl::guard(this, [=](QStringList converted, bool asSticker) {
+							auto prepared = Storage::PrepareMediaList(
+								converted,
+								st::sendMediaPreviewSize,
+								_show->session().premium());
+							if (prepared.error != Ui::PreparedList::Error::None
+								|| prepared.files.empty()) {
+								_show->showToast(u"Could not attach converted files."_q);
+								return;
+							}
+							refreshAllAfterChanges(0, [&] {
+								_list.files = std::move(prepared.files);
+								if (asSticker) {
+									_list.overrideSendImagesAsPhotos = false;
+								}
+							});
+							if (asSticker) {
+								initSendWay();
+							}
+							_show->showToast(asSticker
+								? u"Converted to Telegram sticker (512px)!"_q
+								: u"Converted %1 file(s)."_q.arg(converted.size()));
+						}),
+						u"Convert"_q);
+				}),
+				&st::menuIconReplace);
+		}
 		if (canArchiveAll()) {
 			_menu->addAction(
 				tr::lng_folder_archive_pack(tr::now),
@@ -1554,7 +1600,7 @@ void SendFilesBox::addMenuButton() {
 			_sendMenuCallback,
 			&_st.tabbed.icons,
 			position);
-		if (result == SendMenu::FillMenuResult::Failed || _menu->empty()) {
+		if (result == SendMenu::FillMenuResult::Failed && _menu->empty()) {
 			_menu = nullptr;
 			return true;
 		}
@@ -1890,7 +1936,7 @@ void SendFilesBox::pushBlock(int from, int till) {
 			entry.videoCover = nullptr;
 		});
 	};
-	const auto replaceConverted = [=](QString original, QString result) {
+	const auto replaceConverted = [=](QString original, QString result, bool asSticker = false) {
 		const auto before = QFileInfo(original).size();
 		const auto i = ranges::find(_list.files, original, [](
 				const Ui::PreparedFile &file) {
@@ -1912,21 +1958,32 @@ void SendFilesBox::pushBlock(int from, int till) {
 		applyBlockChanges();
 		refreshAllAfterChanges(from, [&] {
 			_list.files[index] = std::move(list.files.front());
+			if (asSticker) {
+				_list.overrideSendImagesAsPhotos = false;
+			}
 		});
+		if (asSticker) {
+			initSendWay();
+		}
 		const auto size = [](qint64 bytes) {
 			return (bytes < 1024 * 1024)
 				? u"%1 KB"_q.arg((bytes + 1023) / 1024)
 				: u"%1 MB"_q.arg(bytes / 1048576., 0, 'f', 1);
 		};
-		_show->showToast(u"Converted: %1 → %2"_q.arg(
-			size(before),
-			size(QFileInfo(result).size())));
+		_show->showToast(asSticker
+			? u"Sticker ready (512px): %1 → %2"_q.arg(
+				size(before),
+				size(QFileInfo(result).size()))
+			: u"Converted: %1 → %2"_q.arg(
+				size(before),
+				size(QFileInfo(result).size())));
 	};
 	const auto convertFile = [=](int fileIndex, Xogram::Convert::Kind kind) {
 		if (fileIndex < 0 || fileIndex >= _list.files.size()) {
 			return;
 		}
 		const auto original = _list.files[fileIndex].path;
+		const auto asSticker = Xogram::Convert::IsStickerKind(kind);
 		_show->showToast(u"Converting…"_q);
 		Xogram::Convert::Run(kind, original, crl::guard(this, [=](
 				QString result,
@@ -1935,7 +1992,7 @@ void SendFilesBox::pushBlock(int from, int till) {
 				_show->showToast(error);
 				return;
 			}
-			replaceConverted(original, result);
+			replaceConverted(original, result, asSticker);
 		}));
 	};
 	const auto cutSound = [=](int fileIndex) {
@@ -2016,6 +2073,19 @@ void SendFilesBox::pushBlock(int from, int till) {
 				auto submenu = std::make_unique<Ui::PopupMenu>(
 					state->menu.get(),
 					state->menu->st());
+				const auto filePath = file.path;
+				submenu->addAction(u"Universal Converter…"_q, crl::guard(this, [=] {
+					Xogram::Convert::ShowUniversalConverterBox(
+						_show,
+						QStringList{ filePath },
+						crl::guard(this, [=](QStringList converted, bool asSticker) {
+							if (!converted.isEmpty()) {
+								replaceConverted(filePath, converted.front(), asSticker);
+							}
+						}),
+						u"Convert"_q);
+				}));
+				submenu->addSeparator();
 				for (const auto &option : options) {
 					const auto kind = option.kind;
 					submenu->addAction(option.title, [=] {

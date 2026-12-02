@@ -209,25 +209,29 @@ struct ThemeSpec {
 
 [[nodiscard]] Colors ComputeColors(Theme theme) {
 	auto c = Colors();
+	const auto &app = Xogram::Appearance::Current();
+	const auto forceUnified = app.notes.customColors
+		|| (app.notes.syncWithTheme && app.notes.overrideNotesTheme);
 	auto found = false;
-	for (const auto &spec : ThemeSpecs()) {
-		if (spec.theme != theme) {
-			continue;
+	if (!forceUnified) {
+		for (const auto &spec : ThemeSpecs()) {
+			if (spec.theme != theme) {
+				continue;
+			}
+			found = true;
+			c.bg = QColor(spec.bg);
+			c.sideBg = QColor(spec.side);
+			c.fg = QColor(spec.fg);
+			c.sub = QColor(spec.sub);
+			c.accent = QColor(spec.accent);
+			c.link = QColor(spec.link);
+			c.heading = QColor(spec.heading);
+			c.code = QColor(spec.code);
+			c.mark = QColor(spec.mark);
+			c.dark = (Luminance(c.bg) < 0.35);
 		}
-		found = true;
-		c.bg = QColor(spec.bg);
-		c.sideBg = QColor(spec.side);
-		c.fg = QColor(spec.fg);
-		c.sub = QColor(spec.sub);
-		c.accent = QColor(spec.accent);
-		c.link = QColor(spec.link);
-		c.heading = QColor(spec.heading);
-		c.code = QColor(spec.code);
-		c.mark = QColor(spec.mark);
-		c.dark = (Luminance(c.bg) < 0.35);
 	}
 	if (!found) {
-		const auto &app = Xogram::Appearance::Current();
 		if (app.notes.customColors) {
 			c.bg = Opaque(app.notes.surfaceColor);
 			c.sideBg = Opaque(app.notes.sidebarColor);

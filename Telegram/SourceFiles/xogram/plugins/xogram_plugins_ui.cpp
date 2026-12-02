@@ -35,7 +35,12 @@
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 
+#include <QtCore/QCoreApplication>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QRegularExpression>
+#include <QtCore/QSet>
 #include <QtGui/QClipboard>
 #include <QtGui/QDesktopServices>
 #include <QtGui/QGuiApplication>
@@ -973,6 +978,315 @@ void CatalogBox(
 	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
 }
 
+struct BundledPluginInfo {
+	QString id;
+	QString name;
+	QString description;
+	QString author;
+	QString version;
+	QString category;
+	QString path;
+	QString fileName;
+};
+
+[[nodiscard]] QString BundledPluginsDir() {
+	const auto appDir = QCoreApplication::applicationDirPath();
+	const auto candidates = QStringList{
+		appDir + u"/../share/xogram/bundled_plugins"_q,
+		appDir + u"/bundled_plugins"_q,
+		u"/usr/share/xogram/bundled_plugins"_q,
+		u"/usr/local/share/xogram/bundled_plugins"_q,
+		appDir + u"/../../plugins"_q,
+	};
+	for (const auto &dir : candidates) {
+		if (QDir(dir).exists()
+			&& !QDir(dir).entryList({ u"*.plugin"_q }, QDir::Files).isEmpty()) {
+			return QDir(dir).canonicalPath();
+		}
+	}
+	return QString();
+}
+
+[[nodiscard]] QString ExtractPyMeta(const QString &head, const QString &key) {
+	const auto rx = QRegularExpression(
+		u"(?:^|\\n)\\s*"_q + key + u"\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')"_q);
+	const auto m = rx.match(head);
+	if (!m.hasMatch()) {
+		return QString();
+	}
+	const auto g1 = m.captured(1);
+	return g1.isEmpty() ? m.captured(2) : g1;
+}
+
+[[nodiscard]] QString CategorizeBundled(const QString &fileName, const QString &desc) {
+	const auto f = fileName.toLower();
+	const auto d = desc.toLower();
+	if (f.startsWith(u"anim_"_q)) {
+		return u"Animations"_q;
+	}
+	if (f.startsWith(u"studio_"_q)) {
+		return u"Studio Filters"_q;
+	}
+	if (f.startsWith(u"notes_"_q) || f.contains(u"note"_q)) {
+		return u"Notes"_q;
+	}
+	if (f.startsWith(u"fake_"_q)
+		|| f.contains(u"prank"_q)
+		|| f.contains(u"uwu"_q)
+		|| f.contains(u"leet"_q)
+		|| f.contains(u"catgirl"_q)
+		|| f.contains(u"stutter"_q)
+		|| f.contains(u"drunk"_q)
+		|| f.contains(u"pirate"_q)
+		|| f.contains(u"ascii"_q)
+		|| f.contains(u"emoji_pasta"_q)
+		|| f.contains(u"mirror_stairs"_q)
+		|| f.contains(u"minesweeper"_q)
+		|| f.contains(u"bubble_wrap"_q)
+		|| f.contains(u"roulette"_q)
+		|| f.contains(u"self_destruct"_q)
+		|| f.contains(u"invisible_ink"_q)
+		|| f.contains(u"auto_react"_q)
+		|| f.contains(u"dice"_q)
+		|| f.contains(u"coin"_q)
+		|| f.contains(u"magic8"_q)
+		|| f.contains(u"zalgo"_q)
+		|| f.contains(u"sarcasm"_q)
+		|| f.contains(u"vaporwave"_q)
+		|| f.contains(u"upside"_q)
+		|| f.contains(u"fun_"_q)
+		|| f.contains(u"game"_q)) {
+		return u"Pranks & Fun"_q;
+	}
+	if (f.startsWith(u"dev_"_q)
+		|| f.contains(u"json"_q)
+		|| f.contains(u"base64"_q)
+		|| f.contains(u"hash"_q)
+		|| f.contains(u"uuid"_q)
+		|| f.contains(u"regex"_q)
+		|| f.contains(u"url"_q)
+		|| f.contains(u"hex"_q)
+		|| f.contains(u"color"_q)
+		|| f.contains(u"cron"_q)
+		|| f.contains(u"jwt"_q)
+		|| f.contains(u"timestamp"_q)
+		|| f.contains(u"binary"_q)
+		|| f.contains(u"morse"_q)
+		|| f.contains(u"calc"_q)
+		|| f.contains(u"unit"_q)
+		|| f.contains(u"code"_q)
+		|| f.contains(u"ip_"_q)
+		|| d.contains(u"developer"_q)) {
+		return u"Dev & Tools"_q;
+	}
+	if (f.startsWith(u"text_"_q)
+		|| f.contains(u"case"_q)
+		|| f.contains(u"markdown"_q)
+		|| f.contains(u"spoiler"_q)
+		|| f.contains(u"quote"_q)
+		|| f.contains(u"translit"_q)
+		|| f.contains(u"layout"_q)
+		|| f.contains(u"kaomoji"_q)
+		|| f.contains(u"fancy"_q)
+		|| f.contains(u"small_caps"_q)
+		|| f.contains(u"word_count"_q)
+		|| f.contains(u"format"_q)
+		|| f.contains(u"sort"_q)
+		|| f.contains(u"reverse"_q)
+		|| f.contains(u"clean"_q)) {
+		return u"Text & Style"_q;
+	}
+	return u"Productivity"_q;
+}
+
+[[nodiscard]] std::vector<BundledPluginInfo> ScanBundledPlugins() {
+	auto result = std::vector<BundledPluginInfo>();
+	const auto dirPath = BundledPluginsDir();
+	if (dirPath.isEmpty()) {
+		return result;
+	}
+	const auto entries = QDir(dirPath).entryInfoList(
+		{ u"*.plugin"_q },
+		QDir::Files,
+		QDir::Name);
+	result.reserve(entries.size());
+	for (const auto &entry : entries) {
+		QFile f(entry.absoluteFilePath());
+		if (!f.open(QIODevice::ReadOnly)) {
+			continue;
+		}
+		const auto head = QString::fromUtf8(f.read(4096));
+		auto info = BundledPluginInfo();
+		info.path = entry.absoluteFilePath();
+		info.fileName = entry.fileName();
+		info.id = ExtractPyMeta(head, u"__id__"_q);
+		info.name = ExtractPyMeta(head, u"__name__"_q);
+		info.description = ExtractPyMeta(head, u"__description__"_q);
+		info.author = ExtractPyMeta(head, u"__author__"_q);
+		info.version = ExtractPyMeta(head, u"__version__"_q);
+		if (info.id.isEmpty()) {
+			info.id = entry.completeBaseName();
+		}
+		if (info.name.isEmpty()) {
+			info.name = info.id;
+		}
+		if (info.version.isEmpty()) {
+			info.version = u"1.0.0"_q;
+		}
+		info.category = CategorizeBundled(info.fileName, info.description);
+		result.push_back(std::move(info));
+	}
+	return result;
+}
+
+void BundledLibraryBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller,
+		Fn<void()> onChanged) {
+	const auto bundled = std::make_shared<std::vector<BundledPluginInfo>>(
+		ScanBundledPlugins());
+	box->setTitle(rpl::single(
+		u"Bundled Plugin Library (%1)"_q.arg(bundled->size())));
+	box->setWidth(st::boxWideWidth);
+	const auto content = box->verticalLayout();
+
+	using namespace Xogram::Cards;
+	const auto search = content->add(object_ptr<SearchField>(
+		content,
+		u"Search %1 bundled plugins…"_q.arg(bundled->size())));
+	const auto categories = std::vector<QString>{
+		u"All"_q,
+		u"Animations"_q,
+		u"Pranks & Fun"_q,
+		u"Text & Style"_q,
+		u"Productivity"_q,
+		u"Dev & Tools"_q,
+		u"Notes"_q,
+		u"Studio Filters"_q,
+	};
+	const auto chips = content->add(object_ptr<Chips>(content, categories, 0));
+	const auto list = content->add(object_ptr<CardList>(content));
+	list->setEmptyText(u"No bundled plugins match your filter."_q);
+
+	const auto rebuild = std::make_shared<Fn<void()>>();
+	*rebuild = [=] {
+		auto installedIds = QSet<QString>();
+		for (const auto &p : ListPlugins()) {
+			installedIds.insert(p.id);
+		}
+		const auto query = search->text().trimmed();
+		const auto catIdx = chips->chosen();
+		const auto filterCat = (catIdx > 0 && catIdx < int(categories.size()))
+			? categories[catIdx]
+			: QString();
+
+		auto cards = std::vector<Card>();
+		for (const auto &item : *bundled) {
+			if (!filterCat.isEmpty() && item.category != filterCat) {
+				continue;
+			}
+			if (!query.isEmpty()
+				&& !item.name.contains(query, Qt::CaseInsensitive)
+				&& !item.description.contains(query, Qt::CaseInsensitive)
+				&& !item.id.contains(query, Qt::CaseInsensitive)
+				&& !item.category.contains(query, Qt::CaseInsensitive)) {
+				continue;
+			}
+			const auto isInstalled = installedIds.contains(item.id);
+			auto badges = std::vector<Badge>();
+			if (isInstalled) {
+				badges.push_back({ u"installed"_q, BadgeKind::Success });
+			}
+			badges.push_back({ item.category, BadgeKind::Muted });
+			cards.push_back({
+				.id = item.id,
+				.title = item.name,
+				.subtitle = u"v%1 · %2"_q.arg(item.version, item.fileName),
+				.description = item.description,
+				.badges = std::move(badges),
+				.action = isInstalled ? u"Open"_q : u"Install"_q,
+			});
+		}
+		list->setCards(std::move(cards));
+	};
+	(*rebuild)();
+
+	const auto installOne = [=](const QString &id) {
+		for (const auto &p : ListPlugins()) {
+			if (p.id == id) {
+				controller->show(Box(
+					PluginDetailsBox,
+					controller,
+					p,
+					[=] {
+						(*rebuild)();
+						if (onChanged) {
+							onChanged();
+						}
+					}));
+				return;
+			}
+		}
+		for (const auto &item : *bundled) {
+			if (item.id == id) {
+				const auto res = InstallPlugin(item.path);
+				if (res[u"ok"_q].toBool()) {
+					ShowToast(u"Installed \"%1\""_q.arg(item.name));
+				} else {
+					ShowToast(u"Install failed: %1"_q.arg(res[u"error"_q].toString()));
+				}
+				(*rebuild)();
+				if (onChanged) {
+					onChanged();
+				}
+				return;
+			}
+		}
+	};
+
+	search->changes() | rpl::on_next([=] { (*rebuild)(); }, list->lifetime());
+	chips->chosenChanges() | rpl::on_next([=] { (*rebuild)(); }, list->lifetime());
+	list->actions() | rpl::on_next(installOne, list->lifetime());
+	list->clicks() | rpl::on_next(installOne, list->lifetime());
+
+	box->addLeftButton(rpl::single(u"Install Starter Pack"_q), [=] {
+		static const auto kStarter = QSet<QString>{
+			u"anim_typewriter.plugin"_q,
+			u"anim_glitch_send.plugin"_q,
+			u"anim_anime_sparkle.plugin"_q,
+			u"anim_erase_retype.plugin"_q,
+			u"anim_loading_bar.plugin"_q,
+			u"fake_stars_prank.plugin"_q,
+			u"fake_nft_gifts_prank.plugin"_q,
+			u"spoiler_minesweeper.plugin"_q,
+			u"spoiler_bubble_wrap.plugin"_q,
+			u"chat_roulette_spin.plugin"_q,
+			u"anti_spoiler.plugin"_q,
+			u"keyboard_layout_fixer.plugin"_q,
+		};
+		auto installedIds = QSet<QString>();
+		for (const auto &p : ListPlugins()) {
+			installedIds.insert(p.id);
+		}
+		int count = 0;
+		for (const auto &item : *bundled) {
+			if (kStarter.contains(item.fileName) && !installedIds.contains(item.id)) {
+				if (InstallPlugin(item.path)[u"ok"_q].toBool()) {
+					++count;
+				}
+			}
+		}
+		ShowToast(count > 0
+			? u"Installed %1 starter plugins!"_q.arg(count)
+			: u"Starter pack is already installed."_q);
+		(*rebuild)();
+		if (onChanged) {
+			onChanged();
+		}
+	});
+	box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
+}
+
 void PluginsBox(
 		not_null<Ui::GenericBox*> box,
 		not_null<Window::SessionController*> controller) {
@@ -987,13 +1301,34 @@ void PluginsBox(
 				"Check the log for details."_q));
 	}
 
+	const auto rebuild = std::make_shared<Fn<void()>>();
+	const auto bundledCount = int(ScanBundledPlugins().size());
+	if (bundledCount > 0) {
+		Settings::AddButtonWithLabel(
+			content,
+			rpl::single(u"Bundled Plugin Library"_q),
+			rpl::single(u"%1 plugins"_q.arg(bundledCount)),
+			st::settingsButton,
+			{ &st::menuIconCustomize }
+		)->addClickHandler([=] {
+			controller->show(Box(BundledLibraryBox, controller, [=] {
+				if (*rebuild) {
+					(*rebuild)();
+				}
+			}));
+		});
+		Ui::AddDivider(content);
+		Ui::AddSkip(content);
+	}
+
 	const auto search = content->add(object_ptr<Xogram::Cards::SearchField>(
 		content,
-		u"Search plugins"_q));
+		u"Search installed plugins"_q));
 	const auto list = content->add(object_ptr<Xogram::Cards::CardList>(content));
-	list->setEmptyText(u"No plugins yet. Open a .plugin file from any chat, "
-		"install one from a file or pick one in the catalog."_q);
-	const auto rebuild = std::make_shared<Fn<void()>>();
+	list->setEmptyText(bundledCount > 0
+		? u"No plugins installed yet. Open Bundled Plugin Library above to browse %1 built-in plugins with 1-click install!"_q.arg(bundledCount)
+		: u"No plugins yet. Open a .plugin file from any chat, "
+			"install one from a file or pick one in the catalog."_q);
 	*rebuild = [=] {
 		const auto query = search->text().trimmed();
 		auto cards = std::vector<Xogram::Cards::Card>();

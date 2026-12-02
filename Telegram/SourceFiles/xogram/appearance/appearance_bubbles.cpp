@@ -96,6 +96,7 @@ void PaintBubbleStyled(
 	}
 	const auto rf = QRectF(rect);
 	const auto radius = float64(std::clamp(style.radius, 0, 24));
+	// Build ONE QPainterPath and reuse it for shadow, clip, and border!
 	const auto path = BuildBubblePath(rf, rounding, radius);
 	const auto opacityF = std::clamp(style.opacity / 100.0, 0.10, 1.0);
 	const auto specF = std::clamp(style.specular / 100.0, 0.0, 1.0);
@@ -112,130 +113,111 @@ void PaintBubbleStyled(
 	p.save();
 	p.setRenderHint(QPainter::Antialiasing, true);
 
-	// 1. Soft drop shadow / neon outer halo
+	// 1. Soft drop shadow / neon outer halo (reuses single path via translate!)
 	if (shadowed && shadowF > 0.01) {
 		if (style.mode == BubbleStyleMode::OutlineNeon) {
 			const auto glowColor = style.useCustomColors
 				? style.borderColor
 				: accentColor;
-			for (auto pass = 3; pass >= 1; --pass) {
+			p.setBrush(Qt::NoBrush);
+			for (auto pass = 2; pass >= 1; --pass) {
 				auto haloPen = QPen(
-					WithAlphaF(glowColor, shadowF * (0.14 / pass)),
-					style.borderWidth + pass * 3.0);
+					WithAlphaF(glowColor, shadowF * (0.18 / pass)),
+					style.borderWidth + pass * 3.5);
 				haloPen.setJoinStyle(Qt::RoundJoin);
 				p.setPen(haloPen);
-				p.setBrush(Qt::NoBrush);
 				p.drawPath(path);
 			}
 		} else {
 			p.setPen(Qt::NoPen);
-			const auto sPath1 = BuildBubblePath(
-				rf.translated(0, 2.5).adjusted(-0.5, 0, 0.5, 1.5),
-				rounding,
-				radius + 1.0);
-			p.setBrush(QColor(0, 0, 0, int(std::round(shadowF * 58.0))));
-			p.drawPath(sPath1);
-
-			const auto sPath2 = BuildBubblePath(
-				rf.translated(0, 1.0),
-				rounding,
-				radius);
-			p.setBrush(QColor(0, 0, 0, int(std::round(shadowF * 42.0))));
-			p.drawPath(sPath2);
+			p.translate(0.0, 2.0);
+			p.setBrush(QColor(0, 0, 0, int(std::round(shadowF * 54.0))));
+			p.drawPath(path);
+			p.translate(0.0, -2.0);
 		}
 	}
 
 	// 2. Clipped interior
-	p.save();
-	p.setClipPath(path, Qt::IntersectClip);
-
 	const auto isGlass = (style.mode == BubbleStyleMode::LiquidGlass
 		|| style.mode == BubbleStyleMode::FrostedGlass);
-
-	if ((isGlass || style.mode == BubbleStyleMode::OutlineNeon)
+	const auto hasBackdrop = (isGlass || style.mode == BubbleStyleMode::OutlineNeon)
 		&& !glassBackdrop.isNull()
-		&& !backdropSourceRect.isEmpty()) {
+		&& !backdropSourceRect.isEmpty();
+
+	if (hasBackdrop) {
+		p.save();
+		p.setClipPath(path, Qt::IntersectClip);
 		p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-		p.drawPixmap(rect, glassBackdrop, backdropSourceRect);
+		p.drawPixmap(rf, glassBackdrop, QRectF(backdropSourceRect));
+		p.restore();
 	}
 
+	// Fill interior directly using path (avoids expensive software clip for fills!)
+	p.setPen(Qt::NoPen);
 	if (style.mode == BubbleStyleMode::LiquidGlass) {
-		// Translucent glass glaze with subtle vertical depth gradient.
 		auto grad = QLinearGradient(rf.topLeft(), rf.bottomLeft());
 		const auto topAlpha = std::clamp(opacityF * (isDarkFill ? 0.62 : 0.72), 0.12, 0.92);
 		const auto botAlpha = std::clamp(opacityF * (isDarkFill ? 0.78 : 0.84), 0.18, 0.96);
 		grad.setColorAt(0.0, WithAlphaF(primaryFill, topAlpha));
 		grad.setColorAt(1.0, WithAlphaF(secondaryFill, botAlpha));
-		p.fillRect(rf, grad);
+		p.setBrush(grad);
+		p.drawPath(path);
 
-		// Liquid Glass signature top specular refraction gloss.
+		// Liquid Glass signature top specular refraction gloss + bottom rim
 		if (specF > 0.01) {
-			const auto glossRect = QRectF(
-				rf.left(),
-				rf.top(),
-				rf.width(),
-				std::min(rf.height() * 0.52, 42.0));
-			auto gloss = QLinearGradient(glossRect.topLeft(), glossRect.bottomLeft());
-			const auto peak = (isDarkFill ? 0.28 : 0.58) * specF;
+			auto gloss = QLinearGradient(rf.topLeft(), rf.bottomLeft());
+			const auto peak = (isDarkFill ? 0.28 : 0.56) * specF;
 			gloss.setColorAt(0.0, WithAlphaF(Qt::white, peak));
-			gloss.setColorAt(0.35, WithAlphaF(Qt::white, peak * 0.35));
-			gloss.setColorAt(1.0, QColor(255, 255, 255, 0));
-			p.fillRect(glossRect, gloss);
-
-			// Subtle bottom counter-reflection rim.
-			const auto botGlossRect = QRectF(
-				rf.left(),
-				rf.bottom() - std::min(rf.height() * 0.24, 16.0),
-				rf.width(),
-				std::min(rf.height() * 0.24, 16.0));
-			auto botGloss = QLinearGradient(botGlossRect.topLeft(), botGlossRect.bottomLeft());
-			botGloss.setColorAt(0.0, QColor(255, 255, 255, 0));
-			botGloss.setColorAt(1.0, WithAlphaF(Qt::white, peak * 0.32));
-			p.fillRect(botGlossRect, botGloss);
+			gloss.setColorAt(0.22, WithAlphaF(Qt::white, peak * 0.30));
+			gloss.setColorAt(0.50, QColor(255, 255, 255, 0));
+			gloss.setColorAt(0.82, QColor(255, 255, 255, 0));
+			gloss.setColorAt(1.0, WithAlphaF(Qt::white, peak * 0.28));
+			p.setBrush(gloss);
+			p.drawPath(path);
 		}
 	} else if (style.mode == BubbleStyleMode::FrostedGlass) {
 		auto grad = QLinearGradient(rf.topLeft(), rf.bottomRight());
 		grad.setColorAt(0.0, WithAlphaF(primaryFill, std::clamp(opacityF * 0.82, 0.2, 0.96)));
 		grad.setColorAt(1.0, WithAlphaF(secondaryFill, std::clamp(opacityF * 0.88, 0.25, 0.98)));
-		p.fillRect(rf, grad);
+		p.setBrush(grad);
+		p.drawPath(path);
 		if (specF > 0.01) {
-			p.fillRect(rf, WithAlphaF(Qt::white, (isDarkFill ? 0.07 : 0.22) * specF));
+			p.setBrush(WithAlphaF(Qt::white, (isDarkFill ? 0.07 : 0.22) * specF));
+			p.drawPath(path);
 		}
 	} else if (style.mode == BubbleStyleMode::OutlineNeon) {
 		auto grad = QLinearGradient(rf.topLeft(), rf.bottomRight());
 		grad.setColorAt(0.0, WithAlphaF(primaryFill, opacityF * 0.78));
 		grad.setColorAt(1.0, WithAlphaF(secondaryFill, opacityF * 0.88));
-		p.fillRect(rf, grad);
+		p.setBrush(grad);
+		p.drawPath(path);
 	} else if (style.mode == BubbleStyleMode::GradientGlow) {
 		auto grad = QLinearGradient(rf.topLeft(), rf.bottomRight());
 		grad.setColorAt(0.0, WithAlphaF(primaryFill, opacityF));
 		grad.setColorAt(1.0, WithAlphaF(secondaryFill, opacityF));
-		p.fillRect(rf, grad);
+		p.setBrush(grad);
+		p.drawPath(path);
 		if (specF > 0.01) {
-			auto shine = QLinearGradient(rf.topLeft(), QPointF(rf.left(), rf.top() + rf.height() * 0.4));
+			auto shine = QLinearGradient(rf.topLeft(), rf.bottomLeft());
 			shine.setColorAt(0.0, WithAlphaF(Qt::white, 0.20 * specF));
+			shine.setColorAt(0.42, QColor(255, 255, 255, 0));
 			shine.setColorAt(1.0, QColor(255, 255, 255, 0));
-			p.fillRect(rf, shine);
+			p.setBrush(shine);
+			p.drawPath(path);
 		}
 	} else {
-		// SolidCustom
-		p.fillRect(rf, WithAlphaF(primaryFill, opacityF));
+		p.setBrush(WithAlphaF(primaryFill, opacityF));
+		p.drawPath(path);
 	}
 
-	// Selection tint overlay
 	if (selected) {
-		p.fillRect(rf, WithAlphaF(accentColor, 0.30));
+		p.setBrush(WithAlphaF(accentColor, 0.30));
+		p.drawPath(path);
 	}
-	p.restore(); // unclip
 
 	// 3. Crisp Glass / Neon / Custom Border
 	const auto borderW = float64(std::clamp(style.borderWidth, 0, 3));
 	if (borderW > 0.0) {
-		const auto inset = borderW * 0.5;
-		const auto borderPath = BuildBubblePath(
-			rf.adjusted(inset, inset, -inset, -inset),
-			rounding,
-			std::max(0., radius - inset));
 		p.setBrush(Qt::NoBrush);
 		if (style.mode == BubbleStyleMode::LiquidGlass
 			|| style.mode == BubbleStyleMode::FrostedGlass) {
@@ -248,17 +230,17 @@ void PaintBubbleStyled(
 			edgeGrad.setColorAt(0.45, WithAlphaF(baseBorder, hiAlpha * 0.35));
 			edgeGrad.setColorAt(1.0, WithAlphaF(baseBorder, hiAlpha * 0.65));
 			p.setPen(QPen(QBrush(edgeGrad), borderW));
-			p.drawPath(borderPath);
+			p.drawPath(path);
 		} else if (style.mode == BubbleStyleMode::OutlineNeon) {
 			const auto neon = style.useCustomColors ? style.borderColor : accentColor;
 			p.setPen(QPen(neon, borderW));
-			p.drawPath(borderPath);
+			p.drawPath(path);
 		} else {
 			const auto borderCol = style.useCustomColors
 				? style.borderColor
 				: WithAlphaF(Qt::white, isDarkFill ? 0.18 : 0.35);
 			p.setPen(QPen(borderCol, borderW));
-			p.drawPath(borderPath);
+			p.drawPath(path);
 		}
 	}
 
@@ -284,20 +266,18 @@ bool PaintBubble(QPainter &p, const Ui::SimpleBubble &args) {
 	if (needsBackdrop && ctx.active && !ctx.viewportSize.isEmpty()) {
 		backdrop = GlassBackdropFor(ctx.thread, ctx.viewportSize, style.glassBlur);
 		if (!backdrop.isNull()) {
-			// Map bubble geometry into the background viewport coordinates.
 			const auto topLeftInWidget = p.worldTransform().map(QPointF(args.geometry.topLeft())).toPoint();
 			const auto inViewport = QRect(
 				topLeftInWidget + ctx.originInViewport,
 				args.geometry.size());
-			const auto bounds = QRect(QPoint(), backdrop.size());
-			srcRect = inViewport.intersected(bounds);
-			if (srcRect.isEmpty()) {
-				srcRect = QRect(
-					std::clamp(inViewport.x(), 0, std::max(0, bounds.width() - 1)),
-					std::clamp(inViewport.y(), 0, std::max(0, bounds.height() - 1)),
-					std::min(args.geometry.width(), bounds.width()),
-					std::min(args.geometry.height(), bounds.height()));
-			}
+			// Scale coordinates proportionally into the 1/4-res glass backdrop!
+			const auto sx = double(backdrop.width()) / std::max(1, ctx.viewportSize.width());
+			const auto sy = double(backdrop.height()) / std::max(1, ctx.viewportSize.height());
+			const auto bx = std::clamp(int(std::floor(inViewport.x() * sx)), 0, std::max(0, backdrop.width() - 1));
+			const auto by = std::clamp(int(std::floor(inViewport.y() * sy)), 0, std::max(0, backdrop.height() - 1));
+			const auto bw = std::clamp(int(std::ceil(inViewport.width() * sx)), 1, std::max(1, backdrop.width() - bx));
+			const auto bh = std::clamp(int(std::ceil(inViewport.height() * sy)), 1, std::max(1, backdrop.height() - by));
+			srcRect = QRect(bx, by, bw, bh);
 		}
 	}
 

@@ -133,14 +133,18 @@ DragArea::Areas DragArea::SetupDragAreaToContainer(
 	const auto attachDragDocument
 		= Ui::CreateChild<DragArea>(container.get());
 	const auto attachDragPhoto = Ui::CreateChild<DragArea>(container.get());
+	const auto attachDragConvert = Ui::CreateChild<DragArea>(container.get());
 
 	attachDragDocument->hide();
 	attachDragPhoto->hide();
+	attachDragConvert->hide();
 
 	attachDragDocument->setIcon(&st::dragIconFiles);
+	attachDragConvert->setIcon(&st::dragIconFiles);
 
 	attachDragDocument->raise();
 	attachDragPhoto->raise();
+	attachDragConvert->raise();
 
 	const auto attachDragState
 		= lifetime.make_state<DragState>(DragState::None);
@@ -158,8 +162,31 @@ DragArea::Areas DragArea::SetupDragAreaToContainer(
 		+ st::dragMargin.right();
 	const auto verticalMargins = st::dragMargin.top()
 		+ st::dragMargin.bottom();
-	const auto resizeToFull = [=](not_null<DragArea*> w) {
-		w->resize(width() - horizontalMargins, height() - verticalMargins);
+	const auto showConvertZone = [=] {
+		if (!attachDragConvert->hasDroppedCallback()) {
+			return false;
+		}
+		if (height() - verticalMargins < DragArea::MinimalHeight() * 3) {
+			return false;
+		}
+		switch (*attachDragState) {
+		case DragState::Files:
+		case DragState::PhotoFiles:
+		case DragState::MediaFiles:
+		case DragState::Image:
+		case DragState::Media:
+			return true;
+		default:
+			return false;
+		}
+	};
+	const auto convertZoneHeight = [=](int full) {
+		return showConvertZone()
+			? std::max(DragArea::MinimalHeight(), full / 4)
+			: 0;
+	};
+	const auto resizeToFull = [=](not_null<DragArea*> w, int full) {
+		w->resize(width() - horizontalMargins, full);
 	};
 	const auto moveToTop = [=](not_null<DragArea*> w) {
 		w->move(st::dragMargin.left(), st::dragMargin.top());
@@ -192,9 +219,13 @@ DragArea::Areas DragArea::SetupDragAreaToContainer(
 			*updatingGeometry = false;
 		}
 
+		const auto totalFull = height() - verticalMargins;
+		const auto convertH = convertZoneHeight(totalFull);
+		const auto topFull = totalFull - convertH;
+
 		switch (*attachDragState) {
 		case DragState::Files:
-			resizeToFull(attachDragDocument);
+			resizeToFull(attachDragDocument, topFull);
 			moveToTop(attachDragDocument);
 		break;
 		case DragState::PhotoFiles:
@@ -203,27 +234,30 @@ DragArea::Areas DragArea::SetupDragAreaToContainer(
 		case DragState::MediaFilesArchive:
 		case DragState::Folder:
 		case DragState::FilesArchive: {
-			const auto full = height() - verticalMargins;
 			attachDragDocument->resize(
 				width() - horizontalMargins,
-				documentHeight(full));
+				documentHeight(topFull));
 			moveToTop(attachDragDocument);
 			attachDragPhoto->resize(
 				attachDragDocument->width(),
-				full - attachDragDocument->height());
+				topFull - attachDragDocument->height());
 			attachDragPhoto->move(
 				st::dragMargin.left(),
-				height()
-					- attachDragPhoto->height()
-					- st::dragMargin.bottom());
+				st::dragMargin.top() + attachDragDocument->height());
 		} break;
 		case DragState::FilesArchiveOnly:
 		case DragState::FolderArchiveOnly:
 		case DragState::Image:
 		case DragState::Media:
-			resizeToFull(attachDragPhoto);
+			resizeToFull(attachDragPhoto, topFull);
 			moveToTop(attachDragPhoto);
 		break;
+		}
+		if (convertH > 0) {
+			attachDragConvert->resize(width() - horizontalMargins, convertH);
+			attachDragConvert->move(
+				st::dragMargin.left(),
+				height() - convertH - st::dragMargin.bottom());
 		}
 	});
 
@@ -242,6 +276,7 @@ DragArea::Areas DragArea::SetupDragAreaToContainer(
 		case DragState::None:
 			attachDragDocument->otherLeave();
 			attachDragPhoto->otherLeave();
+			attachDragConvert->otherLeave();
 		break;
 		case DragState::Files:
 			attachDragDocument->setText(
@@ -360,6 +395,18 @@ DragArea::Areas DragArea::SetupDragAreaToContainer(
 			attachDragPhoto->otherEnter();
 		break;
 		};
+		if (*attachDragState != DragState::None) {
+			if (showConvertZone()) {
+				attachDragConvert->setText(
+					u"Drop here to convert format…"_q,
+					hideSubtext
+						? QString()
+						: u"Images, videos, audio, docs, archives or 512px stickers"_q);
+				attachDragConvert->otherEnter();
+			} else {
+				attachDragConvert->hideFast();
+			}
+		}
 	};
 
 	container->sizeValue(
@@ -368,7 +415,8 @@ DragArea::Areas DragArea::SetupDragAreaToContainer(
 	const auto resetDragStateIfNeeded = [=] {
 		if (*attachDragState != DragState::None
 			|| !attachDragPhoto->isHidden()
-			|| !attachDragDocument->isHidden()) {
+			|| !attachDragDocument->isHidden()
+			|| !attachDragConvert->isHidden()) {
 			*attachDragState = DragState::None;
 			*attachDragBaseState = DragState::None;
 			updateDragAreas();
@@ -419,6 +467,7 @@ DragArea::Areas DragArea::SetupDragAreaToContainer(
 		// Hide fast to avoid visual bugs in resizable boxes.
 		attachDragDocument->hideFast();
 		attachDragPhoto->hideFast();
+		attachDragConvert->hideFast();
 
 		*attachDragState = DragState::None;
 		*attachDragBaseState = DragState::None;
@@ -465,12 +514,14 @@ DragArea::Areas DragArea::SetupDragAreaToContainer(
 	};
 	base::install_event_filter(attachDragDocument, eventFilter);
 	base::install_event_filter(attachDragPhoto, eventFilter);
+	base::install_event_filter(attachDragConvert, eventFilter);
 
 	updateDragAreas();
 
 	return {
 		.document = attachDragDocument,
 		.photo = attachDragPhoto,
+		.convert = attachDragConvert,
 	};
 }
 

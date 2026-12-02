@@ -4,6 +4,8 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/notes/notes_graph.h"
 
+#include "xogram/appearance/appearance_settings.h" // xogram: appearance
+
 #include "ui/painter.h"
 #include "styles/style_basic.h"
 
@@ -355,14 +357,20 @@ void GraphView::layoutPills() {
 	const auto font = st::normalFont;
 	const auto height = font->height + Px(10);
 	const auto skip = Px(6);
+	const auto closeLeft = std::max(Px(12), width() - Px(12) - height);
+	const auto maxPillRight = closeLeft - skip;
 	auto x = Px(12);
-	const auto y = Px(10);
+	auto y = Px(10);
 	for (auto i = 0; i != int(_pills.size()); ++i) {
 		auto &pill = _pills[i];
 		const auto w = font->width(pill.text) + Px(20);
 		if (i + 1 == int(_pills.size())) {
-			pill.rect = QRect(width() - Px(12) - height, y, height, height);
+			pill.rect = QRect(closeLeft, Px(10), height, height);
 		} else {
+			if (x > Px(12) && (x + w) > maxPillRight) {
+				x = Px(12);
+				y += height + skip;
+			}
 			pill.rect = QRect(x, y, w, height);
 			x += w + skip;
 			if (i == 1 || i == 3) {
@@ -423,7 +431,12 @@ bool GraphView::highlighted(int index) const {
 void GraphView::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	PainterHighQualityEnabler hq(p);
-	p.fillRect(rect(), _colors.bg);
+	const auto &app = Xogram::Appearance::Current();
+	const auto useGlass = app.notes.transparent
+		&& (!app.notes.syncWithTheme || Xogram::Appearance::HasAnyTransparencyOrWallpaper());
+	if (!useGlass) {
+		p.fillRect(rect(), _colors.bg);
+	}
 
 	const auto hovering = (_hover >= 0);
 	const auto dim = hovering ? 0.18 : 1.;

@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "info/profile/info_profile_top_bar_action_button.h"
 
+#include "xogram/appearance/appearance_settings.h" // xogram: appearance
+
 #include "lottie/lottie_icon.h"
 #include "ui/effects/animation_value.h"
 #include "ui/effects/ripple_animation.h"
@@ -149,8 +151,16 @@ void TopBarActionButton::paintEvent(QPaintEvent *e) {
 		/ st::infoProfileTopBarActionButtonSize;
 	p.setOpacity(progress);
 
+	const auto &xpal = Xogram::Appearance::Current().palette;
+	const auto effectiveBg = (xpal.enabled && !_fgColor.has_value())
+		? xpal.profileButtonBg
+		: _bgColor;
+	const auto effectiveFg = (xpal.enabled && !_fgColor.has_value())
+		? std::optional<QColor>(xpal.profileButtonFg)
+		: _fgColor;
+
 	p.setPen(Qt::NoPen);
-	p.setBrush(_bgColor);
+	p.setBrush(effectiveBg);
 	{
 		auto hq = PainterHighQualityEnabler(p);
 		p.drawRoundedRect(rect(), st::boxRadius, st::boxRadius);
@@ -198,10 +208,10 @@ void TopBarActionButton::paintEvent(QPaintEvent *e) {
 		p.translate(-iconCenter);
 		p.translate(iconLeft, iconTop);
 		if (_lottie) {
-			_lottie->paint(p, 0, 0, _fgColor);
+			_lottie->paint(p, 0, 0, effectiveFg);
 		} else if (_icon) {
-			if (_fgColor) {
-				_icon->paint(p, 0, 0, width(), *_fgColor);
+			if (effectiveFg) {
+				_icon->paint(p, 0, 0, width(), *effectiveFg);
 			} else {
 				_icon->paint(p, 0, 0, width());
 			}
@@ -214,8 +224,8 @@ void TopBarActionButton::paintEvent(QPaintEvent *e) {
 
 	p.setClipRect(0, 0, width(), height() - skip);
 
-	if (_fgColor.has_value()) {
-		p.setPen(*_fgColor);
+	if (effectiveFg.has_value()) {
+		p.setPen(*effectiveFg);
 	} else {
 		p.setPen(st::windowBoldFg);
 	}
