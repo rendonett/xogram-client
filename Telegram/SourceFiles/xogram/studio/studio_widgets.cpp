@@ -26,23 +26,20 @@ ThemeState &T() {
 }
 
 void Rebuild() {
+	// Authentic PhotoCraft / ArtCraft neutral dark studio palette:
+	// dedicated color-accurate dark chrome with electric-blue (#2b82f6) accents.
 	auto &t = T().theme;
-	const auto bg = st::windowBg->c;
-	const auto fg = st::windowFg->c;
-	t.dark = bg.lightnessF() < 0.5;
-	// A bit apart from Telegram: deeper panels, the canvas in a dim room.
-	t.window = t.dark ? Mix(bg, QColor(0, 0, 0), 0.18) : Mix(bg, fg, 0.035);
-	t.panel = t.dark ? Mix(bg, fg, 0.06) : bg;
-	t.hover = Mix(t.panel, fg, t.dark ? 0.08 : 0.06);
-	t.pressed = Mix(t.panel, fg, t.dark ? 0.14 : 0.11);
-	t.border = Mix(t.window, fg, t.dark ? 0.12 : 0.12);
-	t.fg = fg;
-	t.sub = st::windowSubTextFg->c;
-	t.accent = st::windowBgActive->c;
-	t.accentFg = st::windowFgActive->c;
-	t.canvas = t.dark
-		? Mix(bg, QColor(0, 0, 0), 0.45)
-		: Mix(bg, QColor(0, 0, 0), 0.16);
+	t.dark = true;
+	t.window = QColor(0x1e, 0x1e, 0x21);   // main dock & bar surface
+	t.panel = QColor(0x27, 0x27, 0x2c);    // inputs, buttons, panel headers
+	t.hover = QColor(0x33, 0x33, 0x3a);    // hover surface
+	t.pressed = QColor(0x3e, 0x3e, 0x47);  // pressed surface
+	t.border = QColor(0x34, 0x34, 0x3c);   // crisp 1px hairline borders
+	t.fg = QColor(0xe6, 0xe6, 0xeb);       // primary text
+	t.sub = QColor(0x98, 0x98, 0xa3);      // muted labels
+	t.accent = QColor(0x2b, 0x82, 0xf6);   // ArtCraft electric blue
+	t.accentFg = QColor(0xff, 0xff, 0xff);
+	t.canvas = QColor(0x13, 0x13, 0x16);   // deep dark neutral canvas stage
 	T().valid = true;
 }
 
@@ -376,21 +373,23 @@ void ValueSlider::paintEvent(QPaintEvent *e) {
 	auto hq = PainterHighQualityEnabler(p);
 	const auto &theme = CurrentTheme();
 	const auto r = QRectF(rect()).marginsRemoved({ 0.5, 1.5, 0.5, 1.5 });
-	const auto radius = Px(6);
+	const auto radius = Px(4);
 	p.setPen(Qt::NoPen);
 	p.setBrush(theme.panel);
 	p.drawRoundedRect(r, radius, radius);
+	const auto frac = std::clamp(ratioOf(_args.value), 0., 1.);
 	auto clip = QPainterPath();
 	clip.addRoundedRect(r, radius, radius);
 	p.setClipPath(clip);
-	p.setBrush(Mix(theme.accent, theme.panel, 0.55));
-	p.drawRect(QRectF(
-		r.x(),
-		r.y(),
-		r.width() * std::clamp(ratioOf(_args.value), 0., 1.),
-		r.height()));
+	// Subtle translucent fill + crisp 2px ArtCraft blue bar along bottom
+	auto fillCol = theme.accent;
+	fillCol.setAlpha(44);
+	p.setBrush(fillCol);
+	p.drawRect(QRectF(r.x(), r.y(), r.width() * frac, r.height()));
+	p.setBrush(theme.accent);
+	p.drawRect(QRectF(r.x(), r.bottom() - 2.0, r.width() * frac, 2.0));
 	p.setClipping(false);
-	p.setPen(QPen(theme.border, 1));
+	p.setPen(QPen(_dragging ? theme.accent : theme.border, 1));
 	p.setBrush(Qt::NoBrush);
 	p.drawRoundedRect(r, radius, radius);
 	auto font = st::normalFont->f;
@@ -398,7 +397,8 @@ void ValueSlider::paintEvent(QPaintEvent *e) {
 	p.setPen(theme.sub);
 	const auto text = r.marginsRemoved({ double(Px(8)), 0., double(Px(8)), 0. });
 	p.drawText(text, Qt::AlignLeft | Qt::AlignVCenter, _args.label);
-	p.setPen(theme.fg);
+	// ArtCraft signature electric-blue numeric readout
+	p.setPen(QColor(0x52, 0xa8, 0xff));
 	p.drawText(
 		text,
 		Qt::AlignRight | Qt::AlignVCenter,
@@ -486,15 +486,24 @@ void TextButton::paintEvent(QPaintEvent *e) {
 	auto hq = PainterHighQualityEnabler(p);
 	const auto &theme = CurrentTheme();
 	const auto r = QRectF(rect()).marginsRemoved({ 1, 2, 1, 2 });
-	const auto on = _accent || _active;
 	p.setPen(Qt::NoPen);
-	p.setBrush(on
-		? (_over ? Mix(theme.accent, theme.fg, 0.1) : theme.accent)
-		: (_over ? theme.hover : Qt::transparent));
-	p.drawRoundedRect(r, Px(7), Px(7));
-	p.setFont(st::normalFont->f);
-	p.setPen(on ? theme.accentFg : theme.fg);
-	p.drawText(r, Qt::AlignCenter, _text);
+	if (_accent) {
+		p.setBrush(_over ? Mix(theme.accent, theme.fg, 0.14) : theme.accent);
+		p.drawRoundedRect(r, Px(4), Px(4));
+		p.setFont(st::semiboldFont->f);
+		p.setPen(theme.accentFg);
+		p.drawText(r, Qt::AlignCenter, _text);
+	} else {
+		p.setBrush(_over ? theme.hover : (_active ? theme.panel : Qt::transparent));
+		p.drawRoundedRect(r, Px(4), Px(4));
+		if (_active) {
+			p.setBrush(theme.accent);
+			p.drawRect(QRectF(r.left() + Px(4), r.bottom() - 2.0, r.width() - Px(8), 2.0));
+		}
+		p.setFont(_active ? st::semiboldFont->f : st::normalFont->f);
+		p.setPen(_active ? theme.fg : (_over ? theme.fg : theme.sub));
+		p.drawText(r, Qt::AlignCenter, _text);
+	}
 }
 
 void TextButton::mousePressEvent(QMouseEvent *e) {

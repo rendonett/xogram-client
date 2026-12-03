@@ -268,14 +268,14 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 			[=] { if (const auto c = weak.get()) Xogram::Appearance::ShowCustomizerBox(c); },
 		});
 		commands->push_back({
-			u"VIDEO"_q, u"xogram Cut — Video Editor"_q,
-			u"Multi-clip timeline, splits, transitions, Overdrive FX & Meme Voice"_q,
+			u"VIDEO"_q, u"xogram FilmCraft — Video Editor"_q,
+			u"Multi-track NLE timeline, Razor/Split, transitions, Overdrive FX & Meme Voice"_q,
 			colTool, u"video edit montage filmcraft resolve cut clip meme voice"_q,
 			[=] { if (const auto c = weak.get()) Xogram::VideoEditor::OpenEditor(c->uiShow()); },
 		});
 		commands->push_back({
-			u"STUDIO"_q, u"xogram Studio — Photo & Art Editor"_q,
-			u"Layers, brushes, PhotoCraft filters, Telegram templates & memes"_q,
+			u"STUDIO"_q, u"xogram PhotoCraft — Photo & Art Editor"_q,
+			u"Layers, brushes, Quick FX, Remove BG, Sticker Outline & Meme Caption"_q,
 			colTool, u"photo draw studio photocraft image edit"_q,
 			[] { Xogram::Studio::OpenStudio({}); },
 		});

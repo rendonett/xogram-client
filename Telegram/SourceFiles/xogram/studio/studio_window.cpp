@@ -517,6 +517,10 @@ private:
 	QPoint _cursor;
 
 	std::vector<TextButton*> _menus;
+	std::vector<TextButton*> _workspaces;
+	std::vector<TextButton*> _docActions;
+	std::vector<TextButton*> _quickFx;
+	int _workspace = 0;
 	TextButton *_done = nullptr;
 	OptionsBar *_options = nullptr;
 	Toolbox *_toolbox = nullptr;
@@ -529,6 +533,8 @@ private:
 	BrushesDock *_brushes = nullptr;
 	HistoryDock *_history = nullptr;
 	AdjustDock *_adjust = nullptr;
+	void applyWorkspace(int index);
+	void addMemeCaption();
 	void applyFilter(Filter filter);
 	void applyPluginFilter(QString name, Fn<void(QVariantMap)> run);
 	base::unique_qptr<Ui::PopupMenu> _menu;
@@ -553,6 +559,46 @@ Window::Window(OpenArgs args)
 		const auto button = Ui::CreateChild<TextButton>(this, menus[i]);
 		button->setClickedCallback([=](QPoint at) { showMenu(i, at); });
 		_menus.push_back(button);
+	}
+	// PhotoCraft Workspace Switcher (ArtCraft style top-right pills)
+	const auto workspaces = std::array<QString, 4>{
+		u"Essentials"_q, u"Paint"_q, u"Retouch"_q, u"FX"_q,
+	};
+	for (auto i = 0; i != int(workspaces.size()); ++i) {
+		const auto btn = Ui::CreateChild<TextButton>(this, workspaces[i]);
+		btn->setClickedCallback([=](QPoint) { applyWorkspace(i); });
+		_workspaces.push_back(btn);
+	}
+	// PhotoCraft Document Tab Strip quick actions (right side above canvas)
+	struct DocAct { QString label; Fn<void()> run; };
+	const auto docActs = std::vector<DocAct>{
+		{ u"↶"_q, [=] { if (_document) _document->undo(); } },
+		{ u"↷"_q, [=] { if (_document) _document->redo(); } },
+		{ u"Fit"_q, [=] { _canvas->fit(); } },
+		{ u"100%"_q, [=] { _canvas->zoomTo(1.0); } },
+		{ u"⇄"_q, [=] { _canvas->setMirror(!_canvas->mirror()); } },
+	};
+	for (const auto &a : docActs) {
+		const auto btn = Ui::CreateChild<TextButton>(this, a.label);
+		btn->setClickedCallback([cb = a.run](QPoint) { cb(); });
+		_docActions.push_back(btn);
+	}
+	// PhotoCraft Quick FX Strip inside Inspector dock
+	struct QuickFxDef { QString label; Fn<void()> run; };
+	const auto quickFx = std::vector<QuickFxDef>{
+		{ u"Cut BG"_q, [=] { applyFilter(Filter::RemoveBg); } },
+		{ u"Outline"_q, [=] { applyFilter(Filter::StickerOutline); } },
+		{ u"Meme"_q, [=] { addMemeCaption(); } },
+		{ u"Prism"_q, [=] { applyFilter(Filter::ChromaticPrism); } },
+		{ u"VHS"_q, [=] { applyFilter(Filter::VhsScanlines); } },
+		{ u"Glow"_q, [=] { applyFilter(Filter::DeepGlow); } },
+		{ u"PSX"_q, [=] { applyFilter(Filter::PsxRetro); } },
+		{ u"Manga"_q, [=] { applyFilter(Filter::HalftoneManga); } },
+	};
+	for (const auto &fx : quickFx) {
+		const auto btn = Ui::CreateChild<TextButton>(this, fx.label);
+		btn->setClickedCallback([cb = fx.run](QPoint) { cb(); });
+		_quickFx.push_back(btn);
 	}
 	_done = Ui::CreateChild<TextButton>(
 		this,
@@ -645,7 +691,7 @@ Window::Window(OpenArgs args)
 	}
 	setDocument(std::move(loaded));
 	selectTool(_settings.tool);
-	showTab(0);
+	applyWorkspace(0);
 
 	const auto screen = Core::App().activePrimaryWindow()
 		? Core::App().activePrimaryWindow()->widget()->screen()
@@ -743,7 +789,7 @@ void Window::updateTitle() {
 			title += u" •"_q;
 		}
 	}
-	setWindowTitle(title + u" — xogram Studio"_q);
+	setWindowTitle(title + u" — xogram PhotoCraft"_q);
 }
 
 void Window::refreshPanels() {
@@ -847,6 +893,56 @@ void Window::syncStyle() {
 	});
 }
 
+void Window::applyWorkspace(int index) {
+	_workspace = std::clamp(index, 0, int(_workspaces.size()) - 1);
+	for (auto i = 0; i != int(_workspaces.size()); ++i) {
+		_workspaces[i]->setActive(i == _workspace);
+	}
+	// Essentials -> Layers, Paint -> Brushes, Retouch -> Adjust, FX -> Adjust + Quick FX
+	if (_workspace == 0) {
+		showTab(0);
+	} else if (_workspace == 1) {
+		showTab(1);
+	} else if (_workspace == 2 || _workspace == 3) {
+		showTab(2);
+	}
+	update();
+}
+
+void Window::addMemeCaption() {
+	if (!_document) {
+		return;
+	}
+	const auto raw = AskText(this, u"TOP TEXT | BOTTOM TEXT"_q);
+	if (!raw || raw->trimmed().isEmpty()) {
+		return;
+	}
+	const auto parts = raw->split('|');
+	const auto topText = parts.value(0).trimmed().toUpper();
+	const auto botText = parts.value(1).trimmed().toUpper();
+	const auto size = _document->size();
+	const auto addLine = [&](const QString &txt, bool bottom) {
+		if (txt.isEmpty()) {
+			return;
+		}
+		auto spec = TextSpec{
+			.text = txt,
+			.size = std::max(std::min(size.width(), size.height()) * 0.085, 20.),
+			.bold = true,
+			.color = QColor(255, 255, 255),
+		};
+		const auto local = TextLocalRect(spec);
+		const auto x = std::max(8., (size.width() - local.width()) * 0.5);
+		const auto y = bottom
+			? std::max(8., size.height() - local.height() - spec.size * 0.45)
+			: std::max(8., spec.size * 0.35);
+		spec.transform = QTransform::fromTranslate(x, y);
+		_document->addTextLayer(spec);
+	};
+	addLine(topText, false);
+	addLine(botText, true);
+}
+
 void Window::showTab(int index) {
 	_tab = index;
 	for (auto i = 0; i != int(_tabs.size()); ++i) {
@@ -865,40 +961,92 @@ void Window::showTab(int index) {
 }
 
 void Window::layout() {
-	const auto menu = Px(38);
-	const auto options = Px(44);
+	const auto menu = Px(36);
+	const auto options = Px(40);
+	const auto docTab = Px(30);
 	const auto status = Px(26);
-	const auto tools = _panelsHidden ? 0 : Px(52);
-	const auto dock = _panelsHidden ? 0 : Px(300);
-	auto x = Px(8);
+	const auto tools = _panelsHidden ? 0 : Px(50);
+	const auto dock = _panelsHidden ? 0 : Px(316);
+
+	// Top bar: brand badge (34px) + menus on left; Workspace switcher + Export CTA on right
+	auto x = Px(36);
 	for (const auto button : _menus) {
 		button->moveToLeft(x, (menu - button->height()) / 2);
 		x += button->width();
 	}
-	_done->moveToLeft(width() - _done->width() - Px(10), (menu - _done->height()) / 2);
+	auto rightX = width() - Px(10) - _done->width();
+	_done->moveToLeft(rightX, (menu - _done->height()) / 2);
+	rightX -= Px(14);
+	for (int i = int(_workspaces.size()) - 1; i >= 0; --i) {
+		auto *ws = _workspaces[i];
+		rightX -= ws->width();
+		ws->setVisible(rightX > x + Px(16));
+		ws->moveToLeft(rightX, (menu - ws->height()) / 2);
+		rightX -= Px(2);
+	}
+
 	_options->setGeometry(0, menu, width(), options);
 	_options->setVisible(!_panelsHidden);
+
 	const auto top = menu + (_panelsHidden ? 0 : options);
 	const auto bottom = height() - status;
 	const auto animation = _document && _document->animation().on;
 	const auto strip = animation ? Px(124) : 0;
+
 	_toolbox->setGeometry(0, top, tools, bottom - top);
 	_toolbox->setVisible(!_panelsHidden);
-	_canvas->setGeometry(tools, top, width() - tools - dock, bottom - top - strip);
-	_timeline->setGeometry(tools, bottom - strip, width() - tools - dock, strip);
+
+	// Center column: PhotoCraft Document Tab Strip + Canvas + optional Animation Timeline
+	const auto centerW = std::max(0, width() - tools - dock);
+	auto actX = tools + centerW - Px(6);
+	for (int i = int(_docActions.size()) - 1; i >= 0; --i) {
+		auto *btn = _docActions[i];
+		btn->resize(btn->naturalWidth() - Px(6), Px(24));
+		actX -= btn->width();
+		btn->moveToLeft(actX, top + (docTab - btn->height()) / 2);
+		btn->setVisible(centerW > Px(260));
+		actX -= Px(3);
+	}
+	_canvas->setGeometry(tools, top + docTab, centerW, std::max(0, bottom - top - docTab - strip));
+	_timeline->setGeometry(tools, bottom - strip, centerW, strip);
 	_timeline->setVisible(animation);
+
+	// Right docked PhotoCraft Inspector:
+	//   [Color header + ColorDock] -> [Quick FX 2-row grid] -> [Tab strip] -> [Active Panel]
 	const auto dockX = width() - dock;
-	const auto colorHeight = _color->heightForWidth(dock);
-	_color->setGeometry(dockX, top, dock, colorHeight);
-	_color->setVisible(!_panelsHidden);
-	auto tabX = dockX + Px(8);
-	const auto tabY = top + colorHeight + Px(4);
+	const auto sectionHdr = Px(24);
+	const auto colorTop = top + sectionHdr;
+	const auto colorHeight = (_workspace == 3)
+		? 0
+		: _color->heightForWidth(dock);
+	_color->setGeometry(dockX, colorTop, dock, colorHeight);
+	_color->setVisible(!_panelsHidden && colorHeight > 0);
+
+	// Quick FX 2-row compact button grid (4×2)
+	const auto qfxHeaderTop = (colorHeight > 0) ? (colorTop + colorHeight + Px(2)) : top;
+	const auto qfxRowTop = qfxHeaderTop + sectionHdr + Px(4);
+	const auto cols = 4;
+	const auto gap = Px(4);
+	const auto pad = Px(8);
+	const auto btnW = (dock - pad * 2 - gap * (cols - 1)) / cols;
+	const auto btnH = Px(24);
+	for (int i = 0; i < int(_quickFx.size()); ++i) {
+		const auto r = i / cols;
+		const auto c = i % cols;
+		auto *b = _quickFx[i];
+		b->setGeometry(dockX + pad + c * (btnW + gap), qfxRowTop + r * (btnH + gap), btnW, btnH);
+		b->setVisible(!_panelsHidden);
+	}
+	const auto qfxBottom = qfxRowTop + 2 * (btnH + gap) + Px(4);
+
+	auto tabX = dockX + Px(6);
+	const auto tabY = qfxBottom + Px(4);
 	for (const auto tab : _tabs) {
 		tab->moveToLeft(tabX, tabY);
 		tab->setVisible(!_panelsHidden);
-		tabX += tab->width() + Px(4);
+		tabX += tab->width() + Px(2);
 	}
-	const auto panelTop = tabY + Px(34);
+	const auto panelTop = tabY + Px(32);
 	for (const auto panel : { (QWidget*)_layers, (QWidget*)_brushes, (QWidget*)_adjust, (QWidget*)_history }) {
 		panel->setGeometry(dockX, panelTop, dock, std::max(bottom - panelTop, 0));
 	}
@@ -913,7 +1061,7 @@ QString Window::statusText() const {
 		return QString();
 	}
 	auto parts = QStringList{
-		u"%1 × %2 px"_q.arg(_document->size().width()).arg(_document->size().height()),
+		u"%1 × %2 px · 8 bpc"_q.arg(_document->size().width()).arg(_document->size().height()),
 		u"%1%"_q.arg(int(std::round(_canvas->zoom() * 100))),
 	};
 	if (_canvas->angle() != 0.) {
@@ -923,7 +1071,7 @@ QString Window::statusText() const {
 		parts.push_back(u"mirrored"_q);
 	}
 	if (_document->rect().contains(_cursor)) {
-		parts.push_back(u"%1, %2"_q.arg(_cursor.x()).arg(_cursor.y()));
+		parts.push_back(u"X:%1  Y:%2"_q.arg(_cursor.x()).arg(_cursor.y()));
 	}
 	if (const auto layer = _document->active()) {
 		parts.push_back(layer->name);
@@ -934,21 +1082,102 @@ QString Window::statusText() const {
 
 void Window::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
+	p.setRenderHint(QPainter::Antialiasing, true);
 	const auto &theme = CurrentTheme();
 	p.fillRect(e->rect(), theme.window);
-	const auto menu = Px(38);
-	p.fillRect(0, menu - 1, width(), 1, theme.border);
+
+	const auto menu = Px(36);
+	const auto options = Px(40);
+	const auto docTab = Px(30);
 	const auto status = Px(26);
+	const auto tools = _panelsHidden ? 0 : Px(50);
+	const auto dock = _panelsHidden ? 0 : Px(316);
+	const auto top = menu + (_panelsHidden ? 0 : options);
+
+	// Top bar slightly deeper ArtCraft chrome + PhotoCraft diamond prism badge
+	p.fillRect(0, 0, width(), menu, QColor(0x18, 0x18, 0x1b));
+	p.fillRect(0, menu - 1, width(), 1, theme.border);
+	{
+		const auto cx = Px(18);
+		const auto cy = menu / 2;
+		const auto r = Px(9);
+		QPolygonF diamond;
+		diamond << QPointF(cx, cy - r) << QPointF(cx + r, cy)
+			<< QPointF(cx, cy + r) << QPointF(cx - r, cy);
+		QLinearGradient g(cx - r, cy - r, cx + r, cy + r);
+		g.setColorAt(0.0, QColor(0x3b, 0x9e, 0xff));
+		g.setColorAt(1.0, QColor(0x8a, 0x5c, 0xf6));
+		p.setPen(Qt::NoPen);
+		p.setBrush(g);
+		p.drawPolygon(diamond);
+		p.setBrush(QColor(255, 255, 255, 210));
+		QPolygonF inner;
+		inner << QPointF(cx, cy - r * 0.42) << QPointF(cx + r * 0.42, cy)
+			<< QPointF(cx, cy + r * 0.42) << QPointF(cx - r * 0.42, cy);
+		p.drawPolygon(inner);
+	}
+
+	// Document Tab Strip above Canvas (PhotoCraft / EffectCraft style)
+	const auto centerW = std::max(0, width() - tools - dock);
+	p.fillRect(tools, top, centerW, docTab, QColor(0x19, 0x19, 0x1c));
+	p.fillRect(tools, top + docTab - 1, centerW, 1, theme.border);
+	if (_document && centerW > Px(120)) {
+		const auto docName = _args.title.isEmpty() ? u"Untitled"_q : _args.title;
+		const auto tabLabel = u"%1%2  @ %3%  (RGBA/8)"_q
+			.arg(docName)
+			.arg(_document->modified() ? u" •"_q : QString())
+			.arg(int(std::round(_canvas->zoom() * 100)));
+		const auto tabW = std::min(centerW - Px(180), st::semiboldFont->width(tabLabel) + Px(28));
+		if (tabW > Px(80)) {
+			const auto tabRect = QRect(tools + Px(4), top + Px(2), tabW, docTab - Px(2));
+			p.fillRect(tabRect, theme.panel);
+			p.fillRect(tabRect.left(), tabRect.top(), tabRect.width(), 2, theme.accent);
+			p.setFont(st::semiboldFont->f);
+			p.setPen(theme.fg);
+			p.drawText(tabRect.adjusted(Px(10), 0, -Px(8), 0), Qt::AlignVCenter | Qt::AlignLeft, tabLabel);
+		}
+	}
+
+	// Dock separator lines + Inspector section headers
+	if (!_panelsHidden) {
+		const auto dockX = width() - dock;
+		p.fillRect(tools - 1, top, 1, height() - top - status, theme.border);
+		p.fillRect(dockX, top, 1, height() - top - status, theme.border);
+
+		const auto sectionHdr = Px(24);
+		const auto drawHdr = [&](int y, const QString &title) {
+			p.fillRect(dockX + 1, y, dock - 1, sectionHdr, QColor(0x23, 0x23, 0x28));
+			p.fillRect(dockX + 1, y + sectionHdr - 1, dock - 1, 1, theme.border);
+			auto f = st::semiboldFont->f;
+			f.setPixelSize(std::max(10, f.pixelSize() - 1));
+			p.setFont(f);
+			p.setPen(theme.sub);
+			p.drawText(QRect(dockX + Px(10), y, dock - Px(20), sectionHdr), Qt::AlignVCenter | Qt::AlignLeft, title);
+		};
+		const auto colorHeight = (_workspace == 3) ? 0 : _color->heightForWidth(dock);
+		if (colorHeight > 0) {
+			drawHdr(top, u"COLOR  ≡"_q);
+		}
+		const auto qfxHeaderTop = (colorHeight > 0) ? (top + sectionHdr + colorHeight + Px(2)) : top;
+		drawHdr(qfxHeaderTop, u"QUICK FX & CUTOUT  ≡"_q);
+	}
+
+	// PhotoCraft Status Bar
+	p.fillRect(0, height() - status, width(), status, QColor(0x18, 0x18, 0x1b));
 	p.fillRect(0, height() - status, width(), 1, theme.border);
 	p.setFont(st::normalFont->f);
-	p.setPen(theme.sub);
-	p.drawText(
-		QRect(Px(12), height() - status, width() - Px(24), status),
-		Qt::AlignLeft | Qt::AlignVCenter,
-		statusText());
-	if (!_panelsHidden) {
-		const auto dock = Px(300);
-		p.fillRect(width() - dock, menu, 1, height() - menu - status, theme.border);
+	if (_document) {
+		const auto zoomTxt = u"%1%"_q.arg(int(std::round(_canvas->zoom() * 100)));
+		const auto zoomW = st::semiboldFont->width(zoomTxt) + Px(14);
+		p.setFont(st::semiboldFont->f);
+		p.setPen(QColor(0x52, 0xa8, 0xff));
+		p.drawText(QRect(Px(10), height() - status, zoomW, status), Qt::AlignLeft | Qt::AlignVCenter, zoomTxt);
+		p.setFont(st::normalFont->f);
+		p.setPen(theme.sub);
+		p.drawText(
+			QRect(Px(14) + zoomW, height() - status, width() - Px(28) - zoomW, status),
+			Qt::AlignLeft | Qt::AlignVCenter,
+			statusText());
 	}
 }
 
