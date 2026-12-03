@@ -428,6 +428,34 @@ State &S() {
 	return c;
 }
 
+[[nodiscard]] QJsonObject SerializeVoiceUi(const VoiceUiConfig &v) {
+	auto o = QJsonObject();
+	o[u"syncWithTheme"_q] = v.syncWithTheme;
+	o[u"pillStyle"_q] = int(v.pillStyle);
+	o[u"bannerAnim"_q] = int(v.bannerAnim);
+	o[u"pillRadius"_q] = v.pillRadius;
+	o[u"customAccent"_q] = ColorToHex(v.customAccent);
+	o[u"customBg"_q] = ColorToHex(v.customBg);
+	o[u"whisperModel"_q] = int(v.whisperModel);
+	o[u"whisperLanguage"_q] = v.whisperLanguage;
+	o[u"showPluginMessageMenu"_q] = v.showPluginMessageMenu;
+	return o;
+}
+
+[[nodiscard]] VoiceUiConfig DeserializeVoiceUi(const QJsonObject &o) {
+	auto v = VoiceUiConfig();
+	v.syncWithTheme = o[u"syncWithTheme"_q].toBool(true);
+	v.pillStyle = VoicePillStyle(std::clamp(o[u"pillStyle"_q].toInt(0), 0, 3));
+	v.bannerAnim = VoiceBannerAnim(std::clamp(o[u"bannerAnim"_q].toInt(0), 0, 4));
+	v.pillRadius = std::clamp(o[u"pillRadius"_q].toInt(17), 6, 22);
+	v.customAccent = ColorFromHex(o[u"customAccent"_q].toString(), v.customAccent);
+	v.customBg = ColorFromHex(o[u"customBg"_q].toString(), v.customBg);
+	v.whisperModel = WhisperModelTier(std::clamp(o[u"whisperModel"_q].toInt(1), 0, 2));
+	v.whisperLanguage = o[u"whisperLanguage"_q].toString(u"auto"_q);
+	v.showPluginMessageMenu = o[u"showPluginMessageMenu"_q].toBool(false);
+	return v;
+}
+
 [[nodiscard]] QJsonObject SerializeAll(const Settings &s, bool includeThreads) {
 	auto root = QJsonObject();
 	root[u"version"_q] = 2;
@@ -454,6 +482,7 @@ State &S() {
 	root[u"palette"_q] = SerializePalette(s.palette);
 	root[u"notes"_q] = SerializeNotes(s.notes);
 	root[u"composeFx"_q] = SerializeComposeFx(s.composeFx);
+	root[u"voiceUi"_q] = SerializeVoiceUi(s.voiceUi);
 	return root;
 }
 
@@ -496,6 +525,9 @@ void DeserializeInto(const QJsonObject &root, Settings &s, bool includeThreads) 
 	}
 	if (root.contains(u"composeFx"_q)) {
 		s.composeFx = DeserializeComposeFx(root[u"composeFx"_q].toObject());
+	}
+	if (root.contains(u"voiceUi"_q)) {
+		s.voiceUi = DeserializeVoiceUi(root[u"voiceUi"_q].toObject());
 	}
 }
 

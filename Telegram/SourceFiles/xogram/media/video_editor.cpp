@@ -4,11 +4,23 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/media/video_editor.h"
 
+#include "api/api_common.h"
+#include "apiwrap.h"
 #include "core/application.h"
 #include "core/file_utilities.h"
+#include "data/data_thread.h"
+#include "main/main_session.h"
+#include "media/audio/media_audio.h"
+#include "media/audio/media_audio_track.h"
+#include "storage/localimageloader.h"
+#include "storage/storage_media_prepare.h"
+#include "ui/chat/attach/attach_prepare.h"
 #include "ui/layers/show.h"
 #include "window/window_controller.h"
+#include "window/window_peer_menu.h"
+#include "window/window_session_controller.h"
 #include "xogram/studio/studio_window.h"
+#include "styles/style_boxes.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -100,6 +112,8 @@ struct Clip {
 
 	// Real decoded PCM peaks (0..1) for timeline waveform
 	std::vector<float> peaks;
+	// Filmstrip preview thumbnails rendered inside V1 clip bar
+	std::vector<QImage> thumbs;
 
 	[[nodiscard]] double outputDuration() const {
 		return std::max(0.2, (trimEnd - trimStart) / std::max(0.25, speed));
@@ -1124,6 +1138,129 @@ void ApplyInProcessAudioFx(std::vector<float> &interleavedStereo, AudioPreset pr
 	}
 }
 
+// Mixes active A1 + A2 BGM + Meme Voice DSP from `startPlayhead` into an
+// in-memory 44.1 kHz stereo 16-bit WAV buffer for live OpenAL playback via
+// Media::Audio::Track (100% zero external dependencies).
+[[nodiscard]] bytes::vector BuildPreviewWavBytes(const Project &proj, double startPlayhead) {
+	const double totalDur = proj.totalDuration();
+	const double remDur = std::min(45.0, std::max(0.0, totalDur - startPlayhead));
+	if (remDur < 0.05) {
+		return {};
+	}
+	const bool wantClip = !proj.muteClipAudio && proj.origVolumePct > 0;
+	const bool wantBgm = !proj.muteBgm && !proj.bgmPath.isEmpty() && proj.bgmVolumePct > 0;
+	if (!wantClip && !wantBgm) {
+		return {};
+	}
+	constexpr uint32_t kRate = 44100;
+	const size_t totalSamples = size_t(std::ceil(remDur * double(kRate)));
+	std::vector<float> mix(totalSamples * 2, 0.0f);
+
+	if (wantClip) {
+		const float vol = float(proj.origVolumePct) / 100.0f;
+		const bool useTrans = (proj.transition != TransitionKind::Cut);
+		double acc = 0.0;
+		for (int i = 0; i < int(proj.clips.size()); ++i) {
+			const auto &c = proj.clips[i];
+			const double d = c.outputDuration();
+			const double overlap = (i > 0 && useTrans) ? std::min(proj.transitionDur, d * 0.45) : 0.0;
+			const double st = std::max(0.0, acc - overlap);
+			const double en = st + d;
+			acc = en;
+			if (!c.hasAudio || en <= startPlayhead || st >= startPlayhead + remDur) {
+				continue;
+			}
+			const double clipVisStart = std::max(st, startPlayhead);
+			const double clipVisEnd = std::min(en, startPlayhead + remDur);
+			const double srcStart = c.trimStart + (clipVisStart - st) * c.speed;
+			const double srcEnd = c.trimStart + (clipVisEnd - st) * c.speed;
+			auto slice = DecodeAudioSliceStereo44k(c.path, srcStart, srcEnd, c.speed, vol);
+			const size_t dstOff = size_t(std::max(0.0, (clipVisStart - startPlayhead) * double(kRate))) * 2;
+			const size_t n = std::min(slice.size(), (dstOff < mix.size()) ? (mix.size() - dstOff) : 0);
+			for (size_t k = 0; k < n; ++k) {
+				mix[dstOff + k] += slice[k];
+			}
+		}
+		if (proj.audioPreset != AudioPreset::Clean) {
+			ApplyInProcessAudioFx(mix, proj.audioPreset);
+		}
+	}
+
+	if (wantBgm) {
+		const float vol = float(proj.bgmVolumePct) / 100.0f;
+		auto bgm = DecodeAudioSliceStereo44k(proj.bgmPath, startPlayhead, startPlayhead + remDur, 1.0, vol);
+		if (!bgm.empty()) {
+			const size_t bgmN = bgm.size();
+			for (size_t k = 0; k < mix.size(); ++k) {
+				mix[k] = std::clamp(mix[k] + bgm[k % bgmN], -0.96f, 0.96f);
+			}
+		}
+	}
+
+	const uint32_t dataBytes = uint32_t(totalSamples * 2 * sizeof(int16_t));
+	bytes::vector wav(44 + dataBytes);
+	auto *out = reinterpret_cast<uint8_t*>(wav.data());
+	auto putU32 = [&](size_t off, uint32_t v) {
+		out[off] = v & 0xFF; out[off + 1] = (v >> 8) & 0xFF;
+		out[off + 2] = (v >> 16) & 0xFF; out[off + 3] = (v >> 24) & 0xFF;
+	};
+	auto putU16 = [&](size_t off, uint16_t v) {
+		out[off] = v & 0xFF; out[off + 1] = (v >> 8) & 0xFF;
+	};
+	std::memcpy(out + 0, "RIFF", 4);
+	putU32(4, 36 + dataBytes);
+	std::memcpy(out + 8, "WAVEfmt ", 8);
+	putU32(16, 16);
+	putU16(20, 1);  // PCM
+	putU16(22, 2);  // stereo
+	putU32(24, kRate);
+	putU32(28, kRate * 4);
+	putU16(32, 4);
+	putU16(34, 16);
+	std::memcpy(out + 36, "data", 4);
+	putU32(40, dataBytes);
+	auto *pcm16 = reinterpret_cast<int16_t*>(out + 44);
+	for (size_t i = 0; i < totalSamples * 2; ++i) {
+		pcm16[i] = int16_t(std::clamp(int(std::lround(mix[i] * 32767.0f)), -32768, 32767));
+	}
+	return wav;
+}
+
+void SendExportedFileToFriend(const QString &filePath, bool asRound, bool asSticker) {
+	const auto window = Core::App().activePrimaryWindow();
+	const auto controller = window ? window->sessionController() : nullptr;
+	if (!controller || filePath.isEmpty() || !QFileInfo::exists(filePath)) {
+		return;
+	}
+	window->widget()->activateWindow();
+	const auto weak = base::make_weak(controller);
+	Window::ShowChooseRecipientBox(controller, [=](not_null<Data::Thread*> thread) {
+		const auto strong = weak.get();
+		if (!strong) {
+			return false;
+		}
+		const auto session = &thread->session();
+		auto list = Storage::PrepareMediaList(
+			QStringList{ filePath },
+			st::sendMediaPreviewSize,
+			session->premium());
+		if (list.error != Ui::PreparedList::Error::None || list.files.empty()) {
+			strong->showToast(u"Could not prepare video for sending."_q);
+			return true;
+		}
+		const auto mediaType = asSticker ? SendMediaType::File : SendMediaType::Photo;
+		session->api().sendFiles(
+			std::move(list),
+			mediaType,
+			nullptr,
+			Api::SendAction(thread, Api::SendOptions()));
+		strong->showToast(asRound
+			? u"Sent video to chat (enable Round mode in Send Files for circular video)."_q
+			: u"Video sent!"_q);
+		return true;
+	});
+}
+
 [[nodiscard]] QString RenderProjectNative(
 		const Project &proj,
 		const QString &customOutPath,
@@ -1666,6 +1803,27 @@ protected:
 			p.setPen(QPen(sel ? QColor(0x52, 0xa8, 0xff) : QColor(0x28, 0x3a, 0x58), sel ? 2.0 : 1.0));
 			p.setBrush(sel ? c.color.lighter(118) : c.color);
 			p.drawRoundedRect(vr, 4, 4);
+			// Filmstrip thumbnails inside V1 clip bar (DaVinci / Premiere style)
+			if (!c.thumbs.empty() && vr.width() > 36) {
+				QPainterPath clipPath;
+				clipPath.addRoundedRect(vr.adjusted(1, 5, -1, -1), 3, 3);
+				p.save();
+				p.setClipPath(clipPath);
+				const int th = std::max(12, vr.height() - 6);
+				const int tw = std::max(24, int(std::lround(th * (16.0 / 9.0))));
+				for (int tx = vr.left() + 1; tx < vr.right(); tx += tw) {
+					const double u = double(tx - vr.left()) / std::max(1, vr.width());
+					const int ti = std::clamp(int(u * c.thumbs.size()), 0, int(c.thumbs.size()) - 1);
+					p.drawImage(QRect(tx, vr.top() + 5, tw, th), c.thumbs[ti]);
+				}
+				// Dark readability gradient over filmstrip
+				QLinearGradient scrim(vr.topLeft(), vr.bottomLeft());
+				scrim.setColorAt(0.0, QColor(10, 14, 22, 175));
+				scrim.setColorAt(0.55, QColor(10, 14, 22, 70));
+				scrim.setColorAt(1.0, QColor(10, 14, 22, 165));
+				p.fillRect(vr.adjusted(1, 5, -1, -1), scrim);
+				p.restore();
+			}
 			p.fillRect(vr.left() + 1, vr.top() + 1, vr.width() - 2, 4, sel ? QColor(0x7c, 0xc2, 0xff) : c.color.lighter(140));
 
 			if (sel && vr.width() > 24) {
@@ -2097,9 +2255,15 @@ private:
 
 		tb->addStretch(1);
 
-		auto *exportCta = new QPushButton(_onExport ? u"Render & Send"_q : u"Export Video…"_q, topBar);
+		auto *saveTopBtn = new QPushButton(u"Save…"_q, topBar);
+		saveTopBtn->setToolTip(u"Render and save video to disk"_q);
+		connect(saveTopBtn, &QPushButton::clicked, this, [=] { runExport(true); });
+		tb->addWidget(saveTopBtn);
+
+		auto *exportCta = new QPushButton(_onExport ? u"Render & Send"_q : u"✈ Send to Friend"_q, topBar);
 		exportCta->setObjectName(u"AccentBtn"_q);
-		connect(exportCta, &QPushButton::clicked, this, [=] { runExport(!_onExport); });
+		exportCta->setToolTip(u"Render and immediately send to a Telegram chat or friend"_q);
+		connect(exportCta, &QPushButton::clicked, this, [=] { runExport(false); });
 		tb->addWidget(exportCta);
 		root->addWidget(topBar);
 
@@ -2646,14 +2810,11 @@ private:
 		connect(_cancelExportBtn, &QPushButton::clicked, this, [=] { _cancelExport.store(true); });
 		lay->addWidget(_cancelExportBtn);
 
-		if (_onExport) {
-			auto *sendBtn = new QPushButton(u"Render & Send to Chat"_q, pg);
-			sendBtn->setObjectName(u"AccentBtn"_q);
-			connect(sendBtn, &QPushButton::clicked, this, [=] { runExport(false); });
-			lay->addWidget(sendBtn);
-		}
-		auto *saveBtn = new QPushButton(u"Render & Save to File…"_q, pg);
-		if (!_onExport) saveBtn->setObjectName(u"AccentBtn"_q);
+		auto *sendBtn = new QPushButton(_onExport ? u"Render & Send to Chat"_q : u"Render & Send to Friend…"_q, pg);
+		sendBtn->setObjectName(u"AccentBtn"_q);
+		connect(sendBtn, &QPushButton::clicked, this, [=] { runExport(false); });
+		lay->addWidget(sendBtn);
+		auto *saveBtn = new QPushButton(u"Render & Save to Disk…"_q, pg);
 		connect(saveBtn, &QPushButton::clicked, this, [=] { runExport(true); });
 		lay->addWidget(saveBtn);
 
@@ -2682,6 +2843,19 @@ private:
 		if (!ProbeMediaNative(path, c)) return;
 		pushUndo();
 		c.color = ClipColorForIndex(int(_proj.clips.size()));
+		// Extract 5 crisp filmstrip thumbnails in-process for DaVinci/Premiere-style V1 clip view
+		{
+			NativeVideoDecoder thumbDec(path);
+			constexpr int kThumbs = 5;
+			c.thumbs.reserve(kThumbs);
+			for (int ti = 0; ti < kThumbs; ++ti) {
+				const double t = (c.sourceDuration * (ti + 0.5)) / double(kThumbs);
+				QImage img = thumbDec.decodeAt(t, 128);
+				if (!img.isNull()) {
+					c.thumbs.push_back(std::move(img));
+				}
+			}
+		}
 		if (_proj.clips.empty()) {
 			// Auto-match initial sequence dimensions & FPS to first imported clip (capped to 1920px)!
 			const double s = (std::max(c.width, c.height) > 1920) ? (1920.0 / std::max(c.width, c.height)) : 1.0;
@@ -2795,10 +2969,33 @@ private:
 			_playBtn->setText(u"⏸"_q);
 			_playTimer->setInterval(std::max(16, int(std::round(1000.0 / std::max(15, _proj.compFps)))));
 			_playTimer->start();
+
+			// Live synced audio preview via Telegram's native OpenAL Audio Track!
+			++_audioPlayGen;
+			const uint64 gen = _audioPlayGen;
+			const Project snap = _proj;
+			const double startAt = _playStartHead;
+			const auto weak = QPointer<MotionWindow>(this);
+			crl::async([=] {
+				auto wav = BuildPreviewWavBytes(snap, startAt);
+				crl::on_main([=, wav = std::move(wav)]() mutable {
+					if (!weak || weak->_audioPlayGen != gen || !weak->_playTimer->isActive() || wav.empty()) {
+						return;
+					}
+					weak->_previewAudio = Media::Audio::Current().createTrack();
+					weak->_previewAudio->fillFromData(std::move(wav));
+					weak->_previewAudio->playOnce();
+					// Re-anchor play clock right when audio starts for crisp A/V sync!
+					weak->_playStartHead = startAt;
+					weak->_playClock.restart();
+				});
+			});
 		}
 	}
 
 	void stopPlayback() {
+		++_audioPlayGen;
+		_previewAudio.reset();
 		_playTimer->stop();
 		_playBtn->setChecked(false);
 		_playBtn->setText(u"▶"_q);
@@ -2892,8 +3089,8 @@ private:
 			_monitor->setFrame(QImage(), _proj.exportPreset, badges.join(u" · "_q));
 			return;
 		}
-		// Render preview at fast 640px max side so playback hits real 30-60 FPS smoothly!
-		const double scale = (std::max(eff.width(), eff.height()) > 640) ? (640.0 / std::max(eff.width(), eff.height())) : 1.0;
+		// Render crisp preview up to 960px max side so playback stays smooth & sharp!
+		const double scale = (std::max(eff.width(), eff.height()) > 960) ? (960.0 / std::max(eff.width(), eff.height())) : 1.0;
 		const int pw = std::max(64, int(std::lround(eff.width() * scale)) & ~1);
 		const int ph = std::max(64, int(std::lround(eff.height() * scale)) & ~1);
 		const QImage frame = RenderCompositeFrame(_proj, _proj.playhead, pw, ph, _previewDecoders);
@@ -2955,12 +3152,16 @@ private:
 				}
 				const auto kb = QFileInfo(out).size() / 1024;
 				weak->_renderStatus->setText(u"Rendered %1 (%2 KB)"_q.arg(QFileInfo(out).fileName()).arg(kb));
-				if (!saveToFile && weak->_onExport) {
+				if (!saveToFile) {
 					const bool asRound = (snapshot.exportPreset == ExportPreset::TelegramRound);
 					const bool asSticker = (snapshot.exportPreset == ExportPreset::VideoSticker);
-					const auto cb = weak->_onExport;
-					weak->close();
-					cb(out, asRound, asSticker);
+					if (weak->_onExport) {
+						const auto cb = weak->_onExport;
+						weak->close();
+						cb(out, asRound, asSticker);
+					} else {
+						SendExportedFileToFriend(out, asRound, asSticker);
+					}
 				} else {
 					QMessageBox::information(weak, u"Export complete"_q, u"Saved to:\n%1 (%2 KB)"_q.arg(out).arg(kb));
 				}
@@ -2991,6 +3192,8 @@ private:
 	QTimer *_playTimer = nullptr;
 	QElapsedTimer _playClock;
 	double _playStartHead = 0.0;
+	std::unique_ptr<Media::Audio::Track> _previewAudio;
+	uint64 _audioPlayGen = 0;
 
 	QPushButton *_selectBtn = nullptr;
 	QPushButton *_razorBtn = nullptr;

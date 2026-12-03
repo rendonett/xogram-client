@@ -43,6 +43,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/fields/input_field.h" // ShouldSubmit.
 #include "ui/widgets/tooltip.h"
+#include "xogram/appearance/appearance_settings.h"
 #include "ui/dynamic_image.h"
 #include "ui/painter.h"
 #include "ui/rect.h"
@@ -2536,9 +2537,17 @@ void VoiceRecordBar::setTranscribeButtonVisible(bool visible) {
 		public:
 			explicit TranscribePillButton(QWidget *parent)
 			: Ui::AbstractButton(parent) {
-				resize(96, 34);
+				resize(98, 34);
 				setCursor(style::cur_pointer);
 				setToolTip(u"Transcribe voice locally & send as text (Shift+Click: insert to input)"_q);
+				_waveTimer.setInterval(40);
+				connect(&_waveTimer, &QTimer::timeout, this, [=] {
+					if (isVisible()) {
+						_phase += 0.14;
+						update();
+					}
+				});
+				_waveTimer.start();
 			}
 			void setReveal(float64 p) {
 				_reveal = p;
@@ -2552,45 +2561,105 @@ void VoiceRecordBar::setTranscribeButtonVisible(bool visible) {
 				if (reveal <= 0.01) {
 					return;
 				}
+				const auto &appCfg = Xogram::Appearance::Current();
+				const auto &vcfg = appCfg.voiceUi;
+				const auto &pal = appCfg.palette;
+				const QColor accent = (vcfg.syncWithTheme && pal.enabled)
+					? pal.accent
+					: (vcfg.syncWithTheme ? st::windowBgActive->c : vcfg.customAccent);
+				const QColor surface = (vcfg.syncWithTheme && pal.enabled)
+					? pal.popupBg
+					: (vcfg.syncWithTheme ? st::windowBg->c : vcfg.customBg);
+				const QColor textCol = (vcfg.syncWithTheme && pal.enabled)
+					? pal.primaryText
+					: (vcfg.syncWithTheme ? st::windowFg->c : Qt::white);
+
 				Painter p(this);
 				p.setRenderHint(QPainter::Antialiasing, true);
 				p.setOpacity(std::clamp(reveal, 0.0, 1.0));
 				const auto r = QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5);
-				// iOS-style frosted luminous glass pill
-				QLinearGradient bg(r.topLeft(), r.bottomRight());
-				if (isOver()) {
-					bg.setColorAt(0.0, QColor(0x3a, 0x8d, 0xff, 245));
-					bg.setColorAt(1.0, QColor(0x6d, 0x5c, 0xff, 245));
-				} else {
-					bg.setColorAt(0.0, QColor(0x23, 0x2b, 0x3c, 232));
-					bg.setColorAt(1.0, QColor(0x28, 0x24, 0x42, 232));
-				}
-				p.setBrush(bg);
-				p.setPen(QPen(isOver()
-					? QColor(0x9a, 0xd0, 0xff, 230)
-					: QColor(0x5a, 0xa8, 0xff, 170), 1.2));
-				p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0);
+				const double rad = std::clamp(double(vcfg.pillRadius), 6.0, r.height() / 2.0);
+				const bool hovered = isOver();
 
-				// Mini animated-feel soundwave bars on left
+				using Style = Xogram::Appearance::VoicePillStyle;
+				if (vcfg.pillStyle == Style::SolidAccent) {
+					QColor fill = hovered ? accent.lighter(115) : accent;
+					fill.setAlpha(245);
+					p.setBrush(fill);
+					p.setPen(QPen(QColor(255, 255, 255, hovered ? 200 : 110), 1.1));
+					p.drawRoundedRect(r, rad, rad);
+				} else if (vcfg.pillStyle == Style::MinimalOutline) {
+					QColor fill = surface;
+					fill.setAlpha(hovered ? 235 : 210);
+					p.setBrush(fill);
+					p.setPen(QPen(hovered ? accent : QColor(accent.red(), accent.green(), accent.blue(), 175), 1.4));
+					p.drawRoundedRect(r, rad, rad);
+				} else if (vcfg.pillStyle == Style::NeonGlow) {
+					QColor glow = accent;
+					glow.setAlpha(hovered ? 85 : 50);
+					p.setPen(QPen(glow, 3.2));
+					p.setBrush(Qt::NoBrush);
+					p.drawRoundedRect(r.adjusted(-0.5, -0.5, 0.5, 0.5), rad, rad);
+					QColor fill = surface.darker(120);
+					fill.setAlpha(238);
+					p.setBrush(fill);
+					p.setPen(QPen(hovered ? accent.lighter(130) : accent, 1.4));
+					p.drawRoundedRect(r, rad, rad);
+				} else {
+					// LiquidGlass (default): frosted gradient synced to active theme
+					QLinearGradient bg(r.topLeft(), r.bottomRight());
+					if (hovered) {
+						QColor a = accent; a.setAlpha(242);
+						QColor b = accent.darker(135); b.setAlpha(242);
+						bg.setColorAt(0.0, a);
+						bg.setColorAt(1.0, b);
+					} else {
+						QColor a = surface; a.setAlpha(234);
+						QColor b(
+							std::clamp((surface.red() * 3 + accent.red()) / 4, 0, 255),
+							std::clamp((surface.green() * 3 + accent.green()) / 4, 0, 255),
+							std::clamp((surface.blue() * 3 + accent.blue()) / 4, 0, 255),
+							234);
+						bg.setColorAt(0.0, a);
+						bg.setColorAt(1.0, b);
+					}
+					p.setBrush(bg);
+					p.setPen(QPen(hovered
+						? QColor(255, 255, 255, 210)
+						: QColor(accent.red(), accent.green(), accent.blue(), 165), 1.2));
+					p.drawRoundedRect(r, rad, rad);
+				}
+
+				const bool highContrastFg = hovered || (vcfg.pillStyle == Style::SolidAccent);
+				const QColor fg = highContrastFg ? QColor(Qt::white) : textCol;
+				const QColor waveCol = highContrastFg ? QColor(Qt::white) : accent;
+
+				// Mini animated soundwave bars on left
 				p.setPen(Qt::NoPen);
-				p.setBrush(isOver() ? Qt::white : QColor(0x69, 0xb8, 0xff));
+				p.setBrush(waveCol);
 				const double cy = r.center().y();
-				p.drawRoundedRect(QRectF(12, cy - 3.5, 2.2, 7.0), 1, 1);
-				p.drawRoundedRect(QRectF(16, cy - 6.5, 2.2, 13.0), 1, 1);
-				p.drawRoundedRect(QRectF(20, cy - 4.5, 2.2, 9.0), 1, 1);
+				const bool animOn = (vcfg.bannerAnim != Xogram::Appearance::VoiceBannerAnim::StaticMinimal);
+				const double h0 = animOn ? (5.0 + 4.5 * std::abs(std::sin(_phase))) : 7.0;
+				const double h1 = animOn ? (6.0 + 7.0 * std::abs(std::sin(_phase + 0.9))) : 13.0;
+				const double h2 = animOn ? (5.0 + 5.0 * std::abs(std::sin(_phase + 1.8))) : 9.0;
+				p.drawRoundedRect(QRectF(12, cy - h0 * 0.5, 2.2, h0), 1, 1);
+				p.drawRoundedRect(QRectF(16, cy - h1 * 0.5, 2.2, h1), 1, 1);
+				p.drawRoundedRect(QRectF(20, cy - h2 * 0.5, 2.2, h2), 1, 1);
 
 				// Arrow + "Text" label
 				auto f = font();
 				f.setPixelSize(12);
 				f.setWeight(QFont::DemiBold);
 				p.setFont(f);
-				p.setPen(Qt::white);
+				p.setPen(fg);
 				p.drawText(
 					QRectF(27, r.top(), r.width() - 34, r.height()),
 					Qt::AlignCenter,
 					u"→ Text"_q);
 			}
 		private:
+			QTimer _waveTimer;
+			double _phase = 0.0;
 			float64 _reveal = 0.;
 		};
 

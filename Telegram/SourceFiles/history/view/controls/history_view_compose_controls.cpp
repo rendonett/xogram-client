@@ -5483,41 +5483,130 @@ void ComposeControls::initXogramControls() {
 		}
 	protected:
 		void paintEvent(QPaintEvent *) override {
+			const auto &appCfg = Xogram::Appearance::Current();
+			const auto &vcfg = appCfg.voiceUi;
+			const auto &pal = appCfg.palette;
+			const QColor accent = (vcfg.syncWithTheme && pal.enabled)
+				? pal.accent
+				: (vcfg.syncWithTheme ? st::windowBgActive->c : vcfg.customAccent);
+			const QColor surface = (vcfg.syncWithTheme && pal.enabled)
+				? pal.popupBg
+				: (vcfg.syncWithTheme ? st::windowBg->c : vcfg.customBg);
+			const QColor textCol = (vcfg.syncWithTheme && pal.enabled)
+				? pal.primaryText
+				: (vcfg.syncWithTheme ? st::windowFg->c : Qt::white);
+
 			Painter p(this);
 			p.setRenderHint(QPainter::Antialiasing, true);
 			const auto r = QRectF(rect()).adjusted(8, 5, -8, -5);
-			// Sleek iOS-style shimmering frosted gradient pill
+			const double rad = std::clamp(double(vcfg.pillRadius), 6.0, r.height() / 2.0);
 			const double sweep = 0.5 + 0.5 * std::sin(_phase * 0.7);
-			QLinearGradient g(r.topLeft(), r.bottomRight());
-			g.setColorAt(0.0, QColor(0x1f, 0x2b, 0x45, 244));
-			g.setColorAt(std::clamp(sweep, 0.15, 0.85), QColor(0x36, 0x5c, 0x9e, 248));
-			g.setColorAt(1.0, QColor(0x33, 0x26, 0x59, 244));
-			p.setBrush(g);
-			p.setPen(QPen(QColor(0x69, 0xb8, 0xff, 190), 1.2));
-			p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0);
+
+			using Style = Xogram::Appearance::VoicePillStyle;
+			using Anim = Xogram::Appearance::VoiceBannerAnim;
+			if (vcfg.pillStyle == Style::SolidAccent) {
+				QColor fill = accent; fill.setAlpha(244);
+				p.setBrush(fill);
+				p.setPen(QPen(QColor(255, 255, 255, 130), 1.2));
+				p.drawRoundedRect(r, rad, rad);
+			} else if (vcfg.pillStyle == Style::MinimalOutline) {
+				QColor fill = surface; fill.setAlpha(235);
+				p.setBrush(fill);
+				p.setPen(QPen(accent, 1.4));
+				p.drawRoundedRect(r, rad, rad);
+			} else {
+				QLinearGradient g(r.topLeft(), r.bottomRight());
+				QColor baseA = surface; baseA.setAlpha(244);
+				QColor mid(
+					std::clamp((surface.red() * 2 + accent.red()) / 3, 0, 255),
+					std::clamp((surface.green() * 2 + accent.green()) / 3, 0, 255),
+					std::clamp((surface.blue() * 2 + accent.blue()) / 3, 0, 255),
+					248);
+				QColor baseB = surface.darker(118); baseB.setAlpha(244);
+				g.setColorAt(0.0, baseA);
+				g.setColorAt(
+					(vcfg.bannerAnim == Anim::StaticMinimal) ? 0.5 : std::clamp(sweep, 0.12, 0.88),
+					mid);
+				g.setColorAt(1.0, baseB);
+				p.setBrush(g);
+				QColor border = accent; border.setAlpha(vcfg.pillStyle == Style::NeonGlow ? 235 : 185);
+				p.setPen(QPen(border, vcfg.pillStyle == Style::NeonGlow ? 1.6 : 1.2));
+				p.drawRoundedRect(r, rad, rad);
+			}
 
 			// Optional download progress fill
 			if (_progress >= 0 && _progress <= 100) {
 				QPainterPath clip;
-				clip.addRoundedRect(r, r.height() / 2.0, r.height() / 2.0);
+				clip.addRoundedRect(r, rad, rad);
 				p.save();
 				p.setClipPath(clip);
 				p.setPen(Qt::NoPen);
-				p.setBrush(QColor(0x52, 0xa8, 0xff, 55));
+				QColor fill = accent; fill.setAlpha(60);
+				p.setBrush(fill);
 				p.drawRect(QRectF(r.left(), r.top(), r.width() * (_progress / 100.0), r.height()));
 				p.restore();
 			}
 
-			// Bouncing iOS soundwave bars
-			p.setPen(Qt::NoPen);
-			p.setBrush(QColor(0x88, 0xcc, 0xff));
+			const QColor fg = (vcfg.pillStyle == Style::SolidAccent) ? QColor(Qt::white) : textCol;
+			const QColor animCol = (vcfg.pillStyle == Style::SolidAccent) ? QColor(Qt::white) : accent;
 			const double cy = r.center().y();
-			for (int i = 0; i < 5; ++i) {
-				const double h = 4.0 + 10.0 * std::abs(std::sin(_phase * 1.4 + i * 0.7));
-				p.drawRoundedRect(
-					QRectF(r.left() + 18 + i * 5.0, cy - h * 0.5, 2.8, h),
-					1.4,
-					1.4);
+
+			// Configurable Banner Animation
+			if (vcfg.bannerAnim == Anim::PulseRings) {
+				p.setBrush(Qt::NoBrush);
+				const QPointF c(r.left() + 26, cy);
+				for (int i = 0; i < 3; ++i) {
+					const double t = std::fmod(_phase * 0.25 + i * 0.33, 1.0);
+					QColor rc = animCol;
+					rc.setAlpha(int((1.0 - t) * 220));
+					p.setPen(QPen(rc, 1.6));
+					p.drawEllipse(c, 2.5 + t * 10.0, 2.5 + t * 10.0);
+				}
+				p.setPen(Qt::NoPen);
+				p.setBrush(animCol);
+				p.drawEllipse(c, 3.0, 3.0);
+			} else if (vcfg.bannerAnim == Anim::MatrixSpectrum) {
+				p.setPen(Qt::NoPen);
+				for (int i = 0; i < 7; ++i) {
+					const double h = 3.0 + 11.0 * std::abs(std::sin(_phase * 1.9 + i * 1.15));
+					QColor mc = animCol;
+					mc.setAlpha(150 + int(100 * (h / 14.0)));
+					p.setBrush(mc);
+					p.drawRect(QRectF(r.left() + 14 + i * 4.2, cy - h * 0.5, 2.5, h));
+				}
+			} else if (vcfg.bannerAnim == Anim::ShimmerGlow) {
+				// Shimmer sweeping highlight + gentle orb
+				QPainterPath clip;
+				clip.addRoundedRect(r, rad, rad);
+				p.save();
+				p.setClipPath(clip);
+				const double sx = r.left() + sweep * r.width();
+				QLinearGradient sg(sx - 50, r.top(), sx + 50, r.bottom());
+				sg.setColorAt(0.0, QColor(255, 255, 255, 0));
+				sg.setColorAt(0.5, QColor(255, 255, 255, 42));
+				sg.setColorAt(1.0, QColor(255, 255, 255, 0));
+				p.setPen(Qt::NoPen);
+				p.setBrush(sg);
+				p.drawRect(r);
+				p.restore();
+				p.setPen(Qt::NoPen);
+				p.setBrush(animCol);
+				p.drawEllipse(QPointF(r.left() + 26, cy), 5.0 + 1.8 * std::sin(_phase * 1.6), 5.0 + 1.8 * std::sin(_phase * 1.6));
+			} else if (vcfg.bannerAnim == Anim::StaticMinimal) {
+				p.setPen(Qt::NoPen);
+				p.setBrush(animCol);
+				p.drawEllipse(QPointF(r.left() + 26, cy), 4.2, 4.2);
+			} else {
+				// SoundwaveBars (default)
+				p.setPen(Qt::NoPen);
+				p.setBrush(animCol);
+				for (int i = 0; i < 5; ++i) {
+					const double h = 4.0 + 10.0 * std::abs(std::sin(_phase * 1.4 + i * 0.7));
+					p.drawRoundedRect(
+						QRectF(r.left() + 18 + i * 5.0, cy - h * 0.5, 2.8, h),
+						1.4,
+						1.4);
+				}
 			}
 
 			// Status text
@@ -5525,7 +5614,7 @@ void ComposeControls::initXogramControls() {
 			f.setPixelSize(13);
 			f.setWeight(QFont::DemiBold);
 			p.setFont(f);
-			p.setPen(Qt::white);
+			p.setPen(fg);
 			p.drawText(
 				r.adjusted(52, 0, -16, 0),
 				Qt::AlignVCenter | Qt::AlignLeft,

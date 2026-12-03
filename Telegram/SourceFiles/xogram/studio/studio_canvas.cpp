@@ -411,8 +411,9 @@ void Canvas::paintChecker(QPainter &p, const QPolygonF &area) {
 	static auto cachedLight = QColor();
 	const auto &theme = CurrentTheme();
 	const auto size = Px(8);
-	const auto light = theme.dark ? QColor(0x5a, 0x5a, 0x5e) : QColor(0xff, 0xff, 0xff);
-	const auto dark = theme.dark ? QColor(0x46, 0x46, 0x4a) : QColor(0xdd, 0xdd, 0xe0);
+	// Pro studio subtle neutral transparency grid (PhotoCraft / Photoshop style)
+	const auto light = theme.dark ? QColor(0x2a, 0x2b, 0x31) : QColor(0xf6, 0xf6, 0xf8);
+	const auto dark = theme.dark ? QColor(0x21, 0x22, 0x27) : QColor(0xe2, 0xe3, 0xe8);
 	if (tile.width() != size * 2 || tile.isNull() || cachedLight != light) {
 		tile = QPixmap(size * 2, size * 2);
 		tile.fill(light);
@@ -490,13 +491,13 @@ void Canvas::paintEvent(QPaintEvent *e) {
 	}
 	const auto transform = view();
 	const auto area = transform.map(QPolygonF(QRectF(_document->rect())));
-	// A soft shadow under the sheet.
+	// Soft ambient studio shadow + crisp artboard border (Photoshop / Affinity style)
 	{
 		auto hq = PainterHighQualityEnabler(p);
 		p.setBrush(Qt::NoBrush);
-		for (auto i = 1; i <= 4; ++i) {
-			p.setPen(QPen(QColor(0, 0, 0, theme.dark ? (36 - i * 7) : (20 - i * 4)), 2.));
-			p.drawPolygon(area.translated(0, i * 1.5));
+		for (auto i = 1; i <= 6; ++i) {
+			p.setPen(QPen(QColor(0, 0, 0, theme.dark ? (42 - i * 6) : (24 - i * 3)), 2.5));
+			p.drawPolygon(area.translated(0, i * 1.6));
 		}
 	}
 	paintChecker(p, area);
@@ -504,7 +505,7 @@ void Canvas::paintEvent(QPaintEvent *e) {
 	p.setTransform(transform);
 	p.setRenderHint(
 		QPainter::SmoothPixmapTransform,
-		(_zoom < 2.) || (_angle != 0.));
+		(_zoom < 2.5) || (_angle != 0.));
 	const auto visible = transform.inverted().mapRect(QRectF(e->rect()))
 		.toAlignedRect()
 		.adjusted(-1, -1, 1, 1)
@@ -521,7 +522,24 @@ void Canvas::paintEvent(QPaintEvent *e) {
 	} else if (!visible.isEmpty()) {
 		p.drawImage(visible.topLeft(), _composite, visible);
 	}
+	// Subtle pixel grid when zoomed >= 800% (pro sprite & sticker precision)
+	if (_zoom >= 8.0 && !visible.isEmpty()) {
+		p.setRenderHint(QPainter::Antialiasing, false);
+		p.setPen(QPen(QColor(255, 255, 255, 24), 0.0));
+		for (int gx = visible.left(); gx <= visible.right() + 1; ++gx) {
+			p.drawLine(gx, visible.top(), gx, visible.bottom() + 1);
+		}
+		for (int gy = visible.top(); gy <= visible.bottom() + 1; ++gy) {
+			p.drawLine(visible.left(), gy, visible.right() + 1, gy);
+		}
+	}
 	p.restore();
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		p.setBrush(Qt::NoBrush);
+		p.setPen(QPen(theme.dark ? QColor(255, 255, 255, 36) : QColor(0, 0, 0, 38), 1.0));
+		p.drawPolygon(area);
+	}
 	paintOverlays(p);
 }
 

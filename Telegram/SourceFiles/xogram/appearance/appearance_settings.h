@@ -260,6 +260,39 @@ struct ComposeFxConfig {
 	std::vector<CustomFxPreset> savedPresets;
 };
 
+enum class VoicePillStyle : int {
+	LiquidGlass = 0,
+	NeonGlow = 1,
+	SolidAccent = 2,
+	MinimalOutline = 3,
+};
+
+enum class VoiceBannerAnim : int {
+	SoundwaveBars = 0,
+	ShimmerGlow = 1,
+	PulseRings = 2,
+	MatrixSpectrum = 3,
+	StaticMinimal = 4,
+};
+
+enum class WhisperModelTier : int {
+	Base = 0,          // ggml-base-q5_1.bin (~57 MB, fast)
+	Small = 1,         // ggml-small-q5_1.bin (~182 MB, balanced RU/EN, default)
+	LargeV3Turbo = 2,  // ggml-large-v3-turbo-q5_0.bin (~574 MB, pro Russian/multi)
+};
+
+struct VoiceUiConfig {
+	bool syncWithTheme = true;
+	VoicePillStyle pillStyle = VoicePillStyle::LiquidGlass;
+	VoiceBannerAnim bannerAnim = VoiceBannerAnim::SoundwaveBars;
+	int pillRadius = 17; // 6..22 px
+	QColor customAccent = QColor(0x4f, 0xa8, 0xff);
+	QColor customBg = QColor(0x1f, 0x28, 0x3b);
+	WhisperModelTier whisperModel = WhisperModelTier::Small;
+	QString whisperLanguage = u"auto"_q; // "auto", "ru", "en", "uk"
+	bool showPluginMessageMenu = false;  // Hide plugin context-menu clutter by default
+};
+
 struct Settings {
 	BackgroundConfig globalBackground;
 	std::map<QString, BackgroundConfig> threadBackgrounds;
@@ -269,6 +302,7 @@ struct Settings {
 	NotesAppearance notes;
 	ProfileAutomation automation;
 	ComposeFxConfig composeFx;
+	VoiceUiConfig voiceUi;
 };
 
 struct ThemePreset {

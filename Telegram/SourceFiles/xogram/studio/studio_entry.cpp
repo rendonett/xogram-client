@@ -28,7 +28,7 @@ void FillMessageMenu(
 		return;
 	}
 	const auto origin = Data::FileOriginMessage(item->fullId());
-	menu->addAction(u"Open in xogram Studio"_q, [=] {
+	menu->addAction(u"Open in xogram Canvas"_q, [=] {
 		const auto view = photo->createMediaView();
 		const auto image = view->image(Data::PhotoSize::Large);
 		if (!image) {

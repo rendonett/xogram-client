@@ -6,6 +6,7 @@
 
 #include "base/debug_log.h"
 #include "core/application.h"
+#include "xogram/appearance/appearance_settings.h"
 
 #include <whisper.h>
 
@@ -29,6 +30,7 @@ extern "C" {
 #include <QtNetwork/QNetworkRequest>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <vector>
@@ -36,9 +38,46 @@ extern "C" {
 namespace Xogram::LocalWhisper {
 namespace {
 
-constexpr auto kModelFileName = "ggml-base-q5_1.bin";
-constexpr auto kModelUrl =
-	"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin";
+struct ModelSpec {
+	const char *fileName;
+	const char *url;
+	const char *label;
+	qint64 minBytes;
+	const char *sizeLabel;
+};
+
+constexpr ModelSpec kModelSpecs[3] = {
+	{
+		"ggml-base-q5_1.bin",
+		"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin",
+		"Base (57 MB · Fast)",
+		30LL * 1024 * 1024,
+		"57 MB",
+	},
+	{
+		"ggml-small-q5_1.bin",
+		"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+		"Small (182 MB · Balanced RU/EN)",
+		100LL * 1024 * 1024,
+		"182 MB",
+	},
+	{
+		"ggml-large-v3-turbo-q5_0.bin",
+		"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+		"Large-v3-Turbo (574 MB · Pro Russian)",
+		350LL * 1024 * 1024,
+		"574 MB",
+	},
+};
+
+[[nodiscard]] int ActiveTier() {
+	return std::clamp(int(Xogram::Appearance::Current().voiceUi.whisperModel), 0, 2);
+}
+
+[[nodiscard]] const ModelSpec &SpecForTier(int tier) {
+	return kModelSpecs[std::clamp(tier, 0, 2)];
+}
+
 constexpr int kTargetSampleRate = 16000;
 
 struct MemoryIo {
@@ -270,26 +309,65 @@ WhisperEngineState &Engine() {
 	return s;
 }
 
-[[nodiscard]] QString UserModelPath() {
+[[nodiscard]] QString UserModelPath(int tier) {
 	const auto dir = cWorkingDir() + u"xogram/models"_q;
 	QDir().mkpath(dir);
-	return dir + '/' + QString::fromLatin1(kModelFileName);
+	return dir + '/' + QString::fromLatin1(SpecForTier(tier).fileName);
 }
 
-[[nodiscard]] QString BundledModelPath() {
+[[nodiscard]] QString BundledModelPath(int tier) {
 	const auto exeDir = QCoreApplication::applicationDirPath();
 	return QDir::cleanPath(
-		exeDir + u"/../share/xogram/models/"_q + QString::fromLatin1(kModelFileName));
+		exeDir + u"/../share/xogram/models/"_q + QString::fromLatin1(SpecForTier(tier).fileName));
+}
+
+// Gentle RMS/peak normalization + 0.25s silence padding at both ends.
+// Telegram voice Opus recordings are often quiet (-20 dBFS) and tight-cropped,
+// which causes Whisper to clip initial/final words or misdetect speech.
+void PreprocessSpeechPcm(std::vector<float> &pcm) {
+	if (pcm.empty()) {
+		return;
+	}
+	// Remove DC offset
+	double mean = 0.0;
+	for (float s : pcm) {
+		mean += double(s);
+	}
+	mean /= double(pcm.size());
+	float peak = 0.0f;
+	double sumSq = 0.0;
+	for (float &s : pcm) {
+		s -= float(mean);
+		peak = std::max(peak, std::abs(s));
+		sumSq += double(s) * double(s);
+	}
+	const float rms = float(std::sqrt(sumSq / double(pcm.size())));
+	if (peak > 1e-4f && rms > 1e-5f) {
+		// Target ~0.12 RMS (-18 dBFS) capped so peaks stay <= 0.92
+		const float targetGain = std::min(0.14f / rms, 0.92f / peak);
+		const float gain = std::clamp(targetGain, 0.5f, 8.0f);
+		for (float &s : pcm) {
+			s = std::clamp(s * gain, -0.98f, 0.98f);
+		}
+	}
+	// Pad 250ms silence before & after so Whisper never truncates boundary words
+	constexpr size_t kPad = size_t(kTargetSampleRate / 4);
+	std::vector<float> padded(kPad + pcm.size() + kPad, 0.0f);
+	std::memcpy(padded.data() + kPad, pcm.data(), pcm.size() * sizeof(float));
+	pcm.swap(padded);
 }
 
 [[nodiscard]] QString RunWhisperOnPcm(
 		const QString &modelPath,
-		const std::vector<float> &pcm,
+		const QString &langCode,
+		std::vector<float> pcm,
 		QString *errorOut) {
 	if (pcm.empty()) {
 		if (errorOut) *errorOut = u"No speech audio captured."_q;
 		return QString();
 	}
+	PreprocessSpeechPcm(pcm);
+
 	auto &eng = Engine();
 	std::lock_guard<std::mutex> lock(eng.mutex);
 
@@ -309,10 +387,17 @@ WhisperEngineState &Engine() {
 		eng.loadedModel = modelPath;
 	}
 
-	auto wparams = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-	wparams.n_threads = std::clamp(QThread::idealThreadCount() - 1, 2, 6);
+	auto wparams = whisper_full_default_params(WHISPER_SAMPLING_BEAM_SEARCH);
+	wparams.n_threads = std::clamp(QThread::idealThreadCount() - 1, 2, 8);
+	wparams.beam_search.beam_size = 2;
+	wparams.beam_search.patience = -1.0f;
+	wparams.temperature = 0.0f;
+	wparams.temperature_inc = 0.2f;
+	wparams.no_speech_thold = 0.55f;
+	wparams.entropy_thold = 2.4f;
 	wparams.translate = false;
-	wparams.language = "auto";
+	const QByteArray langUtf8 = (langCode.isEmpty() ? u"auto"_q : langCode).toUtf8();
+	wparams.language = langUtf8.constData();
 	wparams.print_realtime = false;
 	wparams.print_progress = false;
 	wparams.print_timestamps = false;
@@ -342,21 +427,27 @@ WhisperEngineState &Engine() {
 }
 
 void EnsureModelThenRun(
+		int tier,
 		Fn<void(QString stageText, int progressPct)> onProgress,
 		Fn<void(QString modelPath, QString error)> onReady) {
-	const auto existing = ModelPath();
-	if (QFileInfo::exists(existing) && QFileInfo(existing).size() > 10 * 1024 * 1024) {
+	const auto &spec = SpecForTier(tier);
+	const auto existing = ModelPathForTier(tier);
+	if (QFileInfo::exists(existing) && QFileInfo(existing).size() >= spec.minBytes) {
 		onReady(existing, QString());
 		return;
 	}
 
-	const auto destPath = UserModelPath();
+	const auto destPath = UserModelPath(tier);
 	if (onProgress) {
-		onProgress(u"Downloading offline speech model (57 MB, once)…"_q, 0);
+		onProgress(
+			u"Downloading %1 (%2, once)…"_q
+				.arg(QString::fromLatin1(spec.label))
+				.arg(QString::fromLatin1(spec.sizeLabel)),
+			0);
 	}
 
 	auto *nam = new QNetworkAccessManager();
-	QNetworkRequest req(QUrl(QString::fromLatin1(kModelUrl)));
+	QNetworkRequest req(QUrl(QString::fromLatin1(spec.url)));
 	req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 	req.setHeader(QNetworkRequest::UserAgentHeader, u"xogram/7.4.7"_q);
 
@@ -376,7 +467,7 @@ void EnsureModelThenRun(
 	QObject::connect(reply, &QNetworkReply::downloadProgress, [onProgress](qint64 rx, qint64 total) {
 		if (onProgress && total > 0) {
 			const int pct = std::clamp(int((rx * 100) / total), 0, 99);
-			onProgress(u"Downloading offline speech model… %1%"_q.arg(pct), pct);
+			onProgress(u"Downloading speech model… %1%"_q.arg(pct), pct);
 		}
 	});
 	QObject::connect(reply, &QNetworkReply::finished, [reply, nam, file, destPath, onReady] {
@@ -400,24 +491,54 @@ void EnsureModelThenRun(
 
 } // namespace
 
-QString ModelPath() {
-	const auto bundled = BundledModelPath();
-	if (QFileInfo::exists(bundled) && QFileInfo(bundled).size() > 10 * 1024 * 1024) {
+QString ModelPathForTier(int tier) {
+	const auto &spec = SpecForTier(tier);
+	const auto userPath = UserModelPath(tier);
+	if (QFileInfo::exists(userPath) && QFileInfo(userPath).size() >= spec.minBytes) {
+		return userPath;
+	}
+	const auto bundled = BundledModelPath(tier);
+	if (QFileInfo::exists(bundled) && QFileInfo(bundled).size() >= spec.minBytes) {
 		return bundled;
 	}
-	return UserModelPath();
+	return userPath;
+}
+
+QString ModelLabelForTier(int tier) {
+	return QString::fromLatin1(SpecForTier(tier).label);
+}
+
+QString ModelPath() {
+	return ModelPathForTier(ActiveTier());
+}
+
+bool IsModelInstalledForTier(int tier) {
+	const auto p = ModelPathForTier(tier);
+	return QFileInfo::exists(p) && QFileInfo(p).size() >= SpecForTier(tier).minBytes;
 }
 
 bool IsModelInstalled() {
-	const auto p = ModelPath();
-	return QFileInfo::exists(p) && QFileInfo(p).size() > 10 * 1024 * 1024;
+	return IsModelInstalledForTier(ActiveTier());
+}
+
+void DownloadModelForTier(
+		int tier,
+		Fn<void(QString stageText, int progressPct)> onProgress,
+		Fn<void(bool ok, QString error)> onDone) {
+	EnsureModelThenRun(tier, std::move(onProgress), [=](QString, QString err) {
+		if (onDone) {
+			onDone(err.isEmpty(), err);
+		}
+	});
 }
 
 void TranscribeBytes(
 		QByteArray audioBytes,
 		Fn<void(QString stageText, int progressPct)> onProgress,
 		Fn<void(QString text, QString error)> onDone) {
-	EnsureModelThenRun(onProgress, [=](QString modelPath, QString err) {
+	const int tier = ActiveTier();
+	const QString lang = Xogram::Appearance::Current().voiceUi.whisperLanguage;
+	EnsureModelThenRun(tier, onProgress, [=](QString modelPath, QString err) {
 		if (!err.isEmpty()) {
 			if (onDone) onDone(QString(), err);
 			return;
@@ -430,7 +551,7 @@ void TranscribeBytes(
 			QString decErr;
 			QString text;
 			if (DecodeBytesTo16kMono(audioBytes, pcm, &decErr)) {
-				text = RunWhisperOnPcm(modelPath, pcm, &decErr);
+				text = RunWhisperOnPcm(modelPath, lang, std::move(pcm), &decErr);
 			}
 			crl::on_main([=] {
 				if (onDone) onDone(text, decErr);
@@ -443,7 +564,9 @@ void TranscribeFile(
 		const QString &filePath,
 		Fn<void(QString stageText, int progressPct)> onProgress,
 		Fn<void(QString text, QString error)> onDone) {
-	EnsureModelThenRun(onProgress, [=](QString modelPath, QString err) {
+	const int tier = ActiveTier();
+	const QString lang = Xogram::Appearance::Current().voiceUi.whisperLanguage;
+	EnsureModelThenRun(tier, onProgress, [=](QString modelPath, QString err) {
 		if (!err.isEmpty()) {
 			if (onDone) onDone(QString(), err);
 			return;
@@ -456,7 +579,7 @@ void TranscribeFile(
 			QString decErr;
 			QString text;
 			if (DecodeFileTo16kMono(filePath, pcm, &decErr)) {
-				text = RunWhisperOnPcm(modelPath, pcm, &decErr);
+				text = RunWhisperOnPcm(modelPath, lang, std::move(pcm), &decErr);
 			}
 			crl::on_main([=] {
 				if (onDone) onDone(text, decErr);

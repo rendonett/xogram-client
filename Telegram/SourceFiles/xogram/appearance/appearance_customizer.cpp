@@ -16,6 +16,7 @@
 #include "ui/wrap/vertical_layout.h"
 #include "window/themes/window_theme.h"
 #include "window/window_session_controller.h"
+#include "xogram/ai/local_whisper.h"
 #include "xogram/appearance/appearance_background.h"
 #include "xogram/appearance/appearance_bubbles.h"
 #include "xogram/appearance/compose_fx_overlay.h"
@@ -1067,6 +1068,7 @@ void ShowCustomizerBox(
 				{ u"messages"_q, u"Messages & Glass"_q, std::nullopt },
 				{ u"colors"_q, u"Colors & Presets"_q, std::nullopt },
 				{ u"fx"_q, u"FX & Anim"_q, std::nullopt },
+				{ u"voice"_q, u"Voice & Menus"_q, std::nullopt },
 				{ u"notes"_q, u"Notes"_q, std::nullopt },
 				{ u"profiles"_q, u"Profiles"_q, std::nullopt },
 			},
@@ -2070,6 +2072,158 @@ void ShowCustomizerBox(
 							true));
 					}
 				}
+			}
+
+			// ================================================================
+			// TAB: VOICE-TO-TEXT & CONTEXT MENUS
+			// ================================================================
+			if (st->activeTab == u"voice"_q) {
+				auto &vcfg = Current().voiceUi;
+
+				Ui::AddSubsectionTitle(host, rpl::single(u"Offline Voice-to-Text Model (whisper.cpp)"_q));
+				const auto tierLabel = [&](int t) {
+					const bool installed = Xogram::LocalWhisper::IsModelInstalledForTier(t);
+					return Xogram::LocalWhisper::ModelLabelForTier(t)
+						+ (installed ? u" ✓"_q : u" ⬇"_q);
+				};
+				host->add(object_ptr<ChipStrip>(
+					host,
+					std::vector<ChipItem>{
+						{ u"0"_q, tierLabel(0), std::nullopt },
+						{ u"1"_q, tierLabel(1), std::nullopt },
+						{ u"2"_q, tierLabel(2), std::nullopt },
+					},
+					QString::number(int(vcfg.whisperModel)),
+					[=](QString id) {
+						const int tier = std::clamp(id.toInt(), 0, 2);
+						Current().voiceUi.whisperModel = WhisperModelTier(tier);
+						refreshAll(false);
+						if (!Xogram::LocalWhisper::IsModelInstalledForTier(tier)) {
+							box->showToast(u"Downloading %1…"_q.arg(Xogram::LocalWhisper::ModelLabelForTier(tier)));
+							const auto guard = QPointer<QWidget>(box.get());
+							Xogram::LocalWhisper::DownloadModelForTier(
+								tier,
+								nullptr,
+								[=](bool ok, QString err) {
+									if (!guard) return;
+									if (ok) {
+										box->showToast(u"Speech model ready!"_q);
+										st->rebuildBody();
+									} else {
+										box->showToast(err);
+									}
+								});
+						} else {
+							box->showToast(u"Switched speech model to %1"_q.arg(Xogram::LocalWhisper::ModelLabelForTier(tier)));
+							st->rebuildBody();
+						}
+					},
+					true));
+
+				Ui::AddSubsectionTitle(host, rpl::single(u"Speech Recognition Language"_q));
+				host->add(object_ptr<ChipStrip>(
+					host,
+					std::vector<ChipItem>{
+						{ u"auto"_q, u"Auto Detect"_q, std::nullopt },
+						{ u"ru"_q, u"Russian (RU) — Best for RU"_q, std::nullopt },
+						{ u"en"_q, u"English (EN)"_q, std::nullopt },
+						{ u"uk"_q, u"Ukrainian (UK)"_q, std::nullopt },
+					},
+					vcfg.whisperLanguage,
+					[=](QString lang) {
+						Current().voiceUi.whisperLanguage = lang;
+						refreshAll(false);
+					},
+					false));
+
+				Ui::AddSubsectionTitle(host, rpl::single(u"Voice Pill & Transcribe Banner Style"_q));
+				const auto syncBtn = host->add(object_ptr<Ui::SettingsButton>(
+					host,
+					rpl::single(u"Sync pill & banner colors with active xogram theme"_q),
+					st::settingsButtonNoIcon));
+				syncBtn->toggleOn(rpl::single(vcfg.syncWithTheme));
+				syncBtn->toggledChanges() | rpl::on_next([=](bool on) {
+					Current().voiceUi.syncWithTheme = on;
+					refreshAll(false);
+					st->rebuildBody();
+				}, syncBtn->lifetime());
+
+				host->add(object_ptr<ChipStrip>(
+					host,
+					std::vector<ChipItem>{
+						{ u"0"_q, u"Liquid Glass"_q, std::nullopt },
+						{ u"1"_q, u"Neon Glow"_q, std::nullopt },
+						{ u"2"_q, u"Solid Accent"_q, std::nullopt },
+						{ u"3"_q, u"Minimal Outline"_q, std::nullopt },
+					},
+					QString::number(int(vcfg.pillStyle)),
+					[=](QString id) {
+						Current().voiceUi.pillStyle = VoicePillStyle(id.toInt());
+						refreshAll(false);
+					},
+					false));
+
+				host->add(object_ptr<SliderRow>(
+					host,
+					u"Pill & Banner Corner Radius"_q,
+					6,
+					22,
+					vcfg.pillRadius,
+					[](int v) { return u"%1 px"_q.arg(v); },
+					[=](int v) {
+						Current().voiceUi.pillRadius = v;
+						refreshAll(false);
+					}));
+
+				if (!vcfg.syncWithTheme) {
+					host->add(object_ptr<ChipStrip>(
+						host,
+						std::vector<ChipItem>{
+							{ u"accent"_q, u"Pick Custom Accent"_q, vcfg.customAccent },
+							{ u"bg"_q, u"Pick Custom Background"_q, vcfg.customBg },
+						},
+						QString(),
+						[=](QString act) {
+							auto &cur = Current().voiceUi;
+							const QColor init = (act == u"accent"_q) ? cur.customAccent : cur.customBg;
+							const QColor chosen = QColorDialog::getColor(init, box->window(), u"Pick Voice UI Color"_q);
+							if (chosen.isValid()) {
+								if (act == u"accent"_q) cur.customAccent = chosen;
+								else cur.customBg = chosen;
+								refreshAll(false);
+								st->rebuildBody();
+							}
+						},
+						false));
+				}
+
+				Ui::AddSubsectionTitle(host, rpl::single(u"Transcribe Banner Animation"_q));
+				host->add(object_ptr<ChipStrip>(
+					host,
+					std::vector<ChipItem>{
+						{ u"0"_q, u"Soundwave Bars"_q, std::nullopt },
+						{ u"1"_q, u"Shimmer Glow"_q, std::nullopt },
+						{ u"2"_q, u"Pulse Rings"_q, std::nullopt },
+						{ u"3"_q, u"Matrix Spectrum"_q, std::nullopt },
+						{ u"4"_q, u"Static Minimal"_q, std::nullopt },
+					},
+					QString::number(int(vcfg.bannerAnim)),
+					[=](QString id) {
+						Current().voiceUi.bannerAnim = VoiceBannerAnim(id.toInt());
+						refreshAll(false);
+					},
+					true));
+
+				Ui::AddSubsectionTitle(host, rpl::single(u"Message Right-Click Menu"_q));
+				const auto menuBtn = host->add(object_ptr<Ui::SettingsButton>(
+					host,
+					rpl::single(u"Show plugin actions in message context menu"_q),
+					st::settingsButtonNoIcon));
+				menuBtn->toggleOn(rpl::single(vcfg.showPluginMessageMenu));
+				menuBtn->toggledChanges() | rpl::on_next([=](bool on) {
+					Current().voiceUi.showPluginMessageMenu = on;
+					refreshAll(false);
+				}, menuBtn->lifetime());
 			}
 
 			host->resizeToWidth(box->width());

@@ -11,11 +11,21 @@
 #include "xogram/plugins/xogram_plugins.h"
 #include "base/random.h"
 
+#include "api/api_common.h"
+#include "apiwrap.h"
 #include "core/application.h"
 #include "core/file_utilities.h"
+#include "data/data_thread.h"
+#include "main/main_session.h"
+#include "storage/localimageloader.h"
+#include "storage/storage_media_prepare.h"
+#include "ui/chat/attach/attach_prepare.h"
 #include "ui/painter.h"
 #include "ui/widgets/popup_menu.h"
 #include "window/window_controller.h"
+#include "window/window_peer_menu.h"
+#include "window/window_session_controller.h"
+#include "styles/style_boxes.h"
 #include "xogram/editor/shortcuts.h"
 #include "xogram/studio/studio_adjust.h"
 #include "xogram/studio/studio_canvas.h"
@@ -30,6 +40,7 @@
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QComboBox>
+#include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
@@ -489,6 +500,7 @@ private:
 	void openFile();
 	void saveProject(Fn<void()> after = nullptr);
 	void exportPicture();
+	void sendPictureToFriend();
 	void finish();
 	void copySelection(bool cut);
 	void paste();
@@ -520,6 +532,7 @@ private:
 	std::vector<TextButton*> _workspaces;
 	std::vector<TextButton*> _docActions;
 	std::vector<TextButton*> _quickFx;
+	TextButton *_sendBtn = nullptr;
 	int _workspace = 0;
 	bool _showRulers = true;
 	std::array<float, 64> _histR{};
@@ -610,10 +623,14 @@ Window::Window(OpenArgs args)
 		btn->setClickedCallback([cb = fx.run](QPoint) { cb(); });
 		_quickFx.push_back(btn);
 	}
+	if (!_args.done) {
+		_sendBtn = Ui::CreateChild<TextButton>(this, u"✈ Send"_q, true);
+		_sendBtn->setClickedCallback([=](QPoint) { sendPictureToFriend(); });
+	}
 	_done = Ui::CreateChild<TextButton>(
 		this,
-		_args.done ? u"Done"_q : u"Export…"_q,
-		true);
+		_args.done ? u"Done"_q : u"Save…"_q,
+		bool(_args.done));
 	_done->setClickedCallback([=](QPoint) {
 		if (_args.done) {
 			finish();
@@ -1167,7 +1184,13 @@ void Window::layout() {
 		button->moveToLeft(x, (menu - button->height()) / 2);
 		x += button->width();
 	}
-	auto rightX = width() - Px(10) - _done->width();
+	auto rightX = width() - Px(10);
+	if (_sendBtn) {
+		rightX -= _sendBtn->width();
+		_sendBtn->moveToLeft(rightX, (menu - _sendBtn->height()) / 2);
+		rightX -= Px(6);
+	}
+	rightX -= _done->width();
 	_done->moveToLeft(rightX, (menu - _done->height()) / 2);
 	rightX -= Px(14);
 	for (int i = int(_workspaces.size()) - 1; i >= 0; --i) {
@@ -1443,6 +1466,7 @@ void Window::showMenu(int index, QPoint at) {
 		add(u"Open…"_q, u"Ctrl+O"_q, [=] { openFile(); });
 		add(u"Save project (.ora)…"_q, u"Ctrl+S"_q, [=] { saveProject(); });
 		add(u"Export picture…"_q, u"Ctrl+Shift+E"_q, [=] { exportPicture(); });
+		add(u"Send to Telegram friend…"_q, QString(), [=] { sendPictureToFriend(); });
 		add(u"Process many pictures…"_q, QString(), [=] { ShowBatch(this); });
 		add(u"Copy the picture"_q, u"Ctrl+Shift+C"_q, [=] {
 			QGuiApplication::clipboard()->setImage(_document->flatten());
@@ -1728,9 +1752,53 @@ void Window::exportPicture() {
 				path += u".png"_q;
 			}
 			if (!image.save(path, nullptr, 95)) {
-				QMessageBox::warning(this, u"xogram Studio"_q, u"Could not export the picture."_q);
+				QMessageBox::warning(this, u"xogram Canvas"_q, u"Could not export the picture."_q);
 			}
 		}));
+}
+
+void Window::sendPictureToFriend() {
+	if (!_document) {
+		return;
+	}
+	const auto window = Core::App().activePrimaryWindow();
+	const auto controller = window ? window->sessionController() : nullptr;
+	if (!controller) {
+		QMessageBox::warning(this, u"xogram Canvas"_q, u"No active Telegram session found."_q);
+		return;
+	}
+	const auto dir = QDir(cWorkingDir() + u"xogram/canvas_exports"_q);
+	dir.mkpath(u"."_q);
+	const auto tmpPath = dir.filePath(
+		u"xogram-canvas-%1.png"_q.arg(QDateTime::currentMSecsSinceEpoch()));
+	if (!_document->flatten().save(tmpPath, "PNG")) {
+		QMessageBox::warning(this, u"xogram Canvas"_q, u"Could not prepare image for sending."_q);
+		return;
+	}
+	window->widget()->activateWindow();
+	const auto weak = base::make_weak(controller);
+	::Window::ShowChooseRecipientBox(controller, [=](not_null<Data::Thread*> thread) {
+		const auto strong = weak.get();
+		if (!strong) {
+			return false;
+		}
+		const auto session = &thread->session();
+		auto list = Storage::PrepareMediaList(
+			QStringList{ tmpPath },
+			st::sendMediaPreviewSize,
+			session->premium());
+		if (list.error != Ui::PreparedList::Error::None || list.files.empty()) {
+			strong->showToast(u"Could not prepare image."_q);
+			return true;
+		}
+		session->api().sendFiles(
+			std::move(list),
+			SendMediaType::Photo,
+			nullptr,
+			Api::SendAction(thread, Api::SendOptions()));
+		strong->showToast(u"Picture sent!"_q);
+		return true;
+	});
 }
 
 void Window::setAnimationMode(bool on) {

@@ -11,16 +11,25 @@
 
 namespace Xogram::LocalWhisper {
 
-// Returns the path to the local quantized multilingual Whisper model
-// (ggml-base-q5_1.bin, ~57 MB, Russian + English + 90+ languages).
+// Returns the path to the currently configured Whisper model
+// (Base 57MB, Small 182MB default, or Large-v3-Turbo 574MB).
 [[nodiscard]] QString ModelPath();
+[[nodiscard]] QString ModelPathForTier(int tier);
+[[nodiscard]] QString ModelLabelForTier(int tier);
 [[nodiscard]] bool IsModelInstalled();
+[[nodiscard]] bool IsModelInstalledForTier(int tier);
+
+// Pre-download a specific model tier (0=Base, 1=Small, 2=Large-v3-Turbo)
+// with live progress updates.
+void DownloadModelForTier(
+	int tier,
+	Fn<void(QString stageText, int progressPct)> onProgress,
+	Fn<void(bool ok, QString error)> onDone);
 
 // Asynchronous 100% offline speech-to-text from raw encoded audio bytes
 // (OGG/Opus, MP3, WAV, M4A) decoded in-process via libavcodec/libswresample
 // and transcribed in-process via statically linked whisper.cpp.
-// If the model is not yet cached on disk, it is downloaded automatically once
-// with live progress updates, then transcription runs immediately.
+// Includes RMS/peak normalization and edge silence padding for crisp accuracy.
 void TranscribeBytes(
 	QByteArray audioBytes,
 	Fn<void(QString stageText, int progressPct)> onProgress,

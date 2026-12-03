@@ -5,6 +5,7 @@
 #include "xogram/plugins/xogram_plugins.h"
 
 #include "xogram/plugins/xogram_plugins_internal.h"
+#include "xogram/appearance/appearance_settings.h"
 #include "xogram/ui/xogram_cards.h"
 
 #include "base/unixtime.h"
@@ -1675,6 +1676,9 @@ void ConfirmInstall(
 void FillMessageMenu(
 		not_null<Ui::PopupMenu*> menu,
 		not_null<HistoryItem*> item) {
+	if (!Xogram::Appearance::Current().voiceUi.showPluginMessageMenu) {
+		return;
+	}
 	const auto session = &item->history()->session();
 	const auto itemId = item->fullId();
 	auto first = true;
