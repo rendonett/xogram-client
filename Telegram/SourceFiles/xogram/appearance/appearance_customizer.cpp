@@ -1775,10 +1775,10 @@ void ShowCustomizerBox(
 			// ================================================================
 			else if (st->activeTab == u"fx"_q) {
 				auto &fx = Current().composeFx;
-				Ui::AddSubsectionTitle(host, rpl::single(u"Typing, Deleting & Send Animations"_q));
+				Ui::AddSubsectionTitle(host, rpl::single(u"Visual FX & Custom Particle Studio"_q));
 				Ui::AddDividerText(
 					host,
-					rpl::single(u"Purely local visual effects inside xogram — never changes your message text or edits sent messages."_q));
+					rpl::single(u"Purely local 60 FPS animations inside xogram — never edits your messages. Pick any of 14 presets or load your own PNG/WebP/GIF sprites!"_q));
 
 				const auto enableBtn = host->add(
 					object_ptr<Ui::SettingsButton>(
@@ -1794,7 +1794,7 @@ void ShowCustomizerBox(
 				}, enableBtn->lifetime());
 
 				if (fx.enabled) {
-					Ui::AddSubsectionTitle(host, rpl::single(u"Visual Style Preset"_q));
+					Ui::AddSubsectionTitle(host, rpl::single(u"Visual Style Presets (14 + Custom Image)"_q));
 					const auto presetKey = QString::number(int(fx.preset));
 					host->add(object_ptr<ChipStrip>(
 						host,
@@ -1802,9 +1802,17 @@ void ShowCustomizerBox(
 							{ u"1"_q, u"Cyber Neon"_q, std::nullopt },
 							{ u"2"_q, u"Glitch"_q, std::nullopt },
 							{ u"3"_q, u"Anime Sakura"_q, std::nullopt },
-							{ u"4"_q, u"Matrix"_q, std::nullopt },
+							{ u"4"_q, u"Matrix Rain"_q, std::nullopt },
 							{ u"5"_q, u"Ember Fire"_q, std::nullopt },
 							{ u"6"_q, u"Liquid Glass"_q, std::nullopt },
+							{ u"7"_q, u"Lightning"_q, std::nullopt },
+							{ u"8"_q, u"Pixel 8-Bit"_q, std::nullopt },
+							{ u"9"_q, u"Galaxy"_q, std::nullopt },
+							{ u"10"_q, u"Snowfall"_q, std::nullopt },
+							{ u"11"_q, u"Neon Hearts"_q, std::nullopt },
+							{ u"12"_q, u"Confetti"_q, std::nullopt },
+							{ u"13"_q, u"Ink Splash"_q, std::nullopt },
+							{ u"14"_q, u"Custom Image"_q, std::nullopt },
 							{ u"0"_q, u"Off"_q, std::nullopt },
 						},
 						presetKey,
@@ -1817,6 +1825,9 @@ void ShowCustomizerBox(
 									QPointF(r.width() * 0.62, r.height() - 28.0),
 									QRectF(r.width() * 0.25, r.height() - 36.0, r.width() * 0.42, 24.0));
 							}
+							if (id == u"14"_q) {
+								st->rebuildBody();
+							}
 						},
 						true));
 
@@ -1827,12 +1838,11 @@ void ShowCustomizerBox(
 							{ u"type"_q, u"Test Typing"_q, std::nullopt },
 							{ u"del"_q, u"Test Backspace"_q, std::nullopt },
 							{ u"send"_q, u"Test Send Burst"_q, std::nullopt },
+							{ u"click"_q, u"Test Click"_q, std::nullopt },
 						},
 						QString(),
 						[=](QString act) {
-							if (!st->previewFx || !st->preview) {
-								return;
-							}
+							if (!st->previewFx || !st->preview) return;
 							const auto r = st->preview->rect();
 							if (act == u"type"_q) {
 								st->previewFx->triggerType(QPointF(r.width() * 0.45, r.height() - 26.0));
@@ -1842,56 +1852,122 @@ void ShowCustomizerBox(
 								st->previewFx->triggerSend(
 									QPointF(r.width() * 0.62, r.height() - 28.0),
 									QRectF(r.width() * 0.25, r.height() - 36.0, r.width() * 0.42, 24.0));
+							} else if (act == u"click"_q) {
+								const bool prev = Current().composeFx.onClickRipple;
+								Current().composeFx.onClickRipple = true;
+								st->previewFx->triggerClick(QPointF(r.width() * 0.50, r.height() * 0.48));
+								Current().composeFx.onClickRipple = prev;
 							}
 						},
 						false));
 
-					Ui::AddSubsectionTitle(host, rpl::single(u"Triggers"_q));
-					const auto typeBtn = host->add(
-						object_ptr<Ui::SettingsButton>(
-							host,
-							rpl::single(u"Animate Typing at Cursor"_q),
-							st::settingsButtonNoIcon));
-					typeBtn->toggleOn(rpl::single(fx.onType));
-					typeBtn->toggledChanges(
-					) | rpl::on_next([=](bool on) {
-						Current().composeFx.onType = on;
-						refreshAll(false);
-					}, typeBtn->lifetime());
+					// Custom Image Particle Studio (load PNG/WebP/JPG/GIF sprites!)
+					Ui::AddSubsectionTitle(host, rpl::single(u"Custom Image Particles (PNG / WebP / GIF)"_q));
+					const auto pickSprite = [=](const QString &title, QString *field, bool switchToCustom) {
+						const auto path = QFileDialog::getOpenFileName(
+							box->window(),
+							title,
+							QString(),
+							u"Images (*.png *.webp *.jpg *.jpeg *.gif);;All Files (*)"_q);
+						if (!path.isEmpty()) {
+							const auto saved = ImportBackgroundFile(path);
+							*field = saved.isEmpty() ? path : saved;
+							if (switchToCustom) {
+								Current().composeFx.preset = ComposeFxPreset::CustomImage;
+							}
+							refreshAll(false);
+							st->rebuildBody();
+							if (st->previewFx && st->preview) {
+								const auto r = st->preview->rect();
+								st->previewFx->triggerType(QPointF(r.width() * 0.45, r.height() - 26.0));
+							}
+						}
+					};
+					const auto typeImgLabel = fx.customTypeImage.isEmpty()
+						? u"Typing Sprite: Not set (click to load)"_q
+						: u"Typing Sprite: "_q + QFileInfo(fx.customTypeImage).fileName();
+					host->add(object_ptr<Ui::SettingsButton>(
+						host, rpl::single(typeImgLabel), st::settingsButtonNoIcon)
+					)->setClickedCallback([=] {
+						pickSprite(u"Pick Typing Particle Image"_q, &Current().composeFx.customTypeImage, true);
+					});
 
-					const auto delBtn = host->add(
-						object_ptr<Ui::SettingsButton>(
-							host,
-							rpl::single(u"Animate Deleting / Backspace"_q),
-							st::settingsButtonNoIcon));
-					delBtn->toggleOn(rpl::single(fx.onDelete));
-					delBtn->toggledChanges(
-					) | rpl::on_next([=](bool on) {
-						Current().composeFx.onDelete = on;
+					const auto delImgLabel = fx.customDeleteImage.isEmpty()
+						? u"Delete Sprite: Same as Typing (optional)"_q
+						: u"Delete Sprite: "_q + QFileInfo(fx.customDeleteImage).fileName();
+					host->add(object_ptr<Ui::SettingsButton>(
+						host, rpl::single(delImgLabel), st::settingsButtonNoIcon)
+					)->setClickedCallback([=] {
+						pickSprite(u"Pick Delete Particle Image"_q, &Current().composeFx.customDeleteImage, false);
+						Current().composeFx.deleteStyle = DeleteFxStyle::CustomImage;
 						refreshAll(false);
-					}, delBtn->lifetime());
+					});
 
-					const auto sendBtn = host->add(
-						object_ptr<Ui::SettingsButton>(
-							host,
-							rpl::single(u"Animate Message Send Burst"_q),
-							st::settingsButtonNoIcon));
-					sendBtn->toggleOn(rpl::single(fx.onSend));
-					sendBtn->toggledChanges(
-					) | rpl::on_next([=](bool on) {
-						Current().composeFx.onSend = on;
-						refreshAll(false);
-					}, sendBtn->lifetime());
+					const auto sendImgLabel = fx.customSendImage.isEmpty()
+						? u"Send Burst Sprite: Same as Typing (optional)"_q
+						: u"Send Burst Sprite: "_q + QFileInfo(fx.customSendImage).fileName();
+					host->add(object_ptr<Ui::SettingsButton>(
+						host, rpl::single(sendImgLabel), st::settingsButtonNoIcon)
+					)->setClickedCallback([=] {
+						pickSprite(u"Pick Send Burst Image"_q, &Current().composeFx.customSendImage, true);
+					});
+
+					if (fx.preset == ComposeFxPreset::CustomImage
+						|| fx.deleteStyle == DeleteFxStyle::CustomImage
+						|| !fx.customTypeImage.isEmpty()) {
+						host->add(object_ptr<SliderRow>(
+							host, u"Custom Sprite Size"_q, 10, 72, fx.customSpriteSize,
+							[](int v) { return u"%1 px"_q.arg(v); },
+							[=](int v) { Current().composeFx.customSpriteSize = v; refreshAll(false); }));
+
+						host->add(object_ptr<SliderRow>(
+							host, u"Sprites per Keystroke"_q, 1, 14, fx.customParticleCount,
+							[](int v) { return QString::number(v); },
+							[=](int v) { Current().composeFx.customParticleCount = v; refreshAll(false); }));
+
+						host->add(object_ptr<SliderRow>(
+							host, u"Sprite Gravity (-Float / +Fall)"_q, -220, 320, fx.customGravity,
+							[](int v) { return v > 0 ? u"+%1"_q.arg(v) : QString::number(v); },
+							[=](int v) { Current().composeFx.customGravity = v; refreshAll(false); }));
+
+						host->add(object_ptr<SliderRow>(
+							host, u"Sprite Spread Velocity"_q, 20, 280, fx.customSpread,
+							[](int v) { return QString::number(v); },
+							[=](int v) { Current().composeFx.customSpread = v; refreshAll(false); }));
+
+						host->add(object_ptr<SliderRow>(
+							host, u"Sprite Spin Speed"_q, 0, 420, fx.customSpin,
+							[](int v) { return u"%1°/s"_q.arg(v); },
+							[=](int v) { Current().composeFx.customSpin = v; refreshAll(false); }));
+					}
+
+					Ui::AddSubsectionTitle(host, rpl::single(u"Triggers & Extra Animations"_q));
+					auto addFxSwitch = [&](const QString &label, bool cur, Fn<void(bool)> set) {
+						const auto btn = host->add(object_ptr<Ui::SettingsButton>(
+							host, rpl::single(label), st::settingsButtonNoIcon));
+						btn->toggleOn(rpl::single(cur));
+						btn->toggledChanges() | rpl::on_next([=](bool on) {
+							set(on);
+							refreshAll(false);
+						}, btn->lifetime());
+					};
+					addFxSwitch(u"Animate Typing at Cursor"_q, fx.onType, [](bool on) { Current().composeFx.onType = on; });
+					addFxSwitch(u"Animate Deleting / Backspace"_q, fx.onDelete, [](bool on) { Current().composeFx.onDelete = on; });
+					addFxSwitch(u"Animate Message Send Burst"_q, fx.onSend, [](bool on) { Current().composeFx.onSend = on; });
+					addFxSwitch(u"Typing Speed Combo HUD (x12 COMBO)"_q, fx.comboHud, [](bool on) { Current().composeFx.comboHud = on; });
+					addFxSwitch(u"Click Ripple / Sprite Burst in Chat"_q, fx.onClickRipple, [](bool on) { Current().composeFx.onClickRipple = on; });
 
 					Ui::AddSubsectionTitle(host, rpl::single(u"Backspace / Delete Effect"_q));
 					host->add(object_ptr<ChipStrip>(
 						host,
 						std::vector<ChipItem>{
-							{ u"1"_q, u"Shatter Shards"_q, std::nullopt },
+							{ u"1"_q, u"Shatter"_q, std::nullopt },
 							{ u"2"_q, u"Glitch Tear"_q, std::nullopt },
 							{ u"3"_q, u"Smoke Puff"_q, std::nullopt },
+							{ u"4"_q, u"Implode"_q, std::nullopt },
+							{ u"5"_q, u"Custom Image"_q, std::nullopt },
 							{ u"0"_q, u"Match Preset"_q, std::nullopt },
-							{ u"4"_q, u"Off"_q, std::nullopt },
+							{ u"6"_q, u"Off"_q, std::nullopt },
 						},
 						QString::number(int(fx.deleteStyle)),
 						[=](QString id) {
@@ -1915,17 +1991,84 @@ void ShowCustomizerBox(
 						[](int v) { return u"%1%"_q.arg(v); },
 						[=](int v) { Current().composeFx.speed = v; refreshAll(false); }));
 
-					const auto accentBtn = host->add(
-						object_ptr<Ui::SettingsButton>(
+					addFxSwitch(u"Sync Effect Color with Theme Accent"_q, fx.useAccentColor, [](bool on) { Current().composeFx.useAccentColor = on; });
+
+					// User-Saved Custom FX Presets
+					Ui::AddSubsectionTitle(host, rpl::single(u"Save / Load Custom FX Presets"_q));
+					const auto nameField = host->add(
+						object_ptr<Ui::InputField>(
 							host,
-							rpl::single(u"Sync Effect Color with Theme Accent"_q),
-							st::settingsButtonNoIcon));
-					accentBtn->toggleOn(rpl::single(fx.useAccentColor));
-					accentBtn->toggledChanges(
-					) | rpl::on_next([=](bool on) {
-						Current().composeFx.useAccentColor = on;
+							st::defaultInputField,
+							rpl::single(u"Preset name (e.g. My Anime Cat)..."_q)),
+						QMargins(18, 4, 18, 6));
+					host->add(object_ptr<Ui::SettingsButton>(
+						host, rpl::single(u"+ Save Current FX as Custom Preset"_q), st::settingsButtonNoIcon)
+					)->setClickedCallback([=] {
+						const auto name = nameField->getLastText().trimmed();
+						if (name.isEmpty()) {
+							box->showToast(u"Enter a name for your FX preset first."_q);
+							return;
+						}
+						const auto &cur = Current().composeFx;
+						CustomFxPreset sp{
+							.name = name,
+							.preset = int(cur.preset),
+							.deleteStyle = int(cur.deleteStyle),
+							.intensity = cur.intensity,
+							.speed = cur.speed,
+							.useAccentColor = cur.useAccentColor,
+							.customTypeImage = cur.customTypeImage,
+							.customDeleteImage = cur.customDeleteImage,
+							.customSendImage = cur.customSendImage,
+							.customSpriteSize = cur.customSpriteSize,
+							.customParticleCount = cur.customParticleCount,
+							.customGravity = cur.customGravity,
+							.customSpread = cur.customSpread,
+							.customSpin = cur.customSpin,
+							.customTintAccent = cur.customTintAccent,
+						};
+						auto &list = Current().composeFx.savedPresets;
+						list.erase(std::remove_if(list.begin(), list.end(), [&](const CustomFxPreset &x) { return x.name == name; }), list.end());
+						list.push_back(std::move(sp));
 						refreshAll(false);
-					}, accentBtn->lifetime());
+						box->showToast(u"Saved FX preset \"%1\""_q.arg(name));
+						st->rebuildBody();
+					});
+
+					if (!fx.savedPresets.empty()) {
+						std::vector<ChipItem> savedChips;
+						for (int i = 0; i < int(fx.savedPresets.size()); ++i) {
+							savedChips.push_back({ QString::number(i), fx.savedPresets[i].name, std::nullopt });
+						}
+						host->add(object_ptr<ChipStrip>(
+							host,
+							std::move(savedChips),
+							QString(),
+							[=](QString idxStr) {
+								const int idx = idxStr.toInt();
+								auto &cur = Current().composeFx;
+								if (idx < 0 || idx >= int(cur.savedPresets.size())) return;
+								const auto &sp = cur.savedPresets[idx];
+								cur.preset = ComposeFxPreset(sp.preset);
+								cur.deleteStyle = DeleteFxStyle(sp.deleteStyle);
+								cur.intensity = sp.intensity;
+								cur.speed = sp.speed;
+								cur.useAccentColor = sp.useAccentColor;
+								cur.customTypeImage = sp.customTypeImage;
+								cur.customDeleteImage = sp.customDeleteImage;
+								cur.customSendImage = sp.customSendImage;
+								cur.customSpriteSize = sp.customSpriteSize;
+								cur.customParticleCount = sp.customParticleCount;
+								cur.customGravity = sp.customGravity;
+								cur.customSpread = sp.customSpread;
+								cur.customSpin = sp.customSpin;
+								cur.customTintAccent = sp.customTintAccent;
+								refreshAll(false);
+								box->showToast(u"Applied FX preset \"%1\""_q.arg(sp.name));
+								st->rebuildBody();
+							},
+							true));
+					}
 				}
 			}
 

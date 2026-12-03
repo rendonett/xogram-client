@@ -3,6 +3,7 @@
 // For license and copyright information please follow this link:
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/ai/chat_ai.h"
+#include "xogram/ai/local_whisper.h"
 
 #include "base/unixtime.h"
 #include "data/data_document.h"
@@ -327,48 +328,7 @@ void AiBox(not_null<Ui::GenericBox*> box, Request request) {
 void TryLocalWhisperTranscribe(
 		const QString &audioPath,
 		Fn<void(QString text, QString error)> done) {
-	crl::async([=] {
-		const auto whisperPy = QStandardPaths::findExecutable(u"whisper"_q);
-		const auto whisperCli = QStandardPaths::findExecutable(u"whisper-cli"_q);
-		if (whisperPy.isEmpty() && whisperCli.isEmpty()) {
-			crl::on_main([=] {
-				done(QString(), u"No cloud AI key or local Whisper CLI found.\n"
-					"Paste a free Groq key in Notes → ⋯ → AI settings, or install local `whisper` / `whisper-cli`."_q);
-			});
-			return;
-		}
-		QTemporaryDir tmp;
-		if (!tmp.isValid()) {
-			crl::on_main([=] { done(QString(), u"Could not create temp directory."_q); });
-			return;
-		}
-		QString text;
-		if (!whisperPy.isEmpty()) {
-			QProcess p;
-			p.start(whisperPy, {
-				audioPath,
-				u"--model"_q, u"base"_q,
-				u"--output_format"_q, u"txt"_q,
-				u"--output_dir"_q, tmp.path(),
-			});
-			if (p.waitForFinished(180000) && p.exitCode() == 0) {
-				const auto txts = QDir(tmp.path()).entryInfoList({ u"*.txt"_q }, QDir::Files);
-				if (!txts.isEmpty()) {
-					QFile f(txts.front().absoluteFilePath());
-					if (f.open(QIODevice::ReadOnly)) {
-						text = QString::fromUtf8(f.readAll()).trimmed();
-					}
-				}
-			}
-		}
-		crl::on_main([=] {
-			if (!text.isEmpty()) {
-				done(text, QString());
-			} else {
-				done(QString(), u"Local Whisper did not return a transcript."_q);
-			}
-		});
-	});
+	Xogram::LocalWhisper::TranscribeFile(audioPath, nullptr, std::move(done));
 }
 
 void ShowAi(std::shared_ptr<Ui::Show> show, Request request) {

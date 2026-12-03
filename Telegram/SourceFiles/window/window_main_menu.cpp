@@ -912,13 +912,13 @@ void MainMenu::setupMenu() {
 		Xogram::UiTools::ShowCommandPalette(controller);
 	});
 	addAction(
-		rpl::single(u"xogram PhotoCraft (Studio)"_q),
+		rpl::single(u"xogram Canvas (Photo Editor)"_q),
 		{ &st::menuIconDraw }
 	)->setClickedCallback([] {
 		Xogram::Studio::OpenStudio({});
 	});
 	addAction(
-		rpl::single(u"xogram FilmCraft (Video)"_q),
+		rpl::single(u"xogram Motion (Video Editor)"_q),
 		{ &st::menuIconEdit }
 	)->setClickedCallback([=] {
 		Xogram::VideoEditor::OpenEditor(controller->uiShow());

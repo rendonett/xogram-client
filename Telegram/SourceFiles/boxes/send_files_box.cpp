@@ -2101,7 +2101,7 @@ void SendFilesBox::pushBlock(int from, int till) {
 			const auto mime = QMimeDatabase().mimeTypeForFile(file.path).name();
 			if (mime.startsWith(u"video/"_q) || mime == u"image/gif"_q) {
 				const auto filePath = file.path;
-				state->menu->addAction(u"Edit in xogram Cut (Video Editor)…"_q, crl::guard(this, [=] {
+				state->menu->addAction(u"Edit in xogram Motion (Video Editor)…"_q, crl::guard(this, [=] {
 					Xogram::VideoEditor::OpenEditor(
 						_show,
 						filePath,

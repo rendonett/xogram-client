@@ -521,6 +521,10 @@ private:
 	std::vector<TextButton*> _docActions;
 	std::vector<TextButton*> _quickFx;
 	int _workspace = 0;
+	bool _showRulers = true;
+	std::array<float, 64> _histR{};
+	std::array<float, 64> _histG{};
+	std::array<float, 64> _histB{};
 	TextButton *_done = nullptr;
 	OptionsBar *_options = nullptr;
 	Toolbox *_toolbox = nullptr;
@@ -535,6 +539,9 @@ private:
 	AdjustDock *_adjust = nullptr;
 	void applyWorkspace(int index);
 	void addMemeCaption();
+	void openCropDialog();
+	void openLayerStylesDialog();
+	void rebuildHistogram();
 	void applyFilter(Filter filter);
 	void applyPluginFilter(QString name, Fn<void(QVariantMap)> run);
 	base::unique_qptr<Ui::PopupMenu> _menu;
@@ -569,11 +576,14 @@ Window::Window(OpenArgs args)
 		btn->setClickedCallback([=](QPoint) { applyWorkspace(i); });
 		_workspaces.push_back(btn);
 	}
-	// PhotoCraft Document Tab Strip quick actions (right side above canvas)
+	// Document Tab Strip quick actions (right side above canvas)
 	struct DocAct { QString label; Fn<void()> run; };
 	const auto docActs = std::vector<DocAct>{
 		{ u"↶"_q, [=] { if (_document) _document->undo(); } },
 		{ u"↷"_q, [=] { if (_document) _document->redo(); } },
+		{ u"Crop"_q, [=] { openCropDialog(); } },
+		{ u"fx"_q, [=] { openLayerStylesDialog(); } },
+		{ u"Rulers"_q, [=] { _showRulers = !_showRulers; layout(); update(); } },
 		{ u"Fit"_q, [=] { _canvas->fit(); } },
 		{ u"100%"_q, [=] { _canvas->zoomTo(1.0); } },
 		{ u"⇄"_q, [=] { _canvas->setMirror(!_canvas->mirror()); } },
@@ -789,7 +799,7 @@ void Window::updateTitle() {
 			title += u" •"_q;
 		}
 	}
-	setWindowTitle(title + u" — xogram PhotoCraft"_q);
+	setWindowTitle(title + u" — xogram Canvas"_q);
 }
 
 void Window::refreshPanels() {
@@ -797,6 +807,7 @@ void Window::refreshPanels() {
 	_timeline->refresh();
 	_layers->refresh();
 	_history->refresh();
+	rebuildHistogram();
 	if (_tab == 2) {
 		_adjust->activate();
 	}
@@ -943,6 +954,188 @@ void Window::addMemeCaption() {
 	addLine(botText, true);
 }
 
+void Window::rebuildHistogram() {
+	_histR.fill(0.f);
+	_histG.fill(0.f);
+	_histB.fill(0.f);
+	if (!_document) {
+		return;
+	}
+	const auto flat = _document->flatten();
+	if (flat.isNull()) {
+		return;
+	}
+	const auto sample = (std::max(flat.width(), flat.height()) > 256)
+		? flat.scaled(256, 256, Qt::KeepAspectRatio, Qt::FastTransformation)
+		: flat;
+	const auto rgba = sample.convertToFormat(QImage::Format_RGBA8888);
+	std::array<int, 64> r{}, g{}, b{};
+	int peak = 1;
+	for (int y = 0; y < rgba.height(); ++y) {
+		const uint8_t *row = rgba.constScanLine(y);
+		for (int x = 0; x < rgba.width(); ++x) {
+			const int a = row[x * 4 + 3];
+			if (a < 16) continue;
+			peak = std::max(peak, ++r[row[x * 4 + 0] >> 2]);
+			peak = std::max(peak, ++g[row[x * 4 + 1] >> 2]);
+			peak = std::max(peak, ++b[row[x * 4 + 2] >> 2]);
+		}
+	}
+	for (int i = 0; i < 64; ++i) {
+		_histR[i] = float(r[i]) / float(peak);
+		_histG[i] = float(g[i]) / float(peak);
+		_histB[i] = float(b[i]) / float(peak);
+	}
+}
+
+void Window::openCropDialog() {
+	if (!_document) return;
+	const QSize cur = _document->size();
+	QDialog dlg(this);
+	dlg.setWindowTitle(u"Crop Canvas — xogram Canvas"_q);
+	dlg.setStyleSheet(DialogStyle());
+	auto *lay = new QVBoxLayout(&dlg);
+	lay->setSpacing(10);
+
+	auto *xSpin = new QSpinBox(&dlg); xSpin->setRange(0, std::max(0, cur.width() - 1)); xSpin->setValue(0); xSpin->setSuffix(u" px"_q);
+	auto *ySpin = new QSpinBox(&dlg); ySpin->setRange(0, std::max(0, cur.height() - 1)); ySpin->setValue(0); ySpin->setSuffix(u" px"_q);
+	auto *wSpin = new QSpinBox(&dlg); wSpin->setRange(1, cur.width()); wSpin->setValue(cur.width()); wSpin->setSuffix(u" px"_q);
+	auto *hSpin = new QSpinBox(&dlg); hSpin->setRange(1, cur.height()); hSpin->setValue(cur.height()); hSpin->setSuffix(u" px"_q);
+
+	auto *preRow = new QHBoxLayout();
+	auto addRatio = [&](const QString &name, double num, double den) {
+		auto *b = new QPushButton(name, &dlg);
+		QObject::connect(b, &QPushButton::clicked, &dlg, [=] {
+			int nw = cur.width();
+			int nh = int(std::round(nw * den / num));
+			if (nh > cur.height()) {
+				nh = cur.height();
+				nw = int(std::round(nh * num / den));
+			}
+			xSpin->setValue((cur.width() - nw) / 2);
+			ySpin->setValue((cur.height() - nh) / 2);
+			wSpin->setValue(std::max(1, nw));
+			hSpin->setValue(std::max(1, nh));
+		});
+		preRow->addWidget(b);
+	};
+	addRatio(u"1:1"_q, 1, 1);
+	addRatio(u"4:5"_q, 4, 5);
+	addRatio(u"16:9"_q, 16, 9);
+	addRatio(u"9:16"_q, 9, 16);
+	addRatio(u"4:3"_q, 4, 3);
+	lay->addLayout(preRow);
+
+	auto *grid = new QGridLayout();
+	grid->addWidget(new QLabel(u"Left (X)"_q, &dlg), 0, 0); grid->addWidget(xSpin, 0, 1);
+	grid->addWidget(new QLabel(u"Top (Y)"_q, &dlg), 0, 2); grid->addWidget(ySpin, 0, 3);
+	grid->addWidget(new QLabel(u"Width"_q, &dlg), 1, 0); grid->addWidget(wSpin, 1, 1);
+	grid->addWidget(new QLabel(u"Height"_q, &dlg), 1, 2); grid->addWidget(hSpin, 1, 3);
+	lay->addLayout(grid);
+
+	auto *btns = new QHBoxLayout();
+	btns->addStretch(1);
+	auto *cancel = new QPushButton(u"Cancel"_q, &dlg);
+	auto *ok = new QPushButton(u"Crop"_q, &dlg); ok->setObjectName(u"accent"_q); ok->setDefault(true);
+	btns->addWidget(cancel); btns->addWidget(ok);
+	lay->addLayout(btns);
+	QObject::connect(cancel, &QPushButton::clicked, &dlg, &QDialog::reject);
+	QObject::connect(ok, &QPushButton::clicked, &dlg, &QDialog::accept);
+	if (dlg.exec() != QDialog::Accepted) return;
+
+	const QRect cropRect = QRect(xSpin->value(), ySpin->value(), wSpin->value(), hSpin->value()).intersected(QRect(QPoint(0, 0), cur));
+	if (cropRect.isEmpty()) return;
+	_document->transformImage(u"Crop"_q, cropRect.size(), [=](const QImage &img) {
+		return img.copy(cropRect);
+	});
+}
+
+void Window::openLayerStylesDialog() {
+	if (!_document) return;
+	const auto layer = _document->active();
+	if (!layer || layer->locked) return;
+	const auto pixels = _document->activePixels();
+	if (!pixels || pixels->isNull()) return;
+
+	QDialog dlg(this);
+	dlg.setWindowTitle(u"Layer Styles (fx) — xogram Canvas"_q);
+	dlg.setStyleSheet(DialogStyle());
+	auto *lay = new QVBoxLayout(&dlg);
+	lay->setSpacing(8);
+
+	auto *modeBox = new QComboBox(&dlg);
+	modeBox->addItems({ u"Drop Shadow"_q, u"Outer Glow"_q, u"Outline / Stroke"_q });
+	lay->addWidget(modeBox);
+
+	auto *radSpin = new QSpinBox(&dlg); radSpin->setRange(1, 60); radSpin->setValue(12); radSpin->setSuffix(u" px"_q);
+	auto *oxSpin = new QSpinBox(&dlg); oxSpin->setRange(-80, 80); oxSpin->setValue(6); oxSpin->setSuffix(u" px"_q);
+	auto *oySpin = new QSpinBox(&dlg); oySpin->setRange(-80, 80); oySpin->setValue(8); oySpin->setSuffix(u" px"_q);
+	auto *grid = new QGridLayout();
+	grid->addWidget(new QLabel(u"Size / Radius"_q, &dlg), 0, 0); grid->addWidget(radSpin, 0, 1);
+	grid->addWidget(new QLabel(u"Offset X"_q, &dlg), 1, 0); grid->addWidget(oxSpin, 1, 1);
+	grid->addWidget(new QLabel(u"Offset Y"_q, &dlg), 2, 0); grid->addWidget(oySpin, 2, 1);
+	lay->addLayout(grid);
+
+	auto *hint = new QLabel(u"Uses active Primary Color for Glow & Stroke; dark shadow for Drop Shadow."_q, &dlg);
+	hint->setWordWrap(true);
+	lay->addWidget(hint);
+
+	auto *btns = new QHBoxLayout();
+	btns->addStretch(1);
+	auto *cancel = new QPushButton(u"Cancel"_q, &dlg);
+	auto *ok = new QPushButton(u"Apply Layer Style"_q, &dlg); ok->setObjectName(u"accent"_q); ok->setDefault(true);
+	btns->addWidget(cancel); btns->addWidget(ok);
+	lay->addLayout(btns);
+	QObject::connect(cancel, &QPushButton::clicked, &dlg, &QDialog::reject);
+	QObject::connect(ok, &QPushButton::clicked, &dlg, &QDialog::accept);
+	if (dlg.exec() != QDialog::Accepted) return;
+
+	const QImage before = *pixels;
+	const int mode = modeBox->currentIndex();
+	const int rad = radSpin->value();
+	const int ox = (mode == 0) ? oxSpin->value() : 0;
+	const int oy = (mode == 0) ? oySpin->value() : 0;
+	const QColor col = (mode == 0) ? QColor(0, 0, 0, 165) : _settings.primary;
+
+	// Build tinted silhouette & dilate/soft-blur cleanly in-process
+	QImage matte(before.size(), QImage::Format_ARGB32_Premultiplied);
+	matte.fill(Qt::transparent);
+	{
+		QPainter mp(&matte);
+		mp.drawImage(0, 0, before);
+		mp.setCompositionMode(QPainter::CompositionMode_SourceIn);
+		mp.fillRect(matte.rect(), col);
+	}
+	QImage effect(before.size(), QImage::Format_ARGB32_Premultiplied);
+	effect.fill(Qt::transparent);
+	{
+		QPainter ep(&effect);
+		if (mode == 2) {
+			// Crisp Outline / Stroke around alpha contour
+			const int steps = 16;
+			for (int i = 0; i < steps; ++i) {
+				const double ang = i * (6.28318530718 / steps);
+				ep.drawImage(int(std::round(std::cos(ang) * rad)), int(std::round(std::sin(ang) * rad)), matte);
+			}
+		} else {
+			// Soft multi-pass shadow / glow
+			const int rings = std::max(4, rad / 2);
+			ep.setOpacity(1.0 / (rings * 1.35));
+			for (int r = 1; r <= rings; ++r) {
+				const double dist = (double(r) / rings) * rad;
+				for (int a = 0; a < 8; ++a) {
+					const double ang = a * (6.28318530718 / 8.0);
+					ep.drawImage(ox + int(std::round(std::cos(ang) * dist)), oy + int(std::round(std::sin(ang) * dist)), matte);
+				}
+			}
+		}
+		ep.setOpacity(1.0);
+		ep.drawImage(0, 0, before);
+	}
+	*pixels = std::move(effect);
+	_document->pushPixels(_document->activeTarget(), before.rect(), before, u"Layer style"_q);
+}
+
 void Window::showTab(int index) {
 	_tab = index;
 	for (auto i = 0; i != int(_tabs.size()); ++i) {
@@ -996,7 +1189,7 @@ void Window::layout() {
 	_toolbox->setGeometry(0, top, tools, bottom - top);
 	_toolbox->setVisible(!_panelsHidden);
 
-	// Center column: PhotoCraft Document Tab Strip + Canvas + optional Animation Timeline
+	// Center column: Document Tab Strip + Optional Rulers + Canvas + optional Animation Timeline
 	const auto centerW = std::max(0, width() - tools - dock);
 	auto actX = tools + centerW - Px(6);
 	for (int i = int(_docActions.size()) - 1; i >= 0; --i) {
@@ -1007,12 +1200,17 @@ void Window::layout() {
 		btn->setVisible(centerW > Px(260));
 		actX -= Px(3);
 	}
-	_canvas->setGeometry(tools, top + docTab, centerW, std::max(0, bottom - top - docTab - strip));
+	const auto ruler = (_showRulers && !_panelsHidden) ? Px(18) : 0;
+	_canvas->setGeometry(
+		tools + ruler,
+		top + docTab + ruler,
+		std::max(0, centerW - ruler),
+		std::max(0, bottom - top - docTab - ruler - strip));
 	_timeline->setGeometry(tools, bottom - strip, centerW, strip);
 	_timeline->setVisible(animation);
 
-	// Right docked PhotoCraft Inspector:
-	//   [Color header + ColorDock] -> [Quick FX 2-row grid] -> [Tab strip] -> [Active Panel]
+	// Right docked Inspector:
+	//   [Color header + ColorDock] -> [Histogram 44px] -> [Quick FX 2-row grid] -> [Tab strip] -> [Active Panel]
 	const auto dockX = width() - dock;
 	const auto sectionHdr = Px(24);
 	const auto colorTop = top + sectionHdr;
@@ -1022,8 +1220,11 @@ void Window::layout() {
 	_color->setGeometry(dockX, colorTop, dock, colorHeight);
 	_color->setVisible(!_panelsHidden && colorHeight > 0);
 
+	const auto histH = Px(44);
+	const auto histTop = (colorHeight > 0) ? (colorTop + colorHeight + Px(2)) : top;
+
 	// Quick FX 2-row compact button grid (4×2)
-	const auto qfxHeaderTop = (colorHeight > 0) ? (colorTop + colorHeight + Px(2)) : top;
+	const auto qfxHeaderTop = histTop + histH + Px(4);
 	const auto qfxRowTop = qfxHeaderTop + sectionHdr + Px(4);
 	const auto cols = 4;
 	const auto gap = Px(4);
@@ -1138,7 +1339,31 @@ void Window::paintEvent(QPaintEvent *e) {
 		}
 	}
 
-	// Dock separator lines + Inspector section headers
+	// Canvas Rulers (top + left bars with live electric-blue cursor markers)
+	const auto ruler = (_showRulers && !_panelsHidden) ? Px(18) : 0;
+	if (ruler > 0 && centerW > ruler) {
+		const auto rTop = top + docTab;
+		const auto cH = std::max(0, height() - status - rTop);
+		p.fillRect(tools, rTop, centerW, ruler, QColor(0x1b, 0x1b, 0x20));
+		p.fillRect(tools, rTop, ruler, cH, QColor(0x1b, 0x1b, 0x20));
+		p.setPen(theme.border);
+		p.drawLine(tools, rTop + ruler - 1, tools + centerW, rTop + ruler - 1);
+		p.drawLine(tools + ruler - 1, rTop, tools + ruler - 1, rTop + cH);
+		// Tick marks
+		p.setPen(QColor(0x56, 0x56, 0x64));
+		for (int tx = tools + ruler; tx < tools + centerW; tx += Px(12)) {
+			const bool major = ((tx - tools - ruler) % Px(60) == 0);
+			p.drawLine(tx, rTop + ruler - (major ? Px(8) : Px(4)), tx, rTop + ruler - 1);
+		}
+		for (int ty = rTop + ruler; ty < rTop + cH; ty += Px(12)) {
+			const bool major = ((ty - rTop - ruler) % Px(60) == 0);
+			p.drawLine(tools + ruler - (major ? Px(8) : Px(4)), ty, tools + ruler - 1, ty);
+		}
+		// Corner origin square
+		p.fillRect(tools, rTop, ruler - 1, ruler - 1, QColor(0x23, 0x23, 0x29));
+	}
+
+	// Dock separator lines + Inspector section headers + Live RGB Histogram
 	if (!_panelsHidden) {
 		const auto dockX = width() - dock;
 		p.fillRect(tools - 1, top, 1, height() - top - status, theme.border);
@@ -1158,7 +1383,30 @@ void Window::paintEvent(QPaintEvent *e) {
 		if (colorHeight > 0) {
 			drawHdr(top, u"COLOR  ≡"_q);
 		}
-		const auto qfxHeaderTop = (colorHeight > 0) ? (top + sectionHdr + colorHeight + Px(2)) : top;
+		const auto histH = Px(44);
+		const auto histTop = (colorHeight > 0) ? (top + sectionHdr + colorHeight + Px(2)) : top;
+		// Paint Live RGB Histogram
+		const QRect hr(dockX + Px(8), histTop + Px(2), dock - Px(16), histH - Px(4));
+		p.fillRect(hr, QColor(0x14, 0x14, 0x17));
+		p.setPen(theme.border);
+		p.drawRect(hr);
+		const double bw = double(hr.width() - 2) / 64.0;
+		p.setPen(Qt::NoPen);
+		for (int i = 0; i < 64; ++i) {
+			const double bx = hr.left() + 1 + i * bw;
+			const auto drawBar = [&](float v, QColor c) {
+				const double bh = v * (hr.height() - 4);
+				if (bh > 0.5) {
+					p.setBrush(c);
+					p.drawRect(QRectF(bx, hr.bottom() - 1 - bh, std::max(1.5, bw), bh));
+				}
+			};
+			drawBar(_histR[i], QColor(0xff, 0x4d, 0x5a, 105));
+			drawBar(_histG[i], QColor(0x4d, 0xe8, 0x7a, 105));
+			drawBar(_histB[i], QColor(0x4d, 0x9e, 0xff, 115));
+		}
+
+		const auto qfxHeaderTop = histTop + histH + Px(4);
 		drawHdr(qfxHeaderTop, u"QUICK FX & CUTOUT  ≡"_q);
 	}
 

@@ -195,6 +195,14 @@ enum class ComposeFxPreset : int {
 	Matrix = 4,
 	Ember = 5,
 	LiquidGlass = 6,
+	Lightning = 7,
+	PixelArcade = 8,
+	Galaxy = 9,
+	Snowfall = 10,
+	NeonHearts = 11,
+	Confetti = 12,
+	InkSplash = 13,
+	CustomImage = 14,
 };
 
 enum class DeleteFxStyle : int {
@@ -202,7 +210,27 @@ enum class DeleteFxStyle : int {
 	Shatter = 1,
 	GlitchTear = 2,
 	SmokePuff = 3,
-	Off = 4,
+	Implode = 4,
+	CustomImage = 5,
+	Off = 6,
+};
+
+struct CustomFxPreset {
+	QString name;
+	int preset = int(ComposeFxPreset::CustomImage);
+	int deleteStyle = int(DeleteFxStyle::CustomImage);
+	int intensity = 70;
+	int speed = 100;
+	bool useAccentColor = false;
+	QString customTypeImage;
+	QString customDeleteImage;
+	QString customSendImage;
+	int customSpriteSize = 28;
+	int customParticleCount = 4;
+	int customGravity = 80;
+	int customSpread = 120;
+	int customSpin = 180;
+	bool customTintAccent = false;
 };
 
 struct ComposeFxConfig {
@@ -211,10 +239,25 @@ struct ComposeFxConfig {
 	bool onType = true;
 	bool onDelete = true;
 	bool onSend = true;
+	bool onClickRipple = false;
+	bool comboHud = true;
 	DeleteFxStyle deleteStyle = DeleteFxStyle::Shatter;
 	int intensity = 65; // 20..100
 	int speed = 100;    // 50..200
 	bool useAccentColor = true;
+
+	// Custom Image Sprite particle settings
+	QString customTypeImage;
+	QString customDeleteImage;
+	QString customSendImage;
+	int customSpriteSize = 28;    // 10..72 px
+	int customParticleCount = 4;  // 1..14
+	int customGravity = 80;       // -220..320
+	int customSpread = 120;       // 20..280
+	int customSpin = 180;         // 0..420 deg/s
+	bool customTintAccent = false;
+
+	std::vector<CustomFxPreset> savedPresets;
 };
 
 struct Settings {

@@ -342,24 +342,89 @@ State &S() {
 	o[u"onType"_q] = c.onType;
 	o[u"onDelete"_q] = c.onDelete;
 	o[u"onSend"_q] = c.onSend;
+	o[u"onClickRipple"_q] = c.onClickRipple;
+	o[u"comboHud"_q] = c.comboHud;
 	o[u"deleteStyle"_q] = int(c.deleteStyle);
 	o[u"intensity"_q] = c.intensity;
 	o[u"speed"_q] = c.speed;
 	o[u"useAccentColor"_q] = c.useAccentColor;
+	o[u"customTypeImage"_q] = c.customTypeImage;
+	o[u"customDeleteImage"_q] = c.customDeleteImage;
+	o[u"customSendImage"_q] = c.customSendImage;
+	o[u"customSpriteSize"_q] = c.customSpriteSize;
+	o[u"customParticleCount"_q] = c.customParticleCount;
+	o[u"customGravity"_q] = c.customGravity;
+	o[u"customSpread"_q] = c.customSpread;
+	o[u"customSpin"_q] = c.customSpin;
+	o[u"customTintAccent"_q] = c.customTintAccent;
+	QJsonArray arr;
+	for (const auto &sp : c.savedPresets) {
+		QJsonObject p;
+		p[u"name"_q] = sp.name;
+		p[u"preset"_q] = sp.preset;
+		p[u"deleteStyle"_q] = sp.deleteStyle;
+		p[u"intensity"_q] = sp.intensity;
+		p[u"speed"_q] = sp.speed;
+		p[u"useAccentColor"_q] = sp.useAccentColor;
+		p[u"customTypeImage"_q] = sp.customTypeImage;
+		p[u"customDeleteImage"_q] = sp.customDeleteImage;
+		p[u"customSendImage"_q] = sp.customSendImage;
+		p[u"customSpriteSize"_q] = sp.customSpriteSize;
+		p[u"customParticleCount"_q] = sp.customParticleCount;
+		p[u"customGravity"_q] = sp.customGravity;
+		p[u"customSpread"_q] = sp.customSpread;
+		p[u"customSpin"_q] = sp.customSpin;
+		p[u"customTintAccent"_q] = sp.customTintAccent;
+		arr.push_back(p);
+	}
+	o[u"savedPresets"_q] = arr;
 	return o;
 }
 
 [[nodiscard]] ComposeFxConfig DeserializeComposeFx(const QJsonObject &o) {
 	auto c = ComposeFxConfig();
 	c.enabled = o[u"enabled"_q].toBool(true);
-	c.preset = ComposeFxPreset(std::clamp(o[u"preset"_q].toInt(int(ComposeFxPreset::CyberNeon)), 0, 6));
+	c.preset = ComposeFxPreset(std::clamp(o[u"preset"_q].toInt(int(ComposeFxPreset::CyberNeon)), 0, 14));
 	c.onType = o[u"onType"_q].toBool(true);
 	c.onDelete = o[u"onDelete"_q].toBool(true);
 	c.onSend = o[u"onSend"_q].toBool(true);
-	c.deleteStyle = DeleteFxStyle(std::clamp(o[u"deleteStyle"_q].toInt(int(DeleteFxStyle::Shatter)), 0, 4));
+	c.onClickRipple = o[u"onClickRipple"_q].toBool(false);
+	c.comboHud = o[u"comboHud"_q].toBool(true);
+	c.deleteStyle = DeleteFxStyle(std::clamp(o[u"deleteStyle"_q].toInt(int(DeleteFxStyle::Shatter)), 0, 6));
 	c.intensity = std::clamp(o[u"intensity"_q].toInt(65), 20, 100);
 	c.speed = std::clamp(o[u"speed"_q].toInt(100), 50, 200);
 	c.useAccentColor = o[u"useAccentColor"_q].toBool(true);
+	c.customTypeImage = o[u"customTypeImage"_q].toString();
+	c.customDeleteImage = o[u"customDeleteImage"_q].toString();
+	c.customSendImage = o[u"customSendImage"_q].toString();
+	c.customSpriteSize = std::clamp(o[u"customSpriteSize"_q].toInt(28), 10, 72);
+	c.customParticleCount = std::clamp(o[u"customParticleCount"_q].toInt(4), 1, 14);
+	c.customGravity = std::clamp(o[u"customGravity"_q].toInt(80), -220, 320);
+	c.customSpread = std::clamp(o[u"customSpread"_q].toInt(120), 20, 280);
+	c.customSpin = std::clamp(o[u"customSpin"_q].toInt(180), 0, 420);
+	c.customTintAccent = o[u"customTintAccent"_q].toBool(false);
+	const auto arr = o[u"savedPresets"_q].toArray();
+	for (const auto &v : arr) {
+		const auto p = v.toObject();
+		CustomFxPreset sp;
+		sp.name = p[u"name"_q].toString();
+		if (sp.name.isEmpty()) continue;
+		sp.preset = std::clamp(p[u"preset"_q].toInt(14), 0, 14);
+		sp.deleteStyle = std::clamp(p[u"deleteStyle"_q].toInt(5), 0, 6);
+		sp.intensity = std::clamp(p[u"intensity"_q].toInt(70), 20, 100);
+		sp.speed = std::clamp(p[u"speed"_q].toInt(100), 50, 200);
+		sp.useAccentColor = p[u"useAccentColor"_q].toBool(false);
+		sp.customTypeImage = p[u"customTypeImage"_q].toString();
+		sp.customDeleteImage = p[u"customDeleteImage"_q].toString();
+		sp.customSendImage = p[u"customSendImage"_q].toString();
+		sp.customSpriteSize = std::clamp(p[u"customSpriteSize"_q].toInt(28), 10, 72);
+		sp.customParticleCount = std::clamp(p[u"customParticleCount"_q].toInt(4), 1, 14);
+		sp.customGravity = std::clamp(p[u"customGravity"_q].toInt(80), -220, 320);
+		sp.customSpread = std::clamp(p[u"customSpread"_q].toInt(120), 20, 280);
+		sp.customSpin = std::clamp(p[u"customSpin"_q].toInt(180), 0, 420);
+		sp.customTintAccent = p[u"customTintAccent"_q].toBool(false);
+		c.savedPresets.push_back(std::move(sp));
+	}
 	return c;
 }
 

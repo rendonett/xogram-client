@@ -133,6 +133,21 @@ PRIVATE
     ayugram::lib_icu
 )
 
+# xogram built-in offline speech-to-text (statically linked whisper.cpp, zero external deps)
+set(XOGRAM_WHISPER_INSTALL "${CMAKE_SOURCE_DIR}/../deps/whisper-install")
+if (EXISTS "${XOGRAM_WHISPER_INSTALL}/lib/libwhisper.a")
+    set_source_files_properties(
+        SourceFiles/xogram/ai/local_whisper.cpp
+        PROPERTIES INCLUDE_DIRECTORIES "${XOGRAM_WHISPER_INSTALL}/include"
+    )
+    target_link_libraries(Telegram PRIVATE
+        "${XOGRAM_WHISPER_INSTALL}/lib/libwhisper.a"
+        "${XOGRAM_WHISPER_INSTALL}/lib/libggml.a"
+        "${XOGRAM_WHISPER_INSTALL}/lib/libggml-cpu.a"
+        "${XOGRAM_WHISPER_INSTALL}/lib/libggml-base.a"
+    )
+endif()
+
 set(xogram_files
         xogram/tour.cpp
         xogram/tour.h
@@ -142,6 +157,8 @@ set(xogram_files
         xogram/ai/ai_translator.h
         xogram/ai/chat_ai.cpp
         xogram/ai/chat_ai.h
+        xogram/ai/local_whisper.cpp
+        xogram/ai/local_whisper.h
         xogram/editor/animation.cpp
         xogram/editor/animation.h
         xogram/editor/brushes.cpp

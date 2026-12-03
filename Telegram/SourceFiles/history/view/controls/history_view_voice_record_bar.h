@@ -90,6 +90,7 @@ public:
 
 	[[nodiscard]] rpl::producer<SendActionUpdate> sendActionUpdates() const;
 	[[nodiscard]] rpl::producer<VoiceToSend> sendVoiceRequests() const;
+	[[nodiscard]] rpl::producer<QByteArray> transcribeVoiceRequests() const;
 	[[nodiscard]] rpl::producer<> cancelRequests() const;
 	[[nodiscard]] rpl::producer<bool> recordingStateChanges() const;
 	[[nodiscard]] rpl::producer<bool> lockShowStarts() const;
@@ -117,6 +118,7 @@ private:
 		Cancel,
 		Send,
 		Listen,
+		Transcribe,
 	};
 
 	enum class TTLAnimationType {
@@ -132,6 +134,8 @@ private:
 	void updateMessageGeometry();
 	void updateLockGeometry();
 	void updateTTLGeometry(TTLAnimationType type, float64 progress);
+	void updateTranscribeGeometry();
+	void setTranscribeButtonVisible(bool visible);
 
 	void recordUpdated(quint16 level, int samples);
 	void checkTipRequired();
@@ -182,6 +186,9 @@ private:
 	const std::unique_ptr<VoiceRecordButton> _level;
 	const std::unique_ptr<CancelButton> _cancel;
 	std::unique_ptr<Ui::AbstractButton> _ttlButton;
+	std::unique_ptr<Ui::AbstractButton> _transcribeButton;
+	Ui::Animations::Simple _transcribeShowAnimation;
+	bool _transcribeShown = false;
 	std::unique_ptr<ListenWrap> _listen;
 
 	Ui::RoundVideoResult _data;
@@ -197,6 +204,7 @@ private:
 
 	rpl::event_stream<SendActionUpdate> _sendActionUpdates;
 	rpl::event_stream<VoiceToSend> _sendVoiceRequests;
+	rpl::event_stream<QByteArray> _transcribeVoiceRequests;
 	rpl::event_stream<> _cancelRequests;
 	rpl::event_stream<> _listenChanges;
 	rpl::event_stream<Error> _errors;

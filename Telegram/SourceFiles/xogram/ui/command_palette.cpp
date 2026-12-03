@@ -268,15 +268,15 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 			[=] { if (const auto c = weak.get()) Xogram::Appearance::ShowCustomizerBox(c); },
 		});
 		commands->push_back({
-			u"VIDEO"_q, u"xogram FilmCraft — Video Editor"_q,
-			u"Multi-track NLE timeline, Razor/Split, transitions, Overdrive FX & Meme Voice"_q,
-			colTool, u"video edit montage filmcraft resolve cut clip meme voice"_q,
+			u"VIDEO"_q, u"xogram Motion — Pro Video Editor"_q,
+			u"Zero-dep libavcodec 60fps NLE, Sequence W×H/FPS, Razor, Stretch, Overdrive FX & Meme Voice"_q,
+			colTool, u"video edit montage motion filmcraft resolve cut clip meme voice"_q,
 			[=] { if (const auto c = weak.get()) Xogram::VideoEditor::OpenEditor(c->uiShow()); },
 		});
 		commands->push_back({
-			u"STUDIO"_q, u"xogram PhotoCraft — Photo & Art Editor"_q,
-			u"Layers, brushes, Quick FX, Remove BG, Sticker Outline & Meme Caption"_q,
-			colTool, u"photo draw studio photocraft image edit"_q,
+			u"STUDIO"_q, u"xogram Canvas — Pro Photo & Art Editor"_q,
+			u"Layers, brushes, Crop, Layer Styles (fx), Histogram, Rulers, Cut BG & Overdrive FX"_q,
+			colTool, u"photo draw studio canvas photocraft image edit"_q,
 			[] { Xogram::Studio::OpenStudio({}); },
 		});
 		commands->push_back({
@@ -411,9 +411,17 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 				{ Xogram::Appearance::ComposeFxPreset::CyberNeon, "Cyber Neon" },
 				{ Xogram::Appearance::ComposeFxPreset::Glitch, "Glitch" },
 				{ Xogram::Appearance::ComposeFxPreset::AnimeSakura, "Anime Sakura" },
-				{ Xogram::Appearance::ComposeFxPreset::Matrix, "Matrix" },
+				{ Xogram::Appearance::ComposeFxPreset::Matrix, "Matrix Rain" },
 				{ Xogram::Appearance::ComposeFxPreset::Ember, "Ember Fire" },
 				{ Xogram::Appearance::ComposeFxPreset::LiquidGlass, "Liquid Glass" },
+				{ Xogram::Appearance::ComposeFxPreset::Lightning, "Electric Lightning" },
+				{ Xogram::Appearance::ComposeFxPreset::PixelArcade, "Pixel 8-Bit" },
+				{ Xogram::Appearance::ComposeFxPreset::Galaxy, "Galaxy Stardust" },
+				{ Xogram::Appearance::ComposeFxPreset::Snowfall, "Snowfall Crystal" },
+				{ Xogram::Appearance::ComposeFxPreset::NeonHearts, "Neon Hearts" },
+				{ Xogram::Appearance::ComposeFxPreset::Confetti, "Confetti Party" },
+				{ Xogram::Appearance::ComposeFxPreset::InkSplash, "Ink Splash" },
+				{ Xogram::Appearance::ComposeFxPreset::CustomImage, "Custom Image Sprite" },
 				{ Xogram::Appearance::ComposeFxPreset::Off, "Off" },
 			};
 			for (const auto &opt : kFxOpts) {

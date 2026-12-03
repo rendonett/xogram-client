@@ -153,10 +153,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_item_components.h"
 
 // xogram includes
+#include "xogram/ai/local_whisper.h"
 #include "xogram/appearance/appearance_settings.h"
 #include "xogram/appearance/compose_fx_overlay.h"
 #include "xogram/plugins/xogram_plugins_internal.h"
 #include "styles/style_menu_icons.h"
+#include <QtCore/QTimer>
+#include <QtGui/QGuiApplication>
 #include <QtWidgets/QTextEdit>
 
 
@@ -5444,6 +5447,136 @@ void ComposeControls::initXogramControls() {
 		if (sendButtonSends() && HasSendText(_field)) {
 			triggerXogramSendFx();
 		}
+	}, _wrap->lifetime());
+
+	// 1b. iOS-style Voice-to-Text local offline transcription pill & auto-send!
+	class VoiceTranscribeBanner final : public Ui::RpWidget {
+	public:
+		explicit VoiceTranscribeBanner(QWidget *parent) : Ui::RpWidget(parent) {
+			hide();
+			_animTimer.setInterval(20);
+			connect(&_animTimer, &QTimer::timeout, this, [=] {
+				_phase += 0.085;
+				update();
+			});
+		}
+		void startBanner(const QString &msg) {
+			_text = msg;
+			_progress = -1;
+			if (auto *p = parentWidget()) {
+				setGeometry(p->rect());
+			}
+			raise();
+			show();
+			if (!_animTimer.isActive()) {
+				_animTimer.start();
+			}
+		}
+		void setStatus(const QString &msg, int pct) {
+			_text = msg;
+			_progress = pct;
+			update();
+		}
+		void stopBanner() {
+			_animTimer.stop();
+			hide();
+		}
+	protected:
+		void paintEvent(QPaintEvent *) override {
+			Painter p(this);
+			p.setRenderHint(QPainter::Antialiasing, true);
+			const auto r = QRectF(rect()).adjusted(8, 5, -8, -5);
+			// Sleek iOS-style shimmering frosted gradient pill
+			const double sweep = 0.5 + 0.5 * std::sin(_phase * 0.7);
+			QLinearGradient g(r.topLeft(), r.bottomRight());
+			g.setColorAt(0.0, QColor(0x1f, 0x2b, 0x45, 244));
+			g.setColorAt(std::clamp(sweep, 0.15, 0.85), QColor(0x36, 0x5c, 0x9e, 248));
+			g.setColorAt(1.0, QColor(0x33, 0x26, 0x59, 244));
+			p.setBrush(g);
+			p.setPen(QPen(QColor(0x69, 0xb8, 0xff, 190), 1.2));
+			p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0);
+
+			// Optional download progress fill
+			if (_progress >= 0 && _progress <= 100) {
+				QPainterPath clip;
+				clip.addRoundedRect(r, r.height() / 2.0, r.height() / 2.0);
+				p.save();
+				p.setClipPath(clip);
+				p.setPen(Qt::NoPen);
+				p.setBrush(QColor(0x52, 0xa8, 0xff, 55));
+				p.drawRect(QRectF(r.left(), r.top(), r.width() * (_progress / 100.0), r.height()));
+				p.restore();
+			}
+
+			// Bouncing iOS soundwave bars
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(0x88, 0xcc, 0xff));
+			const double cy = r.center().y();
+			for (int i = 0; i < 5; ++i) {
+				const double h = 4.0 + 10.0 * std::abs(std::sin(_phase * 1.4 + i * 0.7));
+				p.drawRoundedRect(
+					QRectF(r.left() + 18 + i * 5.0, cy - h * 0.5, 2.8, h),
+					1.4,
+					1.4);
+			}
+
+			// Status text
+			auto f = font();
+			f.setPixelSize(13);
+			f.setWeight(QFont::DemiBold);
+			p.setFont(f);
+			p.setPen(Qt::white);
+			p.drawText(
+				r.adjusted(52, 0, -16, 0),
+				Qt::AlignVCenter | Qt::AlignLeft,
+				_text);
+		}
+	private:
+		QTimer _animTimer;
+		double _phase = 0.0;
+		QString _text;
+		int _progress = -1;
+	};
+
+	const auto transcribeBanner = Ui::CreateChild<VoiceTranscribeBanner>(_wrap.get());
+	_wrap->sizeValue() | rpl::on_next([=](QSize sz) {
+		if (!transcribeBanner->isHidden()) {
+			transcribeBanner->setGeometry(QRect(QPoint(0, 0), sz));
+		}
+	}, transcribeBanner->lifetime());
+
+	_voiceRecordBar->transcribeVoiceRequests(
+	) | rpl::on_next([=](QByteArray bytes) {
+		const bool insertOnly = bool(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier);
+		transcribeBanner->startBanner(u"✦ Transcribing voice locally…"_q);
+		const auto guard = QPointer<QWidget>(_wrap.get());
+		Xogram::LocalWhisper::TranscribeBytes(
+			std::move(bytes),
+			[=](QString stage, int pct) {
+				if (guard) {
+					transcribeBanner->setStatus(u"✦ "_q + stage, pct);
+				}
+			},
+			[=](QString text, QString error) {
+				if (!guard) {
+					return;
+				}
+				transcribeBanner->stopBanner();
+				if (!error.isEmpty() || text.trimmed().isEmpty()) {
+					_show->showToast(error.isEmpty() ? u"No speech recognized."_q : error);
+					return;
+				}
+				const auto clean = text.trimmed();
+				_field->setText(clean);
+				_field->setFocus();
+				if (!insertOnly) {
+					// Send immediately as a text message (just like iOS Telegram!)
+					triggerXogramSendFx();
+					_fieldSubmits.fire(Qt::NoModifier);
+				} else {
+					_show->showToast(u"Transcribed into input box — press Enter to send."_q);
+				}
+			});
 	}, _wrap->lifetime());
 
 	// 2. Compose bar Text Style button right next to the emoji/sticker icon.

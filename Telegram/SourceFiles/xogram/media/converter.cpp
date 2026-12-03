@@ -1944,7 +1944,7 @@ void ShowUniversalConverterBox(
 				});
 			});
 		} else if (paths.size() == 1 && (firstMime.startsWith(u"video/"_q) || firstMime == u"image/gif"_q)) {
-			box->addLeftButton(rpl::single(u"Edit in xogram Cut"_q), [=] {
+			box->addLeftButton(rpl::single(u"Edit in xogram Motion"_q), [=] {
 				const auto path = activePaths->front();
 				if (const auto b = weakBox.get()) {
 					b->closeBox();

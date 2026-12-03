@@ -2508,6 +2508,141 @@ void VoiceRecordBar::updateTTLGeometry(
 	}
 }
 
+void VoiceRecordBar::updateTranscribeGeometry() {
+	if (!_transcribeButton) {
+		return;
+	}
+	const auto parent = parentWidget();
+	if (!parent) {
+		return;
+	}
+	const auto me = Ui::MapFrom(_outerContainer, parent, geometry());
+	const auto p = _transcribeShowAnimation.value(_transcribeShown ? 1. : 0.);
+	const auto btnW = _transcribeButton->width();
+	const auto btnH = _transcribeButton->height();
+	// iOS-style floating glass pill right above & beside the Send button
+	const auto targetX = rect::right(me) - _send->width() - btnW - 8;
+	const auto targetY = me.y() - btnH - 8;
+	const auto slideY = anim::interpolate(targetY + 14, targetY, p);
+	_transcribeButton->move(std::max(8, targetX), std::max(8, slideY));
+}
+
+void VoiceRecordBar::setTranscribeButtonVisible(bool visible) {
+	if (_recordingVideo) {
+		visible = false;
+	}
+	if (visible && !_transcribeButton) {
+		class TranscribePillButton final : public Ui::AbstractButton {
+		public:
+			explicit TranscribePillButton(QWidget *parent)
+			: Ui::AbstractButton(parent) {
+				resize(96, 34);
+				setCursor(style::cur_pointer);
+				setToolTip(u"Transcribe voice locally & send as text (Shift+Click: insert to input)"_q);
+			}
+			void setReveal(float64 p) {
+				_reveal = p;
+				update();
+			}
+		protected:
+			void paintEvent(QPaintEvent *) override {
+				const auto reveal = property("reveal").isValid()
+					? property("reveal").toDouble()
+					: 1.0;
+				if (reveal <= 0.01) {
+					return;
+				}
+				Painter p(this);
+				p.setRenderHint(QPainter::Antialiasing, true);
+				p.setOpacity(std::clamp(reveal, 0.0, 1.0));
+				const auto r = QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5);
+				// iOS-style frosted luminous glass pill
+				QLinearGradient bg(r.topLeft(), r.bottomRight());
+				if (isOver()) {
+					bg.setColorAt(0.0, QColor(0x3a, 0x8d, 0xff, 245));
+					bg.setColorAt(1.0, QColor(0x6d, 0x5c, 0xff, 245));
+				} else {
+					bg.setColorAt(0.0, QColor(0x23, 0x2b, 0x3c, 232));
+					bg.setColorAt(1.0, QColor(0x28, 0x24, 0x42, 232));
+				}
+				p.setBrush(bg);
+				p.setPen(QPen(isOver()
+					? QColor(0x9a, 0xd0, 0xff, 230)
+					: QColor(0x5a, 0xa8, 0xff, 170), 1.2));
+				p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0);
+
+				// Mini animated-feel soundwave bars on left
+				p.setPen(Qt::NoPen);
+				p.setBrush(isOver() ? Qt::white : QColor(0x69, 0xb8, 0xff));
+				const double cy = r.center().y();
+				p.drawRoundedRect(QRectF(12, cy - 3.5, 2.2, 7.0), 1, 1);
+				p.drawRoundedRect(QRectF(16, cy - 6.5, 2.2, 13.0), 1, 1);
+				p.drawRoundedRect(QRectF(20, cy - 4.5, 2.2, 9.0), 1, 1);
+
+				// Arrow + "Text" label
+				auto f = font();
+				f.setPixelSize(12);
+				f.setWeight(QFont::DemiBold);
+				p.setFont(f);
+				p.setPen(Qt::white);
+				p.drawText(
+					QRectF(27, r.top(), r.width() - 34, r.height()),
+					Qt::AlignCenter,
+					u"→ Text"_q);
+			}
+		private:
+			float64 _reveal = 0.;
+		};
+
+		auto btn = std::make_unique<TranscribePillButton>(_outerContainer);
+		btn->setClickedCallback([=] {
+			if (_listen && !_data.content.isEmpty()) {
+				_listen->applyTrimBeforeSend();
+				auto bytes = _data.content;
+				clearListenState();
+				hideFast();
+				_transcribeVoiceRequests.fire(std::move(bytes));
+			} else if (isRecording() && !_recordingVideo) {
+				_lockShowing = false;
+				setTranscribeButtonVisible(false);
+				visibilityAnimate(false, [=] {
+					hideFast();
+					stopRecording(StopType::Transcribe);
+				});
+			}
+		});
+		_transcribeButton = std::move(btn);
+	}
+	if (_transcribeShown == visible) {
+		if (visible && _transcribeButton) {
+			updateTranscribeGeometry();
+			_transcribeButton->raise();
+		}
+		return;
+	}
+	_transcribeShown = visible;
+	if (!_transcribeButton) {
+		return;
+	}
+	if (visible) {
+		_transcribeButton->show();
+		_transcribeButton->raise();
+	}
+	const auto from = _transcribeShowAnimation.value(visible ? 0. : 1.);
+	const auto to = visible ? 1. : 0.;
+	_transcribeShowAnimation.start([=](float64 v) {
+		if (_transcribeButton) {
+			// Trigger repaint + slide
+			_transcribeButton->setProperty("reveal", v);
+			updateTranscribeGeometry();
+			_transcribeButton->update();
+			if (!visible && v <= 0.01) {
+				_transcribeButton->hide();
+			}
+		}
+	}, from, to, st::universalDuration, anim::easeOutBack);
+}
+
 void VoiceRecordBar::init() {
 	if (_st.radius > 0) {
 		_backgroundRect.emplace(_st.radius, _st.bg);
@@ -2698,6 +2833,7 @@ void VoiceRecordBar::init() {
 			_ttlButton->show();
 		}
 		updateTTLGeometry(TTLAnimationType::RightTopStatic, 0);
+		setTranscribeButtonVisible(true);
 
 		setLevelAsSend();
 
@@ -2762,6 +2898,7 @@ void VoiceRecordBar::prepareOnSendPress() {
 	_recordingVideo = (_send->type() == Ui::SendButton::Type::Round);
 	_fullRecord = false;
 	_ttlButton = nullptr;
+	setTranscribeButtonVisible(false);
 	clearResumeState();
 	_lock->setRecordingVideo(_recordingVideo);
 }
@@ -3142,6 +3279,10 @@ void VoiceRecordBar::hideFast() {
 	hide();
 	_lock->hide();
 	_level->hide();
+	setTranscribeButtonVisible(false);
+	if (_transcribeButton) {
+		_transcribeButton->hide();
+	}
 	[[maybe_unused]] const auto s = takeTTLState();
 	_keyFilterInRecordingState = nullptr;
 }
@@ -3283,6 +3424,7 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 					_recordingVideo,
 					_cancelFont);
 				_listenChanges.fire({});
+				setTranscribeButtonVisible(!_recordingVideo);
 			}));
 		}
 	} else if (type == StopType::Send) {
@@ -3376,6 +3518,18 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 				{
 				});
 			}
+		}));
+	} else if (type == StopType::Transcribe) {
+		instance()->stop(crl::guard(this, [=](Result &&data) {
+			_pausedRawDuration = 0;
+			auto combined = mergeWithResumePrefix(
+				ToRoundVideoResult(std::move(data)));
+			clearResumePrefix();
+			if (combined.content.isEmpty()) {
+				stop(false);
+				return;
+			}
+			_transcribeVoiceRequests.fire(std::move(combined.content));
 		}));
 	}
 }
@@ -3481,6 +3635,10 @@ rpl::producer<SendActionUpdate> VoiceRecordBar::sendActionUpdates() const {
 
 rpl::producer<VoiceToSend> VoiceRecordBar::sendVoiceRequests() const {
 	return _sendVoiceRequests.events();
+}
+
+rpl::producer<QByteArray> VoiceRecordBar::transcribeVoiceRequests() const {
+	return _transcribeVoiceRequests.events();
 }
 
 rpl::producer<> VoiceRecordBar::cancelRequests() const {
@@ -3623,6 +3781,10 @@ void VoiceRecordBar::orderControls() {
 	stackUnder(_send.get());
 	_lock->raise();
 	_level->raise();
+	if (_transcribeButton && _transcribeShown) {
+		updateTranscribeGeometry();
+		_transcribeButton->raise();
+	}
 }
 
 void VoiceRecordBar::installListenStateFilter() {
