@@ -90,6 +90,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "xogram/media/audio_editor.h"
 #include "xogram/media/converter.h"
 #include "xogram/media/send_as.h"
+#include "xogram/media/video_editor.h"
 #include <QtCore/QMimeDatabase>
 #include "base/unixtime.h"
 #include "ayu/utils/telegram_helpers.h"
@@ -2098,6 +2099,25 @@ void SendFilesBox::pushBlock(int from, int till) {
 					&st::menuIconReplace);
 			}
 			const auto mime = QMimeDatabase().mimeTypeForFile(file.path).name();
+			if (mime.startsWith(u"video/"_q) || mime == u"image/gif"_q) {
+				const auto filePath = file.path;
+				state->menu->addAction(u"Edit in xogram Cut (Video Editor)…"_q, crl::guard(this, [=] {
+					Xogram::VideoEditor::OpenEditor(
+						_show,
+						filePath,
+						crl::guard(this, [=](QString out, bool asRound, bool asSticker) {
+							replaceConverted(filePath, out, asSticker);
+							if (asRound) {
+								const auto it = ranges::find(_list.files, out, [](const Ui::PreparedFile &f) {
+									return f.path;
+								});
+								if (it != end(_list.files)) {
+									Xogram::SendAs::SetMode(*it, Xogram::SendAs::Mode::Round);
+								}
+							}
+						}));
+				}), &st::menuIconEdit);
+			}
 			if (mime.startsWith(u"audio/"_q) || mime.startsWith(u"video/"_q)) {
 				state->menu->addAction(u"Cut and convert the sound…"_q, [=] {
 					cutSound(fileIndex);

@@ -174,6 +174,19 @@ struct NotesAppearance {
 	QColor textColor = QColor(0xf0, 0xf4, 0xfc);
 };
 
+struct ProfileAutomation {
+	bool scheduleEnabled = false;
+	QString dayProfileRef = u"preset:LiquidGlassLight"_q;
+	QString nightProfileRef = u"preset:ObsidianFrost"_q;
+	int dayHour = 8;    // 0..23
+	int nightHour = 20; // 0..23
+
+	bool streamerSwitchProfile = true;
+	QString streamerProfileRef = u"preset:ObsidianFrost"_q;
+	bool streamerHidePreviews = true;
+	bool streamerHideAvatars = true;
+};
+
 struct Settings {
 	BackgroundConfig globalBackground;
 	std::map<QString, BackgroundConfig> threadBackgrounds;
@@ -181,6 +194,7 @@ struct Settings {
 	BubbleSettings bubbles;
 	PaletteConfig palette;
 	NotesAppearance notes;
+	ProfileAutomation automation;
 };
 
 struct ThemePreset {
@@ -236,5 +250,14 @@ struct VisualProfile {
 [[nodiscard]] bool ImportProfileArchive(
 	const QString &archivePath,
 	QString *error = nullptr);
+
+// Profile automation: Day/Night schedule + Streamer Mode privacy & auto-switch.
+// `ref` is either "preset:<id>" or a saved profile id.
+bool ApplyProfileOrPreset(const QString &ref);
+[[nodiscard]] QString ProfileRefLabel(const QString &ref);
+void CheckScheduleNow(bool force = false);
+void OnStreamerModeChanged(bool enabled);
+[[nodiscard]] bool IsStreamerPrivacyHidePreviews();
+[[nodiscard]] bool IsStreamerPrivacyHideAvatars();
 
 } // namespace Xogram::Appearance

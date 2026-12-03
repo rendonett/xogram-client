@@ -94,10 +94,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/ui/settings/settings_main.h"
 #include "styles/style_info.h"
 #include "xogram/appearance/appearance_customizer.h"
+#include "xogram/media/sticker_pack_box.h"
+#include "xogram/media/video_editor.h"
 #include "xogram/net/ws_bridge_box.h"
 #include "xogram/tour.h"
 #include "xogram/plugins/xogram_plugins.h"
 #include "xogram/studio/studio_window.h"
+#include "xogram/ui/command_palette.h"
 
 
 namespace Window {
@@ -903,10 +906,28 @@ void MainMenu::setupMenu() {
 		Xogram::WsBridge::ShowBox(controller);
 	});
 	addAction(
+		rpl::single(u"Command Palette (Ctrl+Shift+P)"_q),
+		{ &st::menuIconSearch }
+	)->setClickedCallback([=] {
+		Xogram::UiTools::ShowCommandPalette(controller);
+	});
+	addAction(
 		rpl::single(u"xogram Studio"_q),
 		{ &st::menuIconDraw }
 	)->setClickedCallback([] {
 		Xogram::Studio::OpenStudio({});
+	});
+	addAction(
+		rpl::single(u"xogram Cut (Video Editor)"_q),
+		{ &st::menuIconEdit }
+	)->setClickedCallback([=] {
+		Xogram::VideoEditor::OpenEditor(controller->uiShow());
+	});
+	addAction(
+		rpl::single(u"Sticker Pack Studio"_q),
+		{ &st::menuIconStickers }
+	)->setClickedCallback([=] {
+		Xogram::MediaTools::ShowStickerPackBox(controller);
 	});
 	Xogram::Plugins::FillMainMenu(
 		&controller->session(),

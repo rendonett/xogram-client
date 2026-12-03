@@ -123,6 +123,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "xogram/appearance/appearance_background.h"
 #include "xogram/appearance/appearance_settings.h"
 #include "xogram/net/ws_bridge.h"
+#include "xogram/ui/command_palette.h"
+
+#include <QtWidgets/QLineEdit>
+#include <QtWidgets/QPlainTextEdit>
+#include <QtWidgets/QTextEdit>
 
 
 namespace Core {
@@ -766,6 +771,18 @@ bool Application::eventFilter(QObject *object, QEvent *e) {
 			return true;
 		} else if (HandleKeysLegendHotkey(this, object, event)) {
 			return true;
+		} else if (const auto mods = event->modifiers();
+				(event->key() == Qt::Key_P
+					&& mods == (Qt::ControlModifier | Qt::ShiftModifier))
+				|| (event->key() == Qt::Key_K
+					&& mods == Qt::ControlModifier
+					&& !qobject_cast<QTextEdit*>(QApplication::focusWidget())
+					&& !qobject_cast<QPlainTextEdit*>(QApplication::focusWidget())
+					&& !qobject_cast<QLineEdit*>(QApplication::focusWidget()))) {
+			if (const auto win = activeWindow(); win && win->sessionController()) {
+				Xogram::UiTools::ShowCommandPalette(win->sessionController());
+				return true;
+			}
 		}
 	} break;
 	case QEvent::MouseButtonPress:

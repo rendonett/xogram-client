@@ -10,6 +10,7 @@
 #include "ayu/features/streamer_mode/platform/platform_streamer_mode.h"
 #include "core/application.h"
 #include "window/window_controller.h"
+#include "xogram/appearance/appearance_settings.h" // xogram: streamer privacy & profile auto-switch
 
 #include <QtCore/QVariant>
 #include <QtWidgets/QApplication>
@@ -34,8 +35,10 @@ void SetWindowCaptureExcluded(QWidget *widget, bool excluded) {
 } // namespace
 
 void apply(bool enabled) {
+	Xogram::Appearance::OnStreamerModeChanged(enabled);
 	Core::App().enumerateWindows([=](not_null<Window::Controller*> window) {
 		SetWindowCaptureExcluded(window->widget(), enabled);
+		window->widget()->update();
 	});
 	for (const auto widget : QApplication::topLevelWidgets()) {
 		if (!widget->windowHandle()) {
@@ -49,6 +52,7 @@ void apply(bool enabled) {
 		} else if (IsWindowCaptureExcluded(widget)) {
 			SetWindowCaptureExcluded(widget, false);
 		}
+		widget->update();
 	}
 }
 

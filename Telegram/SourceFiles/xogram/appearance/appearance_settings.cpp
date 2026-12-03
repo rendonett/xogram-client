@@ -4,6 +4,7 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/appearance/appearance_settings.h"
 
+#include "ayu/ayu_settings.h"
 #include "base/timer.h"
 #include "core/application.h"
 #include "window/themes/window_theme.h"
@@ -30,6 +31,7 @@ namespace {
 
 constexpr auto kSaveDelay = crl::time(450);
 constexpr auto kPaletteDebounceDelay = crl::time(45);
+constexpr auto kScheduleCheckMs = crl::time(60 * 1000);
 
 struct State {
 	Settings settings;
@@ -37,6 +39,10 @@ struct State {
 	rpl::event_stream<> changes;
 	base::Timer saveTimer;
 	base::Timer paletteTimer;
+	base::Timer scheduleTimer;
+	int lastSchedulePeriod = -1; // 0 = night, 1 = day
+	bool streamerActive = false;
+	std::optional<Settings> preStreamerSnapshot;
 };
 
 State &S() {
@@ -301,6 +307,34 @@ State &S() {
 	return n;
 }
 
+[[nodiscard]] QJsonObject SerializeAutomation(const ProfileAutomation &a) {
+	auto o = QJsonObject();
+	o[u"scheduleEnabled"_q] = a.scheduleEnabled;
+	o[u"dayProfileRef"_q] = a.dayProfileRef;
+	o[u"nightProfileRef"_q] = a.nightProfileRef;
+	o[u"dayHour"_q] = a.dayHour;
+	o[u"nightHour"_q] = a.nightHour;
+	o[u"streamerSwitchProfile"_q] = a.streamerSwitchProfile;
+	o[u"streamerProfileRef"_q] = a.streamerProfileRef;
+	o[u"streamerHidePreviews"_q] = a.streamerHidePreviews;
+	o[u"streamerHideAvatars"_q] = a.streamerHideAvatars;
+	return o;
+}
+
+[[nodiscard]] ProfileAutomation DeserializeAutomation(const QJsonObject &o) {
+	auto a = ProfileAutomation();
+	a.scheduleEnabled = o[u"scheduleEnabled"_q].toBool(false);
+	a.dayProfileRef = o[u"dayProfileRef"_q].toString(a.dayProfileRef);
+	a.nightProfileRef = o[u"nightProfileRef"_q].toString(a.nightProfileRef);
+	a.dayHour = std::clamp(o[u"dayHour"_q].toInt(8), 0, 23);
+	a.nightHour = std::clamp(o[u"nightHour"_q].toInt(20), 0, 23);
+	a.streamerSwitchProfile = o[u"streamerSwitchProfile"_q].toBool(true);
+	a.streamerProfileRef = o[u"streamerProfileRef"_q].toString(a.streamerProfileRef);
+	a.streamerHidePreviews = o[u"streamerHidePreviews"_q].toBool(true);
+	a.streamerHideAvatars = o[u"streamerHideAvatars"_q].toBool(true);
+	return a;
+}
+
 [[nodiscard]] QJsonObject SerializeAll(const Settings &s, bool includeThreads) {
 	auto root = QJsonObject();
 	root[u"version"_q] = 2;
@@ -316,6 +350,7 @@ State &S() {
 			labels[k] = label;
 		}
 		root[u"threadLabels"_q] = labels;
+		root[u"automation"_q] = SerializeAutomation(s.automation);
 	}
 	auto bubbles = QJsonObject();
 	bubbles[u"unifyAll"_q] = s.bubbles.unifyAll;
@@ -346,6 +381,9 @@ void DeserializeInto(const QJsonObject &root, Settings &s, bool includeThreads) 
 		const auto labels = root[u"threadLabels"_q].toObject();
 		for (auto it = labels.begin(); it != labels.end(); ++it) {
 			s.threadLabels.emplace(it.key(), it.value().toString());
+		}
+		if (root.contains(u"automation"_q)) {
+			s.automation = DeserializeAutomation(root[u"automation"_q].toObject());
 		}
 	}
 	if (root.contains(u"bubbles"_q)) {
@@ -510,8 +548,14 @@ void PaletteConfig::setColorOf(ThemeElement el, const QColor &c) {
 
 void Init() {
 	LoadFromDisk();
-	if (S().settings.palette.enabled) {
+	auto &st = S();
+	st.scheduleTimer.setCallback([] { CheckScheduleNow(false); });
+	st.scheduleTimer.callEach(kScheduleCheckMs);
+	if (st.settings.palette.enabled) {
 		ApplyLivePalette();
+	}
+	if (st.settings.automation.scheduleEnabled) {
+		CheckScheduleNow(true);
 	}
 }
 
@@ -1735,6 +1779,106 @@ if not os.path.isfile(os.path.join(base, 'profile.json')):
 		return false;
 	}
 	return ApplyProfile(id, error);
+}
+
+bool ApplyProfileOrPreset(const QString &ref) {
+	if (ref.isEmpty()) {
+		return false;
+	}
+	if (ref.startsWith(u"preset:"_q)) {
+		const auto id = ref.mid(7);
+		ApplyPreset(id);
+		return true;
+	}
+	return ApplyProfile(ref, nullptr);
+}
+
+QString ProfileRefLabel(const QString &ref) {
+	if (ref.isEmpty()) {
+		return u"None"_q;
+	}
+	if (ref.startsWith(u"preset:"_q)) {
+		const auto id = ref.mid(7);
+		for (const auto &p : BuiltInPresets()) {
+			if (p.id == id) {
+				return p.name + u" (Preset)"_q;
+			}
+		}
+		return id;
+	}
+	for (const auto &p : ListProfiles()) {
+		if (p.id == ref) {
+			return p.name + u" (Profile)"_q;
+		}
+	}
+	return ref;
+}
+
+void CheckScheduleNow(bool force) {
+	auto &st = S();
+	LoadFromDisk();
+	if (!st.settings.automation.scheduleEnabled || st.streamerActive) {
+		return;
+	}
+	const auto hour = QTime::currentTime().hour();
+	const auto dayH = st.settings.automation.dayHour;
+	const auto nightH = st.settings.automation.nightHour;
+	const auto isDay = (dayH < nightH)
+		? (hour >= dayH && hour < nightH)
+		: (hour >= dayH || hour < nightH);
+	const auto period = isDay ? 1 : 0;
+	if (!force && period == st.lastSchedulePeriod) {
+		return;
+	}
+	st.lastSchedulePeriod = period;
+	const auto &target = isDay
+		? st.settings.automation.dayProfileRef
+		: st.settings.automation.nightProfileRef;
+	if (!target.isEmpty()) {
+		ApplyProfileOrPreset(target);
+	}
+}
+
+void OnStreamerModeChanged(bool enabled) {
+	auto &st = S();
+	LoadFromDisk();
+	if (st.streamerActive == enabled) {
+		return;
+	}
+	st.streamerActive = enabled;
+	if (enabled) {
+		if (st.settings.automation.streamerSwitchProfile
+			&& !st.settings.automation.streamerProfileRef.isEmpty()) {
+			st.preStreamerSnapshot = st.settings;
+			ApplyProfileOrPreset(st.settings.automation.streamerProfileRef);
+		}
+	} else {
+		if (st.preStreamerSnapshot.has_value()) {
+			auto restored = std::move(*st.preStreamerSnapshot);
+			st.preStreamerSnapshot.reset();
+			// Keep any automation edits made while streaming.
+			restored.automation = st.settings.automation;
+			st.settings = std::move(restored);
+			st.paletteTimer.cancel();
+			if (st.settings.palette.enabled) {
+				ApplyLivePalette();
+			} else {
+				Window::Theme::ResetToSomeDefault();
+			}
+			SaveDelayed();
+		}
+	}
+	st.changes.fire({});
+}
+
+bool IsStreamerPrivacyHidePreviews() {
+	return AyuSettings::getInstance().streamerMode()
+		&& Current().automation.streamerHidePreviews;
+}
+
+bool IsStreamerPrivacyHideAvatars() {
+	return AyuSettings::getInstance().streamerMode()
+		&& Current().automation.streamerHideAvatars;
 }
 
 } // namespace Xogram::Appearance

@@ -25,11 +25,15 @@
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
+#include "ui/boxes/single_choice_box.h"
 #include "ui/painter.h"
+#include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/padding_wrap.h"
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
+#include "xogram/appearance/appearance_customizer.h"
+#include "xogram/appearance/appearance_settings.h"
 
 namespace Settings {
 
@@ -263,14 +267,12 @@ void BuildTrayElements(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.setter = &AyuSettings::setShowGhostToggleInTray,
 	});
 
-#if defined Q_OS_WIN || defined Q_OS_MAC
 	ayu.addSettingToggle({
 		.id = u"ayu/showStreamerToggleInTray"_q,
 		.title = tr::ayu_EnableStreamerModeTray(),
 		.getter = &AyuSettings::showStreamerToggleInTray,
 		.setter = &AyuSettings::setShowStreamerToggleInTray,
 	});
-#endif
 
 	ayu.addSectionDivider();
 }
@@ -361,7 +363,6 @@ void BuildDrawerElements(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.icon = { &st::ayuGhostIcon },
 	});
 
-#if defined Q_OS_WIN || defined Q_OS_MAC
 	ayu.addSettingToggle({
 		.id = u"ayu/showStreamerToggleInDrawer"_q,
 		.title = tr::ayu_StreamerModeToggle(),
@@ -369,9 +370,167 @@ void BuildDrawerElements(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.setter = &AyuSettings::setShowStreamerToggleInDrawer,
 		.icon = { &st::ayuStreamerModeMenuIcon },
 	});
-#endif
 
 	builder.addSkip();
+}
+
+void BuildStreamerMode(SectionBuilder &builder, AyuSectionBuilder &ayu) {
+	builder.addSubsectionTitle(rpl::single(u"Streamer Mode & Profile Schedule"_q));
+
+	ayu.addSettingToggle({
+		.id = u"ayu/streamerMode"_q,
+		.title = tr::ayu_StreamerModeToggle(),
+		.getter = &AyuSettings::streamerMode,
+		.setter = &AyuSettings::setStreamerMode,
+		.icon = { &st::ayuStreamerModeMenuIcon },
+	});
+
+	const auto controller = builder.controller();
+	builder.add([=](const WidgetContext &ctx) {
+		const auto container = ctx.container;
+		auto &autoCfg = Xogram::Appearance::Current().automation;
+
+		const auto addToggle = [&](const QString &label, bool initial, Fn<void(bool)> onChange) {
+			const auto btn = AddButtonWithIcon(
+				container,
+				rpl::single(label),
+				st::settingsButtonNoIcon);
+			btn->toggleOn(rpl::single(initial));
+			btn->toggledChanges() | rpl::on_next([=](bool v) {
+				onChange(v);
+				Xogram::Appearance::SaveDelayed();
+				Xogram::Appearance::NotifyChanged(false);
+			}, btn->lifetime());
+		};
+
+		addToggle(
+			u"Hide message previews in chat list"_q,
+			autoCfg.streamerHidePreviews,
+			[](bool v) { Xogram::Appearance::Current().automation.streamerHidePreviews = v; });
+
+		addToggle(
+			u"Mask chat avatars in Streamer Mode"_q,
+			autoCfg.streamerHideAvatars,
+			[](bool v) { Xogram::Appearance::Current().automation.streamerHideAvatars = v; });
+
+		addToggle(
+			u"Auto-switch to clean visual profile on Streamer Mode"_q,
+			autoCfg.streamerSwitchProfile,
+			[](bool v) { Xogram::Appearance::Current().automation.streamerSwitchProfile = v; });
+
+		if (controller) {
+			const auto pickProfileRef = [=](
+					const QString &title,
+					Fn<QString()> getter,
+					Fn<void(QString)> setter,
+					std::shared_ptr<rpl::variable<QString>> labelVar) {
+				auto refs = std::vector<QString>();
+				auto names = std::vector<QString>();
+				int selected = 0;
+				const auto cur = getter();
+				for (const auto &p : Xogram::Appearance::BuiltInPresets()) {
+					const auto ref = u"preset:"_q + p.id;
+					if (ref == cur) {
+						selected = int(refs.size());
+					}
+					refs.push_back(ref);
+					names.push_back(p.name + u" (Preset)"_q);
+				}
+				for (const auto &p : Xogram::Appearance::ListProfiles()) {
+					if (p.id == cur) {
+						selected = int(refs.size());
+					}
+					refs.push_back(p.id);
+					names.push_back(p.name + u" (Profile)"_q);
+				}
+				controller->show(Box(SingleChoiceBox, SingleChoiceBoxArgs{
+					.title = rpl::single(title),
+					.options = names,
+					.initialSelection = selected,
+					.callback = [=](int idx) {
+						if (idx >= 0 && idx < int(refs.size())) {
+							setter(refs[idx]);
+							*labelVar = Xogram::Appearance::ProfileRefLabel(refs[idx]);
+							Xogram::Appearance::SaveDelayed();
+						}
+					},
+				}));
+			};
+
+			const auto streamLabel = std::make_shared<rpl::variable<QString>>(
+				Xogram::Appearance::ProfileRefLabel(autoCfg.streamerProfileRef));
+			AddButtonWithLabel(
+				container,
+				rpl::single(u"Streamer Mode visual profile"_q),
+				streamLabel->value(),
+				st::settingsButtonNoIcon
+			)->addClickHandler([=] {
+				pickProfileRef(
+					u"Streamer Mode Profile"_q,
+					[] { return Xogram::Appearance::Current().automation.streamerProfileRef; },
+					[](QString ref) { Xogram::Appearance::Current().automation.streamerProfileRef = ref; },
+					streamLabel);
+			});
+
+			addToggle(
+				u"Auto-switch Day / Night profiles by time of day"_q,
+				autoCfg.scheduleEnabled,
+				[](bool v) {
+					Xogram::Appearance::Current().automation.scheduleEnabled = v;
+					if (v) {
+						Xogram::Appearance::CheckScheduleNow(true);
+					}
+				});
+
+			const auto dayLabel = std::make_shared<rpl::variable<QString>>(
+				Xogram::Appearance::ProfileRefLabel(autoCfg.dayProfileRef));
+			AddButtonWithLabel(
+				container,
+				rpl::single(u"Day profile (from %1:00)"_q.arg(autoCfg.dayHour, 2, 10, QChar('0'))),
+				dayLabel->value(),
+				st::settingsButtonNoIcon
+			)->addClickHandler([=] {
+				pickProfileRef(
+					u"Day Profile"_q,
+					[] { return Xogram::Appearance::Current().automation.dayProfileRef; },
+					[](QString ref) {
+						Xogram::Appearance::Current().automation.dayProfileRef = ref;
+						Xogram::Appearance::CheckScheduleNow(true);
+					},
+					dayLabel);
+			});
+
+			const auto nightLabel = std::make_shared<rpl::variable<QString>>(
+				Xogram::Appearance::ProfileRefLabel(autoCfg.nightProfileRef));
+			AddButtonWithLabel(
+				container,
+				rpl::single(u"Night profile (from %1:00)"_q.arg(autoCfg.nightHour, 2, 10, QChar('0'))),
+				nightLabel->value(),
+				st::settingsButtonNoIcon
+			)->addClickHandler([=] {
+				pickProfileRef(
+					u"Night Profile"_q,
+					[] { return Xogram::Appearance::Current().automation.nightProfileRef; },
+					[](QString ref) {
+						Xogram::Appearance::Current().automation.nightProfileRef = ref;
+						Xogram::Appearance::CheckScheduleNow(true);
+					},
+					nightLabel);
+			});
+
+			AddButtonWithIcon(
+				container,
+				rpl::single(u"Manage visual profiles (.xoprofile)…"_q),
+				st::settingsButton,
+				{ &st::menuIconPalette }
+			)->addClickHandler([=] {
+				Xogram::Appearance::ShowCustomizerBox(controller);
+			});
+		}
+		return SectionBuilder::WidgetToAdd{};
+	});
+
+	ayu.addSectionDivider();
 }
 
 const auto kMeta = BuildHelper({
@@ -386,6 +545,7 @@ const auto kMeta = BuildHelper({
 	BuildAppIcon(builder, ayu);
 	BuildAvatarCorners(builder, ayu);
 	BuildAppearance(builder, ayu);
+	BuildStreamerMode(builder, ayu);
 	BuildChatFolders(builder, ayu);
 	BuildTrayElements(builder, ayu);
 	BuildDrawerElements(builder, ayu);

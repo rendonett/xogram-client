@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/ui/dialogs_layout.h"
 
+#include "xogram/appearance/appearance_settings.h" // xogram: streamer mode privacy
+
 #include "base/options.h"
 #include "base/unixtime.h"
 #include "core/ui_integration.h"
@@ -516,7 +518,18 @@ void PaintRow(
 		row->paintRipple(p, 0, 0, context.width, &ripple->c);
 	}
 
-	if (flags & Flag::SavedMessages) {
+	if (Xogram::Appearance::IsStreamerPrivacyHideAvatars()) {
+		const auto left = context.st->padding.left();
+		const auto top = context.st->padding.top();
+		const auto size = context.st->photoSize;
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(context.active ? st::dialogsBgActive : st::windowBgOver);
+		p.drawEllipse(left, top, size, size);
+		p.setPen(context.active ? st::dialogsNameFgActive : st::windowSubTextFg);
+		p.setFont(st::semiboldFont);
+		p.drawText(QRect(left, top, size, size), u"●"_q, style::al_center);
+	} else if (flags & Flag::SavedMessages) {
 		EmptyUserpic::PaintSavedMessages(
 			p,
 			context.st->padding.left(),
@@ -1257,6 +1270,21 @@ void RowPainter::Paint(
 			texttop,
 			namewidth,
 			displayPinnedIcon);
+		if (Xogram::Appearance::IsStreamerPrivacyHidePreviews()) {
+			p.setPen(context.active
+				? st::dialogsTextFgActive
+				: context.selected
+				? st::dialogsTextFgOver
+				: st::dialogsTextFg);
+			p.setFont(st::dialogsTextFont);
+			p.drawTextLeft(
+				nameleft,
+				texttop,
+				context.width,
+				u"••• Hidden in Streamer Mode"_q,
+				availableWidth);
+			return;
+		}
 		const auto &color = context.active
 			? st::dialogsTextFgServiceActive
 			: context.selected
@@ -1398,6 +1426,21 @@ void RowPainter::Paint(
 			texttop,
 			namewidth,
 			displayPinnedIcon);
+		if (Xogram::Appearance::IsStreamerPrivacyHidePreviews()) {
+			p.setPen(context.active
+				? st::dialogsTextFgActive
+				: context.selected
+				? st::dialogsTextFgOver
+				: st::dialogsTextFg);
+			p.setFont(st::dialogsTextFont);
+			p.drawTextLeft(
+				nameleft,
+				texttop,
+				context.width,
+				u"••• Hidden in Streamer Mode"_q,
+				availableWidth);
+			return;
+		}
 
 		const auto itemRect = QRect(
 			nameleft,

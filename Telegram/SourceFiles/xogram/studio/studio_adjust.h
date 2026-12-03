@@ -61,6 +61,15 @@ enum class Filter {
 	Sharpen,
 	Emboss,
 	Noise,
+	// PhotoCraft & Overdrive Studio FX
+	RemoveBg,
+	StickerOutline,
+	ChromaticPrism,
+	VhsScanlines,
+	DeepGlow,
+	ThermalVision,
+	HalftoneManga,
+	PsxRetro,
 };
 [[nodiscard]] QString FilterName(Filter filter);
 [[nodiscard]] QImage ApplyFilter(const QImage &source, Filter filter);

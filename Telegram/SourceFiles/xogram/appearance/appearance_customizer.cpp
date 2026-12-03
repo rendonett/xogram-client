@@ -727,7 +727,7 @@ protected:
 				if (pal.enabled) {
 					p.save();
 					p.translate(chatAreaRect.topLeft());
-					PaintPresetBackdrop(p, pal, chatAreaRect.size(), QRect(QPoint(), chatAreaRect.size()));
+					(void)PaintPresetBackdrop(p, pal, chatAreaRect.size(), QRect(QPoint(), chatAreaRect.size()));
 					p.restore();
 				} else {
 					auto bgGrad = QLinearGradient(chatAreaRect.topLeft(), chatAreaRect.bottomRight());

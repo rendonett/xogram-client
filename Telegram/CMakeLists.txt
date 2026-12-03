@@ -172,6 +172,10 @@ set(xogram_files
         xogram/media/link_download.h
         xogram/media/send_as.cpp
         xogram/media/send_as.h
+        xogram/media/sticker_pack_box.cpp
+        xogram/media/sticker_pack_box.h
+        xogram/media/video_editor.cpp
+        xogram/media/video_editor.h
         xogram/appearance/appearance_background.cpp
         xogram/appearance/appearance_background.h
         xogram/appearance/appearance_bubbles.cpp
@@ -184,6 +188,8 @@ set(xogram_files
         xogram/net/ws_bridge.h
         xogram/net/ws_bridge_box.cpp
         xogram/net/ws_bridge_box.h
+        xogram/ui/command_palette.cpp
+        xogram/ui/command_palette.h
         xogram/ui/xogram_cards.cpp
         xogram/ui/xogram_cards.h
         xogram/studio/studio_canvas.cpp

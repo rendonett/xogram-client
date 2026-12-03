@@ -1048,6 +1048,37 @@ void Window::showMenu(int index, QPoint at) {
 		add(u"Ready for: avatar (square)"_q, QString(), [=] { readyFor(0); });
 		add(u"Ready for: sticker (512 px)"_q, QString(), [=] { readyFor(1); });
 		add(u"Ready for: story (1080×1920)"_q, QString(), [=] { readyFor(2); });
+		_menu->addSeparator();
+		add(u"Sticker magic: remove background"_q, QString(), [=] { applyFilter(Filter::RemoveBg); });
+		add(u"Sticker magic: white outline + shadow"_q, QString(), [=] { applyFilter(Filter::StickerOutline); });
+		add(u"Meme caption (Top | Bottom)…"_q, QString(), [=] {
+			const auto raw = AskText(this, u"TOP TEXT | BOTTOM TEXT"_q);
+			if (!raw || raw->trimmed().isEmpty()) {
+				return;
+			}
+			const auto parts = raw->split('|');
+			const auto topText = parts.value(0).trimmed().toUpper();
+			const auto botText = parts.value(1).trimmed().toUpper();
+			const auto size = _document->size();
+			const auto addLine = [&](const QString &txt, bool bottom) {
+				if (txt.isEmpty()) return;
+				auto spec = TextSpec{
+					.text = txt,
+					.size = std::max(std::min(size.width(), size.height()) * 0.085, 20.),
+					.bold = true,
+					.color = QColor(255, 255, 255),
+				};
+				const auto local = TextLocalRect(spec);
+				const auto x = std::max(8., (size.width() - local.width()) * 0.5);
+				const auto y = bottom
+					? std::max(8., size.height() - local.height() - spec.size * 0.45)
+					: std::max(8., spec.size * 0.35);
+				spec.transform = QTransform::fromTranslate(x, y);
+				_document->addTextLayer(spec);
+			};
+			addLine(topText, false);
+			addLine(botText, true);
+		});
 		add(u"Watermark…"_q, QString(), [=] { addWatermark(); });
 		break;
 	case 5:
@@ -1057,6 +1088,14 @@ void Window::showMenu(int index, QPoint at) {
 				Filter::Grayscale, Filter::Sepia, Filter::Invert,
 				Filter::Posterize, Filter::Pixelate, Filter::Blur,
 				Filter::Sharpen, Filter::Emboss, Filter::Noise }) {
+			add(FilterName(filter), QString(), [=] { applyFilter(filter); });
+		}
+		_menu->addSeparator();
+		for (const auto filter : {
+				Filter::RemoveBg, Filter::StickerOutline,
+				Filter::ChromaticPrism, Filter::VhsScanlines,
+				Filter::DeepGlow, Filter::ThermalVision,
+				Filter::HalftoneManga, Filter::PsxRetro }) {
 			add(FilterName(filter), QString(), [=] { applyFilter(filter); });
 		}
 		{

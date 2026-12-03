@@ -26,18 +26,25 @@
 #include "window/window_session_controller.h"
 #include "xogram/notes/notes_ai.h"
 #include "xogram/notes/notes_ai_panel.h"
+#include "xogram/notes/notes_settings.h"
 #include "xogram/ui/xogram_cards.h"
 #include "ui/wrap/vertical_layout.h"
 #include "styles/style_boxes.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 
+#include <QtCore/QDateTime>
 #include <QtCore/QDir>
+#include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QLocale>
+#include <QtCore/QProcess>
+#include <QtCore/QRegularExpression>
+#include <QtCore/QStandardPaths>
+#include <QtCore/QTemporaryDir>
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QTextCursor>
@@ -166,6 +173,8 @@ struct Collected {
 	return thread->owningHistory()->peer->name();
 }
 
+[[nodiscard]] QString SaveToNotesDigest(const QString &title, const QString &body);
+
 void AiBox(not_null<Ui::GenericBox*> box, Request request) {
 	box->setTitle(rpl::single(request.title));
 	box->setWidth(st::boxWideWidth);
@@ -254,6 +263,17 @@ void AiBox(not_null<Ui::GenericBox*> box, Request request) {
 			}
 		});
 	}
+	box->addLeftButton(rpl::single(u"Save to Notes"_q), [=] {
+		const auto txt = answer().trimmed();
+		if (txt.isEmpty()) {
+			box->uiShow()->showToast(u"Nothing to save yet."_q);
+			return;
+		}
+		const auto saved = SaveToNotesDigest(request.title, txt);
+		box->uiShow()->showToast(saved.isEmpty()
+			? u"Could not save note."_q
+			: u"Saved to Notes/AI Digests/%1"_q.arg(saved));
+	});
 	box->addButton(rpl::single(u"Copy"_q), [=] {
 		QGuiApplication::clipboard()->setText(answer().trimmed());
 		box->uiShow()->showToast(u"Copied."_q);
@@ -273,6 +293,82 @@ void AiBox(not_null<Ui::GenericBox*> box, Request request) {
 	}
 	engine->send(request.prompt);
 	refresh();
+}
+
+[[nodiscard]] QString SaveToNotesDigest(const QString &title, const QString &body) {
+	const auto clean = body.trimmed();
+	if (clean.isEmpty()) {
+		return QString();
+	}
+	const auto dirPath = Notes::Folder() + u"/AI Digests"_q;
+	QDir().mkpath(dirPath);
+	auto safe = title.trimmed();
+	safe.replace(QRegularExpression(u"[\\\\/:*?\"<>|\\x00-\\x1f]+"_q), u"_"_q);
+	if (safe.isEmpty()) {
+		safe = u"AI Summary"_q;
+	}
+	const auto stamp = QDateTime::currentDateTime().toString(u"yyyy-MM-dd_HH-mm"_q);
+	const auto fileName = u"%1_%2.md"_q.arg(stamp, safe.left(48));
+	const auto fullPath = QDir(dirPath).filePath(fileName);
+	QFile f(fullPath);
+	if (!f.open(QIODevice::WriteOnly)) {
+		return QString();
+	}
+	const auto md = u"# %1\n\n_%2_ · #ai-summary\n\n%3\n"_q
+		.arg(title)
+		.arg(QDateTime::currentDateTime().toString(u"yyyy-MM-dd HH:mm"_q))
+		.arg(clean);
+	f.write(md.toUtf8());
+	f.close();
+	Notes::NotifyFolderChanged();
+	return fileName;
+}
+
+void TryLocalWhisperTranscribe(
+		const QString &audioPath,
+		Fn<void(QString text, QString error)> done) {
+	crl::async([=] {
+		const auto whisperPy = QStandardPaths::findExecutable(u"whisper"_q);
+		const auto whisperCli = QStandardPaths::findExecutable(u"whisper-cli"_q);
+		if (whisperPy.isEmpty() && whisperCli.isEmpty()) {
+			crl::on_main([=] {
+				done(QString(), u"No cloud AI key or local Whisper CLI found.\n"
+					"Paste a free Groq key in Notes → ⋯ → AI settings, or install local `whisper` / `whisper-cli`."_q);
+			});
+			return;
+		}
+		QTemporaryDir tmp;
+		if (!tmp.isValid()) {
+			crl::on_main([=] { done(QString(), u"Could not create temp directory."_q); });
+			return;
+		}
+		QString text;
+		if (!whisperPy.isEmpty()) {
+			QProcess p;
+			p.start(whisperPy, {
+				audioPath,
+				u"--model"_q, u"base"_q,
+				u"--output_format"_q, u"txt"_q,
+				u"--output_dir"_q, tmp.path(),
+			});
+			if (p.waitForFinished(180000) && p.exitCode() == 0) {
+				const auto txts = QDir(tmp.path()).entryInfoList({ u"*.txt"_q }, QDir::Files);
+				if (!txts.isEmpty()) {
+					QFile f(txts.front().absoluteFilePath());
+					if (f.open(QIODevice::ReadOnly)) {
+						text = QString::fromUtf8(f.readAll()).trimmed();
+					}
+				}
+			}
+		}
+		crl::on_main([=] {
+			if (!text.isEmpty()) {
+				done(text, QString());
+			} else {
+				done(QString(), u"Local Whisper did not return a transcript."_q);
+			}
+		});
+	});
 }
 
 void ShowAi(std::shared_ptr<Ui::Show> show, Request request) {
@@ -360,6 +456,27 @@ void ShowTranscript(
 			status->value(),
 			st::boxLabel));
 		label->setSelectable(true);
+		box->addLeftButton(rpl::single(u"Save to Notes"_q), [=] {
+			if (result->trimmed().isEmpty()) {
+				box->uiShow()->showToast(u"Transcript is not ready yet."_q);
+				return;
+			}
+			const auto saved = SaveToNotesDigest(u"Voice Transcript"_q, *result);
+			box->uiShow()->showToast(saved.isEmpty()
+				? u"Could not save note."_q
+				: u"Saved to Notes/AI Digests/%1"_q.arg(saved));
+		});
+		box->addButton(rpl::single(u"Summarize"_q), [=] {
+			if (result->trimmed().isEmpty()) {
+				box->uiShow()->showToast(u"Transcript is not ready yet."_q);
+				return;
+			}
+			ShowAi(box->uiShow(), {
+				.title = u"Voice Summary"_q,
+				.system = u"Summarize this voice message transcript in %1 as 3-5 concise bullet points with key action items."_q.arg(MyLanguage()),
+				.prompt = *result,
+			});
+		});
 		box->addButton(rpl::single(u"Copy"_q), [=] {
 			QGuiApplication::clipboard()->setText(*result);
 			box->uiShow()->showToast(u"Copied."_q);
@@ -370,6 +487,14 @@ void ShowTranscript(
 		? (document->isVideoMessage() ? u"round.mp4"_q : u"voice.ogg"_q)
 		: document->filename();
 	const auto send = [=](QString path) {
+		if (!Ai::CanTranscribe()) {
+			*status = u"Running local offline Whisper…"_q;
+			TryLocalWhisperTranscribe(path, [=](QString text, QString error) {
+				*result = text;
+				*status = error.isEmpty() ? text : error;
+			});
+			return;
+		}
 		auto file = QFile(path);
 		if (!file.open(QIODevice::ReadOnly)) {
 			*status = u"Could not read the file."_q;

@@ -4,6 +4,9 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/studio/studio_adjust.h"
 
+#include "xogram/appearance/appearance_background.h"
+#include "xogram/media/sticker_pack_box.h"
+
 #include "xogram/studio/studio_select.h"
 
 #include "base/timer.h"
@@ -337,6 +340,14 @@ QString FilterName(Filter filter) {
 	case Filter::Sharpen: return u"Sharpen"_q;
 	case Filter::Emboss: return u"Emboss"_q;
 	case Filter::Noise: return u"Film grain"_q;
+	case Filter::RemoveBg: return u"Remove background (Smart Auto)"_q;
+	case Filter::StickerOutline: return u"Sticker outline + drop shadow"_q;
+	case Filter::ChromaticPrism: return u"Overdrive: Chromatic Prism (RGB)"_q;
+	case Filter::VhsScanlines: return u"Overdrive: VHS / CRT Scanlines"_q;
+	case Filter::DeepGlow: return u"Overdrive: Deep Glow / Bloom"_q;
+	case Filter::ThermalVision: return u"Overdrive: Thermal Vision"_q;
+	case Filter::HalftoneManga: return u"Overdrive: Halftone Manga"_q;
+	case Filter::PsxRetro: return u"Overdrive: PSX Retro"_q;
 	}
 	return QString();
 }
@@ -426,6 +437,139 @@ QImage ApplyFilter(const QImage &source, Filter filter) {
 		auto values = Adjustments();
 		values.noise = 30.;
 		image = ApplyAdjustments(image, values);
+	} break;
+	case Filter::RemoveBg: {
+		image = Premultiplied(Xogram::MediaTools::RemoveBackgroundSmart(image, 34));
+	} break;
+	case Filter::StickerOutline: {
+		const auto origSize = image.size();
+		auto out = Xogram::MediaTools::RenderStickerImage(
+			image, false, 34, std::max(4, std::min(origSize.width(), origSize.height()) / 64), Qt::white, true);
+		if (!out.isNull()) {
+			auto canvas = QImage(origSize, QImage::Format_ARGB32_Premultiplied);
+			canvas.fill(Qt::transparent);
+			const auto scaled = out.scaled(origSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+			QPainter p(&canvas);
+			p.drawImage((origSize.width() - scaled.width()) / 2, (origSize.height() - scaled.height()) / 2, scaled);
+			image = std::move(canvas);
+		}
+	} break;
+	case Filter::ChromaticPrism: {
+		const auto copy = image.convertToFormat(QImage::Format_ARGB32);
+		const auto w = copy.width();
+		const auto h = copy.height();
+		const auto shift = std::max(3, w / 90);
+		auto out = QImage(w, h, QImage::Format_ARGB32);
+		for (int y = 0; y != h; ++y) {
+			const auto *src = reinterpret_cast<const QRgb*>(copy.constScanLine(y));
+			auto *dst = reinterpret_cast<QRgb*>(out.scanLine(y));
+			for (int x = 0; x != w; ++x) {
+				const auto rx = std::clamp(x - shift, 0, w - 1);
+				const auto bx = std::clamp(x + shift, 0, w - 1);
+				dst[x] = qRgba(qRed(src[rx]), qGreen(src[x]), qBlue(src[bx]), qAlpha(src[x]));
+			}
+		}
+		image = Premultiplied(out);
+	} break;
+	case Filter::VhsScanlines: {
+		const auto copy = image.convertToFormat(QImage::Format_ARGB32);
+		const auto w = copy.width();
+		const auto h = copy.height();
+		const auto shift = std::max(2, w / 140);
+		auto out = QImage(w, h, QImage::Format_ARGB32);
+		for (int y = 0; y != h; ++y) {
+			const auto *src = reinterpret_cast<const QRgb*>(copy.constScanLine(y));
+			auto *dst = reinterpret_cast<QRgb*>(out.scanLine(y));
+			const double darkLine = (y % 3 == 0) ? 0.72 : 1.0;
+			for (int x = 0; x != w; ++x) {
+				const auto rx = std::clamp(x - shift, 0, w - 1);
+				const auto bx = std::clamp(x + shift, 0, w - 1);
+				const int r = int(std::clamp(qRed(src[rx]) * darkLine * 1.08, 0.0, 255.0));
+				const int g = int(std::clamp(qGreen(src[x]) * darkLine, 0.0, 255.0));
+				const int b = int(std::clamp(qBlue(src[bx]) * darkLine * 1.05, 0.0, 255.0));
+				dst[x] = qRgba(r, g, b, qAlpha(src[x]));
+			}
+		}
+		image = Premultiplied(out);
+	} break;
+	case Filter::DeepGlow: {
+		auto bright = image.convertToFormat(QImage::Format_ARGB32);
+		for (int y = 0; y != bright.height(); ++y) {
+			auto *line = reinterpret_cast<QRgb*>(bright.scanLine(y));
+			for (int x = 0; x != bright.width(); ++x) {
+				const auto c = line[x];
+				const auto lum = (qRed(c) * 77 + qGreen(c) * 150 + qBlue(c) * 29) >> 8;
+				if (lum < 130) {
+					line[x] = qRgba(0, 0, 0, qAlpha(c));
+				} else {
+					const auto k = (lum - 130) / 125.0;
+					line[x] = qRgba(int(qRed(c) * k), int(qGreen(c) * k), int(qBlue(c) * k), qAlpha(c));
+				}
+			}
+		}
+		auto bloom = Xogram::Appearance::FastBlurImage(Premultiplied(bright), 18);
+		QPainter p(&image);
+		p.setCompositionMode(QPainter::CompositionMode_Screen);
+		p.setOpacity(0.75);
+		p.drawImage(0, 0, bloom);
+	} break;
+	case Filter::ThermalVision: {
+		perPixel([](int r, int g, int b, int a) {
+			const int ur = r * 255 / a;
+			const int ug = g * 255 / a;
+			const int ub = b * 255 / a;
+			const int lum = (ur * 77 + ug * 150 + ub * 29) >> 8;
+			const int nr = std::clamp(int(lum * 1.8), 0, 255);
+			const int ng = std::clamp(255 - std::abs(lum - 140) * 2, 0, 255);
+			const int nb = std::clamp(int((255 - lum) * 1.6), 0, 255);
+			return qRgba(nr * a / 255, ng * a / 255, nb * a / 255, a);
+		});
+	} break;
+	case Filter::HalftoneManga: {
+		const auto copy = image.convertToFormat(QImage::Format_ARGB32);
+		const auto w = copy.width();
+		const auto h = copy.height();
+		const auto cell = std::max(4, std::min(w, h) / 110);
+		auto out = QImage(w, h, QImage::Format_ARGB32_Premultiplied);
+		out.fill(Qt::white);
+		QPainter p(&out);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(18, 20, 26));
+		for (int y = 0; y < h; y += cell) {
+			for (int x = 0; x < w; x += cell) {
+				const auto c = copy.pixel(std::min(x + cell / 2, w - 1), std::min(y + cell / 2, h - 1));
+				if (qAlpha(c) < 16) continue;
+				const double lum = (qRed(c) * 0.299 + qGreen(c) * 0.587 + qBlue(c) * 0.114) / 255.0;
+				const double radius = (1.0 - lum) * (cell * 0.62);
+				if (radius > 0.4) {
+					p.drawEllipse(QPointF(x + cell * 0.5, y + cell * 0.5), radius, radius);
+				}
+			}
+		}
+		image = std::move(out);
+	} break;
+	case Filter::PsxRetro: {
+		const auto origSize = image.size();
+		const auto small = image.scaled(
+			std::max(64, origSize.width() / 4),
+			std::max(64, origSize.height() / 4),
+			Qt::IgnoreAspectRatio,
+			Qt::FastTransformation).convertToFormat(QImage::Format_ARGB32);
+		auto quant = small;
+		for (int y = 0; y != quant.height(); ++y) {
+			auto *line = reinterpret_cast<QRgb*>(quant.scanLine(y));
+			for (int x = 0; x != quant.width(); ++x) {
+				const auto c = line[x];
+				// 15-bit PSX color quantization (5 bits per channel) + subtle Bayer dither
+				const int d = ((x & 1) * 2 + (y & 1)) * 2 - 3;
+				const int r = (std::clamp(qRed(c) + d, 0, 255) & 0xF8);
+				const int g = (std::clamp(qGreen(c) + d, 0, 255) & 0xF8);
+				const int b = (std::clamp(qBlue(c) + d, 0, 255) & 0xF8);
+				line[x] = qRgba(r, g, b, qAlpha(c));
+			}
+		}
+		image = Premultiplied(quant.scaled(origSize, Qt::IgnoreAspectRatio, Qt::FastTransformation));
 	} break;
 	}
 	return image;

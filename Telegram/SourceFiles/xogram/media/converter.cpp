@@ -22,6 +22,7 @@
 #include "ui/widgets/popup_menu.h"
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
+#include "xogram/media/video_editor.h"
 #include "xogram/studio/studio_window.h"
 #include "xogram/ui/xogram_cards.h"
 #include "styles/style_boxes.h"
@@ -1912,7 +1913,7 @@ void ShowUniversalConverterBox(
 		rebuild();
 		chips->chosenChanges() | rpl::on_next([=] { rebuild(); }, grid->lifetime());
 
-		// Edit in xogram Studio bridge for single image inputs!
+		// Edit in xogram Studio (images) or xogram Cut (videos)!
 		const auto firstMime = QMimeDatabase().mimeTypeForFile(paths.front()).name();
 		if (paths.size() == 1 && firstMime.startsWith(u"image/"_q)) {
 			box->addLeftButton(rpl::single(u"Edit in Studio"_q), [=] {
@@ -1941,6 +1942,21 @@ void ShowUniversalConverterBox(
 						}
 					},
 				});
+			});
+		} else if (paths.size() == 1 && (firstMime.startsWith(u"video/"_q) || firstMime == u"image/gif"_q)) {
+			box->addLeftButton(rpl::single(u"Edit in xogram Cut"_q), [=] {
+				const auto path = activePaths->front();
+				if (const auto b = weakBox.get()) {
+					b->closeBox();
+				}
+				Xogram::VideoEditor::OpenEditor(
+					show,
+					path,
+					onDone
+						? Fn<void(QString, bool, bool)>([=](QString out, bool, bool asSticker) {
+							onDone(QStringList{ out }, asSticker);
+						})
+						: nullptr);
 			});
 		}
 
