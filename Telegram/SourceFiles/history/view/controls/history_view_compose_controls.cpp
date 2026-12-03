@@ -127,6 +127,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/dropdown_menu.h"
+#include "ui/widgets/popup_menu.h"
 #include "ui/click_handler.h"
 #include "ui/color_int_conversion.h"
 #include "ui/item_text_options.h"
@@ -150,6 +151,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_ai_compose_tones.h"
 #include "ayu/ayu_settings.h"
 #include "history/history_item_components.h"
+
+// xogram includes
+#include "xogram/appearance/appearance_settings.h"
+#include "xogram/appearance/compose_fx_overlay.h"
+#include "xogram/plugins/xogram_plugins_internal.h"
+#include "styles/style_menu_icons.h"
+#include <QtWidgets/QTextEdit>
 
 
 namespace HistoryView {
@@ -1453,6 +1461,7 @@ ComposeControls::ComposeControls(
 		}, _wrap->lifetime());
 	}
 	init();
+	initXogramControls();
 
 	session().data().botCommandsChanges(
 	) | rpl::filter([=](not_null<PeerData*> peer) {
@@ -3313,6 +3322,9 @@ void ComposeControls::initField() {
 			&& getTextWithAppliedMarkdown().text.isEmpty()) {
 			_scrollToMaxRequests.fire(adjustedSupportSendOptions(modifiers));
 		} else {
+			if (submitSends() && HasSendText(_field)) {
+				triggerXogramSendFx();
+			}
 			_fieldSubmits.fire_copy(modifiers);
 		}
 	}, _field->lifetime());
@@ -3329,6 +3341,25 @@ void ComposeControls::initField() {
 	}, _field->lifetime());
 	_field->changes(
 	) | rpl::on_next([=] {
+		const auto newLen = _field->getLastText().size();
+		const auto delta = newLen - _xogramLastTextLength;
+		_xogramLastTextLength = newLen;
+		if (_xogramJustSent) {
+			_xogramJustSent = false;
+		} else if (_xogramFxOverlay
+			&& _field->hasFocus()
+			&& _field->isVisible()
+			&& delta != 0
+			&& std::abs(delta) <= 48) {
+			const auto te = _field->rawTextEdit().get();
+			const auto cr = te->cursorRect();
+			const auto localPt = te->mapTo(_parent, cr.center());
+			if (delta > 0) {
+				_xogramFxOverlay->triggerType(QPointF(localPt));
+			} else {
+				_xogramFxOverlay->triggerDelete(QPointF(localPt));
+			}
+		}
 		fieldChanged();
 		updateAiButtonVisibility();
 		updateSendAsFileVisibility();
@@ -5181,6 +5212,9 @@ void ComposeControls::updateControlsGeometry(QSize size) {
 			|| !settings.showEmojiButtonInMessageField()
 			? 0
 			: _tabbedSelectorToggle->width())
+		- ((_xogramTextStyle && !_xogramTextStyle->isHidden())
+			? _xogramTextStyle->width()
+			: 0)
 		- (_likeShown ? _like->width() : 0)
 		- (_botCommandShown && settings.showCommandsButtonInMessageField() ? _botCommandStart->width() : 0)
 		- ((_silent && !_silent->isHidden()) ? _silent->width() : 0)
@@ -5273,6 +5307,12 @@ void ComposeControls::updateControlsGeometry(QSize size) {
 	if (!_tabbedSelectorToggle->isHidden()
 		&& settings.showEmojiButtonInMessageField()) {
 		right += _tabbedSelectorToggle->width();
+	}
+	if (_xogramTextStyle) {
+		_xogramTextStyle->moveToRight(right, buttonsTop);
+		if (!_xogramTextStyle->isHidden()) {
+			right += _xogramTextStyle->width();
+		}
 	}
 	if (_like) {
 		using Type = Controls::WriteRestrictionType;
@@ -5382,6 +5422,9 @@ void ComposeControls::updateControlsVisibility() {
 		_starsReaction->show();
 	}
 	SWITCH_BUTTON(_tabbedSelectorToggle, settings.showEmojiButtonInMessageField() && !_botKeyboardHide);
+	if (_xogramTextStyle) {
+		_xogramTextStyle->setVisible(_xogramTextStyleShown && !hide && !_botKeyboardHide);
+	}
 	if (_ttlInfo) {
 		_ttlInfo->setVisible(
 			!hide && settings.showAutoDeleteButtonInMessageField());
@@ -5390,6 +5433,244 @@ void ComposeControls::updateControlsVisibility() {
 	updateSendAsFileVisibility();
 	updateExpandButtonVisibility();
 	updateDiscardRichDraftVisibility();
+}
+
+void ComposeControls::initXogramControls() {
+	// 1. Client-side typing/deleting/sending visual FX overlay (purely visual).
+	_xogramFxOverlay = base::make_unique_q<Xogram::Appearance::ComposeFxOverlay>(_parent);
+
+	_send->clicks(
+	) | rpl::on_next([=] {
+		if (sendButtonSends() && HasSendText(_field)) {
+			triggerXogramSendFx();
+		}
+	}, _wrap->lifetime());
+
+	// 2. Compose bar Text Style button right next to the emoji/sticker icon.
+	// Visible ONLY when the `xogram_text_styles` plugin is enabled!
+	class TextStyleButton final : public Ui::AbstractButton {
+	public:
+		TextStyleButton(
+			QWidget *parent,
+			Fn<bool()> isActive,
+			int height)
+		: Ui::AbstractButton(parent)
+		, _isActive(std::move(isActive)) {
+			resize(38, height);
+			setCursor(style::cur_pointer);
+		}
+
+	protected:
+		void paintEvent(QPaintEvent *) override {
+			Painter p(this);
+			p.setRenderHint(QPainter::Antialiasing, true);
+
+			const auto active = _isActive && _isActive();
+			const auto over = isOver();
+
+			if (over || active) {
+				auto bg = active ? st::windowActiveTextFg->c : st::historyComposeIconFg->c;
+				bg.setAlpha(active ? (over ? 44 : 30) : 22);
+				p.setPen(Qt::NoPen);
+				p.setBrush(bg);
+				const auto r = rect().adjusted(4, (height() - 30) / 2, -4, -(height() - 30) / 2);
+				p.drawRoundedRect(r, 9, 9);
+			}
+
+			QColor fg = active
+				? st::windowActiveTextFg->c
+				: (over ? st::historyComposeIconFgOver->c : st::historyComposeIconFg->c);
+			p.setPen(fg);
+			auto f = font();
+			f.setPixelSize(14);
+			f.setWeight(QFont::DemiBold);
+			p.setFont(f);
+			p.drawText(rect().adjusted(0, 0, 0, -1), Qt::AlignCenter, u"Aa"_q);
+
+			// Small glowing indicator dot when a text style is active
+			if (active) {
+				p.setPen(Qt::NoPen);
+				p.setBrush(st::windowActiveTextFg->c);
+				p.drawEllipse(QPointF(width() - 8.5, height() / 2.0 - 9.0), 3.0, 3.0);
+			}
+		}
+
+	private:
+		Fn<bool()> _isActive;
+	};
+
+	_xogramTextStyle = base::make_unique_q<TextStyleButton>(
+		_wrap.get(),
+		[=] { return !_xogramActiveTextStyle.isEmpty() && _xogramActiveTextStyle != u"none"_q; },
+		_st.attach.height);
+	_xogramTextStyle->setClickedCallback([=] {
+		showXogramTextStyleMenu();
+	});
+
+	updateXogramTextStyleState();
+
+	Xogram::Plugins::details::PluginsStateChanges(
+	) | rpl::on_next([=] {
+		updateXogramTextStyleState();
+		updateControlsVisibility();
+		updateControlsGeometry(_wrap->size());
+	}, _wrap->lifetime());
+}
+
+void ComposeControls::updateXogramTextStyleState() {
+	using namespace Xogram::Plugins::details;
+	static const auto kPluginId = u"xogram_text_styles"_q;
+
+	const auto enabled = IsPluginEnabled(kPluginId);
+	const auto showBtn = enabled
+		&& GetSetting(kPluginId, u"show_compose_button"_q, true).toBool()
+		&& GetSetting(kPluginId, u"cat_styles"_q, true).toBool();
+	_xogramTextStyleShown = showBtn;
+
+	if (showBtn) {
+		_xogramActiveTextStyle = CallPluginMethod(
+			kPluginId,
+			u"get_active_style"_q).toString();
+		if (_xogramActiveTextStyle.isEmpty()) {
+			_xogramActiveTextStyle = u"none"_q;
+		}
+		if (_xogramTextStyle) {
+			_xogramTextStyle->setToolTip((_xogramActiveTextStyle == u"none"_q)
+				? u"Text Style (Plain — click to choose)"_q
+				: u"Active Text Style: %1 (click to change)"_q.arg(_xogramActiveTextStyle));
+			_xogramTextStyle->update();
+		}
+	} else {
+		_xogramActiveTextStyle = u"none"_q;
+	}
+}
+
+void ComposeControls::showXogramTextStyleMenu() {
+	using namespace Xogram::Plugins::details;
+	static const auto kPluginId = u"xogram_text_styles"_q;
+
+	if (!IsPluginEnabled(kPluginId) || !_xogramTextStyle) {
+		return;
+	}
+
+	const auto categories = CallPluginMethod(
+		kPluginId,
+		u"get_ui_categories"_q).toList();
+	const auto active = CallPluginMethod(
+		kPluginId,
+		u"get_active_style"_q).toString();
+	const auto currentDraft = _field->getLastText();
+
+	_xogramTextStyleMenu = base::make_unique_q<Ui::PopupMenu>(
+		_wrap.get(),
+		st::popupMenuWithIcons);
+
+	const auto isPlain = active.isEmpty() || active == u"none"_q;
+	_xogramTextStyleMenu->addAction(
+		isPlain ? u"✓ Plain (Normal text)"_q : u"Plain (Normal text)"_q,
+		[=] {
+			(void)CallPluginMethod(kPluginId, u"set_active_style"_q, { u"none"_q });
+			SetSetting(kPluginId, u"active_style"_q, u"none"_q);
+		},
+		&st::menuIconClear);
+
+	// Optional: immediately transform text already typed in the input field
+	if (!currentDraft.trimmed().isEmpty() && !categories.isEmpty()) {
+		auto draftSub = std::make_unique<Ui::PopupMenu>(
+			_wrap.get(),
+			st::popupMenuWithIcons);
+		for (const auto &catVar : categories) {
+			const auto cat = catVar.toMap();
+			const auto catTitle = cat[u"title"_q].toString();
+			const auto styles = cat[u"styles"_q].toList();
+			auto catSub = std::make_unique<Ui::PopupMenu>(
+				_wrap.get(),
+				st::popupMenuWithIcons);
+			for (const auto &stVar : styles) {
+				const auto sm = stVar.toMap();
+				const auto sid = sm[u"id"_q].toString();
+				const auto sname = sm[u"name"_q].toString();
+				const auto sample = sm[u"sample"_q].toString();
+				catSub->addAction(
+					u"%1  (%2)"_q.arg(sname, sample),
+					[=] {
+						const auto src = _field->getLastText();
+						const auto styled = CallPluginMethod(
+							kPluginId,
+							u"apply_style"_q,
+							{ sid, src }).toString();
+						if (!styled.isEmpty()) {
+							_field->setText(styled);
+							_field->setFocus();
+						}
+					});
+			}
+			draftSub->addAction(catTitle, std::move(catSub));
+		}
+		_xogramTextStyleMenu->addAction(
+			u"Apply to Current Draft"_q,
+			std::move(draftSub),
+			&st::menuIconEdit);
+	}
+
+	_xogramTextStyleMenu->addSeparator();
+
+	// Active writing style categories (applies automatically when sending)
+	for (const auto &catVar : categories) {
+		const auto cat = catVar.toMap();
+		const auto catTitle = cat[u"title"_q].toString();
+		const auto styles = cat[u"styles"_q].toList();
+		auto sub = std::make_unique<Ui::PopupMenu>(
+			_wrap.get(),
+			st::popupMenuWithIcons);
+		auto catHasActive = false;
+		for (const auto &stVar : styles) {
+			const auto sm = stVar.toMap();
+			const auto sid = sm[u"id"_q].toString();
+			const auto sname = sm[u"name"_q].toString();
+			const auto sample = sm[u"sample"_q].toString();
+			const auto cmd = sm[u"cmd"_q].toString();
+			const auto isCur = (sid == active);
+			if (isCur) {
+				catHasActive = true;
+			}
+			const auto label = isCur
+				? u"✓ %1  (%2)  %3"_q.arg(sname, sample, cmd)
+				: u"%1  (%2)  %3"_q.arg(sname, sample, cmd);
+			sub->addAction(label, [=] {
+				const auto next = (sid == active) ? u"none"_q : sid;
+				(void)CallPluginMethod(kPluginId, u"set_active_style"_q, { next });
+				SetSetting(kPluginId, u"active_style"_q, next);
+			});
+		}
+		_xogramTextStyleMenu->addAction(
+			catHasActive ? u"● %1"_q.arg(catTitle) : catTitle,
+			std::move(sub),
+			&st::menuIconSettings);
+	}
+
+	_xogramTextStyleMenu->addSeparator();
+	_xogramTextStyleMenu->addAction(
+		u"Text Styles & Commands Settings…"_q,
+		[=] { ShowPluginSettings(kPluginId); },
+		&st::menuIconCustomize);
+
+	const auto globalPos = _xogramTextStyle->mapToGlobal(
+		QPoint(_xogramTextStyle->width() / 2, 0));
+	_xogramTextStyleMenu->setForcedVerticalOrigin(
+		Ui::PopupMenu::VerticalOrigin::Bottom);
+	_xogramTextStyleMenu->popup(globalPos);
+}
+
+void ComposeControls::triggerXogramSendFx() {
+	_xogramJustSent = true;
+	if (!_xogramFxOverlay) {
+		return;
+	}
+	const auto sendCenter = _send->mapTo(_parent, _send->rect().center());
+	const auto barTopLeft = _wrap->mapTo(_parent, QPoint(0, 0));
+	const auto barRect = QRectF(barTopLeft, _wrap->size());
+	_xogramFxOverlay->triggerSend(QPointF(sendCenter), barRect);
 }
 
 void ComposeControls::updateAiButtonVisibility() {

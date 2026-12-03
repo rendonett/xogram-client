@@ -184,6 +184,8 @@ set(xogram_files
         xogram/appearance/appearance_customizer.h
         xogram/appearance/appearance_settings.cpp
         xogram/appearance/appearance_settings.h
+        xogram/appearance/compose_fx_overlay.cpp
+        xogram/appearance/compose_fx_overlay.h
         xogram/net/ws_bridge.cpp
         xogram/net/ws_bridge.h
         xogram/net/ws_bridge_box.cpp

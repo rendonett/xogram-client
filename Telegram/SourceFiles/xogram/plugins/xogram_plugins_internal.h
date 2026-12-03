@@ -50,6 +50,7 @@ struct MenuItem {
 using AlertCallback = Fn<void(QString kind, int index)>;
 
 [[nodiscard]] std::vector<PluginEntry> ListPlugins();
+[[nodiscard]] bool IsPluginEnabled(const QString &id);
 [[nodiscard]] bool SetEnabled(const QString &id, bool enabled);
 void SetGuarded(const QString &id, bool guarded);
 [[nodiscard]] QVariantMap InstallPlugin(const QString &path);
@@ -58,7 +59,17 @@ void UninstallPlugin(const QString &id);
 [[nodiscard]] QVariantList DescribeSettings(
 	const QString &id,
 	const std::vector<int> &path);
+[[nodiscard]] QVariant GetSetting(
+	const QString &id,
+	const QString &key,
+	const QVariant &fallback = {});
 void SetSetting(const QString &id, const QString &key, const QVariant &value);
+[[nodiscard]] QVariant CallPluginMethod(
+	const QString &id,
+	const QString &method,
+	const QVariantList &args = {});
+[[nodiscard]] rpl::producer<> PluginsStateChanges();
+void NotifyPluginsStateChanged();
 void ClickSetting(const QString &id, const std::vector<int> &path);
 [[nodiscard]] QString PluginsDir();
 [[nodiscard]] QStringList PluginLog(const QString &id);

@@ -404,6 +404,38 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 			});
 		}
 
+		// 4b. Client-Side Typing & Send Visual FX presets
+		{
+			struct FxOpt { Xogram::Appearance::ComposeFxPreset preset; const char *name; };
+			static constexpr FxOpt kFxOpts[] = {
+				{ Xogram::Appearance::ComposeFxPreset::CyberNeon, "Cyber Neon" },
+				{ Xogram::Appearance::ComposeFxPreset::Glitch, "Glitch" },
+				{ Xogram::Appearance::ComposeFxPreset::AnimeSakura, "Anime Sakura" },
+				{ Xogram::Appearance::ComposeFxPreset::Matrix, "Matrix" },
+				{ Xogram::Appearance::ComposeFxPreset::Ember, "Ember Fire" },
+				{ Xogram::Appearance::ComposeFxPreset::LiquidGlass, "Liquid Glass" },
+				{ Xogram::Appearance::ComposeFxPreset::Off, "Off" },
+			};
+			for (const auto &opt : kFxOpts) {
+				const auto pr = opt.preset;
+				const auto label = QString::fromLatin1(opt.name);
+				commands->push_back({
+					u"FX"_q, u"Typing & Send FX: "_q + label,
+					u"Client-side visual animations (zero text modification)"_q,
+					colTool, u"fx anim animation typing send "_q + label,
+					[=] {
+						auto &fx = Xogram::Appearance::Current().composeFx;
+						fx.enabled = (pr != Xogram::Appearance::ComposeFxPreset::Off);
+						fx.preset = pr;
+						Xogram::Appearance::NotifyChanged(false);
+						if (const auto c = weak.get()) {
+							c->showToast(u"Typing & Send FX: "_q + label);
+						}
+					},
+				});
+			}
+		}
+
 		// 5. Installed plugins quick toggle
 		for (const auto &pl : Xogram::Plugins::details::ListPlugins()) {
 			const auto pid = pl.id;
@@ -415,7 +447,7 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 				pl.description,
 				colPlugin, u"plugin "_q + pid + ' ' + pname,
 				[=] {
-					Xogram::Plugins::details::SetEnabled(pid, !wasEnabled);
+					(void)Xogram::Plugins::details::SetEnabled(pid, !wasEnabled);
 					if (const auto c = weak.get()) {
 						c->showToast(u"%1 %2"_q.arg(pname, !wasEnabled ? u"enabled"_q : u"disabled"_q));
 					}

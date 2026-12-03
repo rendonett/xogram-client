@@ -75,6 +75,7 @@ class EmojiButton;
 class SendAsButton;
 class SilentToggle;
 class DropdownMenu;
+class PopupMenu;
 struct PreparedBundle;
 struct PreparedList;
 struct SendStarButtonState;
@@ -94,6 +95,10 @@ struct SendAsKey;
 namespace Iv {
 struct RichPage;
 } // namespace Iv
+
+namespace Xogram::Appearance {
+class ComposeFxOverlay;
+} // namespace Xogram::Appearance
 
 namespace Webrtc {
 enum class RecordAvailability : uchar;
@@ -393,6 +398,10 @@ private:
 	void refreshSendGiftToggle();
 	void updateControlsVisibility();
 	void updateControlsGeometry(QSize size);
+	void initXogramControls();
+	void updateXogramTextStyleState();
+	void showXogramTextStyleMenu();
+	void triggerXogramSendFx();
 	void updateAiButtonVisibility();
 	void updateAiButtonGeometry();
 	void initSendAsFileButton();
@@ -588,6 +597,13 @@ private:
 	std::unique_ptr<Ui::RpWidget> _starEffectsCanvas;
 	std::unique_ptr<Ui::IconButton> _replaceMedia;
 	const not_null<Ui::EmojiButton*> _tabbedSelectorToggle;
+	base::unique_qptr<Ui::AbstractButton> _xogramTextStyle;
+	base::unique_qptr<Ui::PopupMenu> _xogramTextStyleMenu;
+	base::unique_qptr<Xogram::Appearance::ComposeFxOverlay> _xogramFxOverlay;
+	bool _xogramTextStyleShown = false;
+	QString _xogramActiveTextStyle;
+	int _xogramLastTextLength = 0;
+	bool _xogramJustSent = false;
 	rpl::variable<QString> _fieldCustomPlaceholder;
 	QPointer<QWidget> _pasteToastParent;
 	ChatHelpers::RichPasteOfferThrottle _richPasteOfferThrottle;

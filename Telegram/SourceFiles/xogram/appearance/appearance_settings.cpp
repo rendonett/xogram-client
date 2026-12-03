@@ -335,6 +335,34 @@ State &S() {
 	return a;
 }
 
+[[nodiscard]] QJsonObject SerializeComposeFx(const ComposeFxConfig &c) {
+	auto o = QJsonObject();
+	o[u"enabled"_q] = c.enabled;
+	o[u"preset"_q] = int(c.preset);
+	o[u"onType"_q] = c.onType;
+	o[u"onDelete"_q] = c.onDelete;
+	o[u"onSend"_q] = c.onSend;
+	o[u"deleteStyle"_q] = int(c.deleteStyle);
+	o[u"intensity"_q] = c.intensity;
+	o[u"speed"_q] = c.speed;
+	o[u"useAccentColor"_q] = c.useAccentColor;
+	return o;
+}
+
+[[nodiscard]] ComposeFxConfig DeserializeComposeFx(const QJsonObject &o) {
+	auto c = ComposeFxConfig();
+	c.enabled = o[u"enabled"_q].toBool(true);
+	c.preset = ComposeFxPreset(std::clamp(o[u"preset"_q].toInt(int(ComposeFxPreset::CyberNeon)), 0, 6));
+	c.onType = o[u"onType"_q].toBool(true);
+	c.onDelete = o[u"onDelete"_q].toBool(true);
+	c.onSend = o[u"onSend"_q].toBool(true);
+	c.deleteStyle = DeleteFxStyle(std::clamp(o[u"deleteStyle"_q].toInt(int(DeleteFxStyle::Shatter)), 0, 4));
+	c.intensity = std::clamp(o[u"intensity"_q].toInt(65), 20, 100);
+	c.speed = std::clamp(o[u"speed"_q].toInt(100), 50, 200);
+	c.useAccentColor = o[u"useAccentColor"_q].toBool(true);
+	return c;
+}
+
 [[nodiscard]] QJsonObject SerializeAll(const Settings &s, bool includeThreads) {
 	auto root = QJsonObject();
 	root[u"version"_q] = 2;
@@ -360,6 +388,7 @@ State &S() {
 	root[u"bubbles"_q] = bubbles;
 	root[u"palette"_q] = SerializePalette(s.palette);
 	root[u"notes"_q] = SerializeNotes(s.notes);
+	root[u"composeFx"_q] = SerializeComposeFx(s.composeFx);
 	return root;
 }
 
@@ -399,6 +428,9 @@ void DeserializeInto(const QJsonObject &root, Settings &s, bool includeThreads) 
 	}
 	if (root.contains(u"notes"_q)) {
 		s.notes = DeserializeNotes(root[u"notes"_q].toObject());
+	}
+	if (root.contains(u"composeFx"_q)) {
+		s.composeFx = DeserializeComposeFx(root[u"composeFx"_q].toObject());
 	}
 }
 

@@ -18,6 +18,7 @@
 #include "window/window_session_controller.h"
 #include "xogram/appearance/appearance_background.h"
 #include "xogram/appearance/appearance_bubbles.h"
+#include "xogram/appearance/compose_fx_overlay.h"
 #include "styles/style_boxes.h"
 #include "styles/style_layers.h"
 #include "styles/style_settings.h"
@@ -1013,6 +1014,7 @@ void ShowCustomizerBox(
 			QString bubbleTarget = u"all"_q;
 			ThemeElement selectedElement = ThemeElement::Accent;
 			LivePreviewWidget *preview = nullptr;
+			ComposeFxOverlay *previewFx = nullptr;
 			ChipStrip *tabStrip = nullptr;
 			Ui::VerticalLayout *bodyHost = nullptr;
 			Fn<void()> rebuildBody;
@@ -1040,6 +1042,7 @@ void ShowCustomizerBox(
 				}
 			}));
 		st->preview->setPreviewScopeGlobal(!st->scopePerThread);
+		st->previewFx = Ui::CreateChild<ComposeFxOverlay>(st->preview);
 
 		// 1b. Preview Mode Switch (Chat + Notes vs Profile & Controls)
 		content->add(object_ptr<ChipStrip>(
@@ -1063,6 +1066,7 @@ void ShowCustomizerBox(
 				{ u"backgrounds"_q, u"Backgrounds"_q, std::nullopt },
 				{ u"messages"_q, u"Messages & Glass"_q, std::nullopt },
 				{ u"colors"_q, u"Colors & Presets"_q, std::nullopt },
+				{ u"fx"_q, u"FX & Anim"_q, std::nullopt },
 				{ u"notes"_q, u"Notes"_q, std::nullopt },
 				{ u"profiles"_q, u"Profiles"_q, std::nullopt },
 			},
@@ -1763,6 +1767,165 @@ void ShowCustomizerBox(
 								}
 							}));
 					}
+				}
+			}
+
+			// ================================================================
+			// TAB 4: TYPING / DELETING / SENDING VISUAL FX (Client-Side Only)
+			// ================================================================
+			else if (st->activeTab == u"fx"_q) {
+				auto &fx = Current().composeFx;
+				Ui::AddSubsectionTitle(host, rpl::single(u"Typing, Deleting & Send Animations"_q));
+				Ui::AddDividerText(
+					host,
+					rpl::single(u"Purely local visual effects inside xogram — never changes your message text or edits sent messages."_q));
+
+				const auto enableBtn = host->add(
+					object_ptr<Ui::SettingsButton>(
+						host,
+						rpl::single(u"Enable Client-Side Visual FX"_q),
+						st::settingsButtonNoIcon));
+				enableBtn->toggleOn(rpl::single(fx.enabled));
+				enableBtn->toggledChanges(
+				) | rpl::on_next([=](bool on) {
+					Current().composeFx.enabled = on;
+					refreshAll(false);
+					st->rebuildBody();
+				}, enableBtn->lifetime());
+
+				if (fx.enabled) {
+					Ui::AddSubsectionTitle(host, rpl::single(u"Visual Style Preset"_q));
+					const auto presetKey = QString::number(int(fx.preset));
+					host->add(object_ptr<ChipStrip>(
+						host,
+						std::vector<ChipItem>{
+							{ u"1"_q, u"Cyber Neon"_q, std::nullopt },
+							{ u"2"_q, u"Glitch"_q, std::nullopt },
+							{ u"3"_q, u"Anime Sakura"_q, std::nullopt },
+							{ u"4"_q, u"Matrix"_q, std::nullopt },
+							{ u"5"_q, u"Ember Fire"_q, std::nullopt },
+							{ u"6"_q, u"Liquid Glass"_q, std::nullopt },
+							{ u"0"_q, u"Off"_q, std::nullopt },
+						},
+						presetKey,
+						[=](QString id) {
+							Current().composeFx.preset = ComposeFxPreset(id.toInt());
+							refreshAll(false);
+							if (st->previewFx && st->preview) {
+								const auto r = st->preview->rect();
+								st->previewFx->triggerSend(
+									QPointF(r.width() * 0.62, r.height() - 28.0),
+									QRectF(r.width() * 0.25, r.height() - 36.0, r.width() * 0.42, 24.0));
+							}
+						},
+						true));
+
+					Ui::AddSubsectionTitle(host, rpl::single(u"Live Preview (Watch Top Box)"_q));
+					host->add(object_ptr<ChipStrip>(
+						host,
+						std::vector<ChipItem>{
+							{ u"type"_q, u"Test Typing"_q, std::nullopt },
+							{ u"del"_q, u"Test Backspace"_q, std::nullopt },
+							{ u"send"_q, u"Test Send Burst"_q, std::nullopt },
+						},
+						QString(),
+						[=](QString act) {
+							if (!st->previewFx || !st->preview) {
+								return;
+							}
+							const auto r = st->preview->rect();
+							if (act == u"type"_q) {
+								st->previewFx->triggerType(QPointF(r.width() * 0.45, r.height() - 26.0));
+							} else if (act == u"del"_q) {
+								st->previewFx->triggerDelete(QPointF(r.width() * 0.45, r.height() - 26.0));
+							} else if (act == u"send"_q) {
+								st->previewFx->triggerSend(
+									QPointF(r.width() * 0.62, r.height() - 28.0),
+									QRectF(r.width() * 0.25, r.height() - 36.0, r.width() * 0.42, 24.0));
+							}
+						},
+						false));
+
+					Ui::AddSubsectionTitle(host, rpl::single(u"Triggers"_q));
+					const auto typeBtn = host->add(
+						object_ptr<Ui::SettingsButton>(
+							host,
+							rpl::single(u"Animate Typing at Cursor"_q),
+							st::settingsButtonNoIcon));
+					typeBtn->toggleOn(rpl::single(fx.onType));
+					typeBtn->toggledChanges(
+					) | rpl::on_next([=](bool on) {
+						Current().composeFx.onType = on;
+						refreshAll(false);
+					}, typeBtn->lifetime());
+
+					const auto delBtn = host->add(
+						object_ptr<Ui::SettingsButton>(
+							host,
+							rpl::single(u"Animate Deleting / Backspace"_q),
+							st::settingsButtonNoIcon));
+					delBtn->toggleOn(rpl::single(fx.onDelete));
+					delBtn->toggledChanges(
+					) | rpl::on_next([=](bool on) {
+						Current().composeFx.onDelete = on;
+						refreshAll(false);
+					}, delBtn->lifetime());
+
+					const auto sendBtn = host->add(
+						object_ptr<Ui::SettingsButton>(
+							host,
+							rpl::single(u"Animate Message Send Burst"_q),
+							st::settingsButtonNoIcon));
+					sendBtn->toggleOn(rpl::single(fx.onSend));
+					sendBtn->toggledChanges(
+					) | rpl::on_next([=](bool on) {
+						Current().composeFx.onSend = on;
+						refreshAll(false);
+					}, sendBtn->lifetime());
+
+					Ui::AddSubsectionTitle(host, rpl::single(u"Backspace / Delete Effect"_q));
+					host->add(object_ptr<ChipStrip>(
+						host,
+						std::vector<ChipItem>{
+							{ u"1"_q, u"Shatter Shards"_q, std::nullopt },
+							{ u"2"_q, u"Glitch Tear"_q, std::nullopt },
+							{ u"3"_q, u"Smoke Puff"_q, std::nullopt },
+							{ u"0"_q, u"Match Preset"_q, std::nullopt },
+							{ u"4"_q, u"Off"_q, std::nullopt },
+						},
+						QString::number(int(fx.deleteStyle)),
+						[=](QString id) {
+							Current().composeFx.deleteStyle = DeleteFxStyle(id.toInt());
+							refreshAll(false);
+							if (st->previewFx && st->preview) {
+								const auto r = st->preview->rect();
+								st->previewFx->triggerDelete(QPointF(r.width() * 0.45, r.height() - 26.0));
+							}
+						},
+						true));
+
+					Ui::AddSubsectionTitle(host, rpl::single(u"Tuning"_q));
+					host->add(object_ptr<SliderRow>(
+						host, u"Particle Intensity"_q, 20, 100, fx.intensity,
+						[](int v) { return u"%1%"_q.arg(v); },
+						[=](int v) { Current().composeFx.intensity = v; refreshAll(false); }));
+
+					host->add(object_ptr<SliderRow>(
+						host, u"Animation Speed"_q, 50, 200, fx.speed,
+						[](int v) { return u"%1%"_q.arg(v); },
+						[=](int v) { Current().composeFx.speed = v; refreshAll(false); }));
+
+					const auto accentBtn = host->add(
+						object_ptr<Ui::SettingsButton>(
+							host,
+							rpl::single(u"Sync Effect Color with Theme Accent"_q),
+							st::settingsButtonNoIcon));
+					accentBtn->toggleOn(rpl::single(fx.useAccentColor));
+					accentBtn->toggledChanges(
+					) | rpl::on_next([=](bool on) {
+						Current().composeFx.useAccentColor = on;
+						refreshAll(false);
+					}, accentBtn->lifetime());
 				}
 			}
 

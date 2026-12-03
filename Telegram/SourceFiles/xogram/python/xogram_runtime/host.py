@@ -580,3 +580,31 @@ def settings_click(plugin_id: str, path: list):
 @_safe()
 def alert_callback(callback, kind: str, index: int):
     callback(kind, index)
+
+
+@_safe(default=False)
+def is_plugin_enabled(plugin_id: str) -> bool:
+    info = manager.plugins.get(plugin_id)
+    return bool(info is not None and info.enabled and info.loaded)
+
+
+@_safe(default=None)
+def settings_get(plugin_id: str, key: str, default=None):
+    inst = manager.instance(plugin_id)
+    if inst is not None:
+        return inst.get_setting(key, default)
+    return default
+
+
+@_safe(default=None)
+def plugin_call(plugin_id: str, method: str, args: list):
+    info = manager.plugins.get(plugin_id)
+    if info is None or not info.enabled or not info.loaded:
+        return None
+    inst = manager.instance(plugin_id)
+    if inst is None:
+        return None
+    fn = getattr(inst, method, None)
+    if not callable(fn):
+        return None
+    return fn(*list(args))

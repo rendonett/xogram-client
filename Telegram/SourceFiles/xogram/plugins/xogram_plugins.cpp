@@ -140,6 +140,7 @@ struct State {
 	std::vector<PendingFile> pendingFiles;
 	base::flat_set<not_null<Main::Session*>> watchedSessions;
 	rpl::event_stream<> catalogChanged;
+	rpl::event_stream<> pluginsStateChanged;
 };
 
 State &S() {
@@ -1291,6 +1292,7 @@ void LoadPlugins() {
 			LogError("load_plugins", e);
 		}
 	}
+	details::NotifyPluginsStateChanged();
 	// The catalog is checked a minute after the start and every six hours,
 	// so installed plugins get their updates (if that is switched on).
 	// Never destroyed: it lives as long as the app.
@@ -1642,17 +1644,34 @@ std::vector<PluginEntry> ListPlugins() {
 	return result;
 }
 
-bool SetEnabled(const QString &id, bool enabled) {
+bool IsPluginEnabled(const QString &id) {
 	if (!S().running) {
 		return false;
 	}
 	py::gil_scoped_acquire gil;
 	try {
-		return CallHost("set_enabled", id.toStdString(), enabled).cast<bool>();
+		return CallHost("is_plugin_enabled", id.toStdString()).cast<bool>();
 	} catch (const std::exception &e) {
-		LogError("set_enabled", e);
+		LogError("is_plugin_enabled", e);
 	}
 	return false;
+}
+
+bool SetEnabled(const QString &id, bool enabled) {
+	if (!S().running) {
+		return false;
+	}
+	auto ok = false;
+	{
+		py::gil_scoped_acquire gil;
+		try {
+			ok = CallHost("set_enabled", id.toStdString(), enabled).cast<bool>();
+		} catch (const std::exception &e) {
+			LogError("set_enabled", e);
+		}
+	}
+	NotifyPluginsStateChanged();
+	return ok;
 }
 
 void SetGuarded(const QString &id, bool guarded) {
@@ -1671,13 +1690,18 @@ QVariantMap InstallPlugin(const QString &path) {
 	if (!S().running) {
 		return { { u"ok"_q, false }, { u"error"_q, u"Plugins are not running"_q } };
 	}
-	py::gil_scoped_acquire gil;
-	try {
-		return ToVariant(CallHost("install", path.toStdString())).toMap();
-	} catch (const std::exception &e) {
-		LogError("install", e);
-		return { { u"ok"_q, false }, { u"error"_q, QString::fromUtf8(e.what()) } };
+	auto result = QVariantMap();
+	{
+		py::gil_scoped_acquire gil;
+		try {
+			result = ToVariant(CallHost("install", path.toStdString())).toMap();
+		} catch (const std::exception &e) {
+			LogError("install", e);
+			return { { u"ok"_q, false }, { u"error"_q, QString::fromUtf8(e.what()) } };
+		}
 	}
+	NotifyPluginsStateChanged();
+	return result;
 }
 
 QVariantMap CatalogState() {
@@ -1815,12 +1839,15 @@ void UninstallPlugin(const QString &id) {
 	if (!S().running) {
 		return;
 	}
-	py::gil_scoped_acquire gil;
-	try {
-		CallHost("uninstall", id.toStdString());
-	} catch (const std::exception &e) {
-		LogError("uninstall", e);
+	{
+		py::gil_scoped_acquire gil;
+		try {
+			CallHost("uninstall", id.toStdString());
+		} catch (const std::exception &e) {
+			LogError("uninstall", e);
+		}
 	}
+	NotifyPluginsStateChanged();
 }
 
 QVariantList DescribeSettings(const QString &id, const std::vector<int> &path) {
@@ -1836,16 +1863,69 @@ QVariantList DescribeSettings(const QString &id, const std::vector<int> &path) {
 	return {};
 }
 
+QVariant GetSetting(const QString &id, const QString &key, const QVariant &fallback) {
+	if (!S().running) {
+		return fallback;
+	}
+	py::gil_scoped_acquire gil;
+	try {
+		const auto val = ToVariant(CallHost(
+			"settings_get",
+			id.toStdString(),
+			key.toStdString(),
+			FromVariant(fallback)));
+		return val.isValid() ? val : fallback;
+	} catch (const std::exception &e) {
+		LogError("settings_get", e);
+	}
+	return fallback;
+}
+
 void SetSetting(const QString &id, const QString &key, const QVariant &value) {
 	if (!S().running) {
 		return;
 	}
+	{
+		py::gil_scoped_acquire gil;
+		try {
+			CallHost("settings_set", id.toStdString(), key.toStdString(), FromVariant(value));
+		} catch (const std::exception &e) {
+			LogError("settings_set", e);
+		}
+	}
+	NotifyPluginsStateChanged();
+}
+
+QVariant CallPluginMethod(
+		const QString &id,
+		const QString &method,
+		const QVariantList &args) {
+	if (!S().running) {
+		return {};
+	}
 	py::gil_scoped_acquire gil;
 	try {
-		CallHost("settings_set", id.toStdString(), key.toStdString(), FromVariant(value));
+		auto pyArgs = py::list();
+		for (const auto &a : args) {
+			pyArgs.append(FromVariant(a));
+		}
+		return ToVariant(CallHost(
+			"plugin_call",
+			id.toStdString(),
+			method.toStdString(),
+			pyArgs));
 	} catch (const std::exception &e) {
-		LogError("settings_set", e);
+		LogError("plugin_call", e);
 	}
+	return {};
+}
+
+rpl::producer<> PluginsStateChanges() {
+	return S().pluginsStateChanged.events();
+}
+
+void NotifyPluginsStateChanged() {
+	S().pluginsStateChanged.fire({});
 }
 
 void ClickSetting(const QString &id, const std::vector<int> &path) {
@@ -1884,13 +1964,17 @@ bool ReloadPlugin(const QString &id) {
 	if (!S().running) {
 		return false;
 	}
-	py::gil_scoped_acquire gil;
-	try {
-		return CallHost("reload", id.toStdString()).cast<bool>();
-	} catch (const std::exception &e) {
-		LogError("reload", e);
+	auto ok = false;
+	{
+		py::gil_scoped_acquire gil;
+		try {
+			ok = CallHost("reload", id.toStdString()).cast<bool>();
+		} catch (const std::exception &e) {
+			LogError("reload", e);
+		}
 	}
-	return false;
+	NotifyPluginsStateChanged();
+	return ok;
 }
 
 QString RunConsole(const QString &code) {

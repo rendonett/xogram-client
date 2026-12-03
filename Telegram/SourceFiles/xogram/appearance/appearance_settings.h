@@ -187,6 +187,36 @@ struct ProfileAutomation {
 	bool streamerHideAvatars = true;
 };
 
+enum class ComposeFxPreset : int {
+	Off = 0,
+	CyberNeon = 1,
+	Glitch = 2,
+	AnimeSakura = 3,
+	Matrix = 4,
+	Ember = 5,
+	LiquidGlass = 6,
+};
+
+enum class DeleteFxStyle : int {
+	MatchPreset = 0,
+	Shatter = 1,
+	GlitchTear = 2,
+	SmokePuff = 3,
+	Off = 4,
+};
+
+struct ComposeFxConfig {
+	bool enabled = true;
+	ComposeFxPreset preset = ComposeFxPreset::CyberNeon;
+	bool onType = true;
+	bool onDelete = true;
+	bool onSend = true;
+	DeleteFxStyle deleteStyle = DeleteFxStyle::Shatter;
+	int intensity = 65; // 20..100
+	int speed = 100;    // 50..200
+	bool useAccentColor = true;
+};
+
 struct Settings {
 	BackgroundConfig globalBackground;
 	std::map<QString, BackgroundConfig> threadBackgrounds;
@@ -195,6 +225,7 @@ struct Settings {
 	PaletteConfig palette;
 	NotesAppearance notes;
 	ProfileAutomation automation;
+	ComposeFxConfig composeFx;
 };
 
 struct ThemePreset {
