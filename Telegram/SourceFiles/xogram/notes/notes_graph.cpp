@@ -313,10 +313,13 @@ void GraphView::fit() {
 		return;
 	}
 	_center = bounds.center();
-	const auto top = Px(48);
+	auto top = Px(48);
+	for (const auto &pill : _pills) {
+		top = std::max(top, pill.rect.bottom() + Px(14));
+	}
 	const auto zoom = std::min(
 		width() / bounds.width(),
-		(height() - top) / bounds.height());
+		std::max(1, height() - top) / bounds.height());
 	_zoom = std::clamp(zoom, kMinZoom, 1.6 * style::Scale() / 100.);
 	_center.setY(_center.y() - top / (2. * _zoom));
 }

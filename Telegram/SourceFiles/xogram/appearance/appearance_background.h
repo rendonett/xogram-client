@@ -69,8 +69,16 @@ private:
 	QRect clip,
 	bool paused);
 
+// Paints the cached preset/palette chat backdrop (used when no custom image/video
+// is set and custom palette is enabled — shared 1:1 with LivePreviewWidget!).
+[[nodiscard]] bool PaintPresetBackdrop(
+	QPainter &p,
+	const PaletteConfig &pal,
+	QSize fill,
+	QRect clip);
+
 // Returns a cached blurred backdrop for glass surfaces (bubbles & notes).
-// Returns null pixmap if no custom wallpaper is active for `key`.
+// Falls back to the preset backdrop when palette is enabled without custom media.
 [[nodiscard]] QPixmap GlassBackdropFor(
 	const ThreadKey &key,
 	QSize fill,
@@ -81,6 +89,11 @@ private:
 	const BackgroundConfig &cfg,
 	QSize fill,
 	int blurStrength);
+
+// Preset-based 1/4-res glass backdrop (when no image/video wallpaper is set).
+[[nodiscard]] QPixmap GlassBackdropForPreset(
+	const PaletteConfig &pal,
+	QSize fill);
 
 // Releases cached decoders/pixmaps (called on app shutdown or cache reset).
 void ClearBackgroundCache();

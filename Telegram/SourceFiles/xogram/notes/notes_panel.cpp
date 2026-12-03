@@ -3990,21 +3990,24 @@ void Panel::updateGeometries() {
 		_ai->raise();
 	}
 	const auto contentWidth = std::max(width() - contentX - aiWidth, 0);
-	if (_graph && !_graph->isHidden()) {
+	const auto graphShown = _graph && !_graph->isHidden();
+	const auto tasksShown = _tasks && !_tasks->isHidden();
+	const auto overlayShown = graphShown || tasksShown;
+	if (graphShown) {
 		_graph->setGeometry(contentX, header, contentWidth, height() - header);
 		_graph->raise();
 		if (aiShown) {
 			_ai->raise();
 		}
 	}
-	if (_tasks && !_tasks->isHidden()) {
+	if (tasksShown) {
 		_tasks->setGeometry(contentX, header, contentWidth, height() - header);
 		_tasks->raise();
 		if (aiShown) {
 			_ai->raise();
 		}
 	}
-	const auto tabsShown = !Current().tabs.isEmpty();
+	const auto tabsShown = !overlayShown && !Current().tabs.isEmpty();
 	_tabs->setVisible(tabsShown);
 	auto top = header;
 	if (tabsShown) {
@@ -4026,7 +4029,7 @@ void Panel::updateGeometries() {
 	const auto textLeft = innerLeft + side;
 	const auto textWidth = innerWidth - 2 * side;
 
-	const auto opened = !_current.isEmpty();
+	const auto opened = !overlayShown && !_current.isEmpty();
 	const auto toolbar = opened && Current().toolbar;
 	_toolbar->setVisible(toolbar);
 	if (toolbar) {
@@ -4088,9 +4091,9 @@ void Panel::updateGeometries() {
 		_canvasView->raise();
 	}
 
-	_emptyNote->setVisible(!opened);
-	_emptyFolder->setVisible(!opened);
-	if (!opened) {
+	_emptyNote->setVisible(!overlayShown && !opened);
+	_emptyFolder->setVisible(!overlayShown && !opened);
+	if (!overlayShown && !opened) {
 		const auto both = _emptyNote->width()
 			+ st::notesPillSkip
 			+ _emptyFolder->width();

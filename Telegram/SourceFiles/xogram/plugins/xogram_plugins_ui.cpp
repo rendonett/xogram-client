@@ -1249,7 +1249,37 @@ void BundledLibraryBox(
 	list->actions() | rpl::on_next(installOne, list->lifetime());
 	list->clicks() | rpl::on_next(installOne, list->lifetime());
 
-	box->addLeftButton(rpl::single(u"Install Starter Pack"_q), [=] {
+	box->addLeftButton(rpl::single(u"Install All (%1)"_q.arg(bundled->size())), [=] {
+		static const auto kDefaultOff = QSet<QString>{
+			u"xogram_fake_stars"_q,
+			u"xogram_fake_nft_gifts"_q,
+			u"xogram_fake_badges"_q,
+			u"xogram_auto_capitalize"_q,
+		};
+		auto installedIds = QSet<QString>();
+		for (const auto &p : ListPlugins()) {
+			installedIds.insert(p.id);
+		}
+		int count = 0;
+		for (const auto &item : *bundled) {
+			if (!installedIds.contains(item.id)) {
+				if (InstallPlugin(item.path)[u"ok"_q].toBool()) {
+					if (kDefaultOff.contains(item.id)) {
+						SetEnabled(item.id, false);
+					}
+					++count;
+				}
+			}
+		}
+		ShowToast(count > 0
+			? u"Installed %1 bundled plugins!"_q.arg(count)
+			: u"All bundled plugins are already installed."_q);
+		(*rebuild)();
+		if (onChanged) {
+			onChanged();
+		}
+	});
+	box->addButton(rpl::single(u"Starter Pack"_q), [=] {
 		static const auto kStarter = QSet<QString>{
 			u"anim_typewriter.plugin"_q,
 			u"anim_glitch_send.plugin"_q,
@@ -1324,15 +1354,23 @@ void PluginsBox(
 	const auto search = content->add(object_ptr<Xogram::Cards::SearchField>(
 		content,
 		u"Search installed plugins"_q));
+	const auto stateChips = content->add(object_ptr<Xogram::Cards::Chips>(
+		content,
+		std::vector<QString>{ u"All"_q, u"Enabled"_q, u"Disabled"_q },
+		0));
 	const auto list = content->add(object_ptr<Xogram::Cards::CardList>(content));
 	list->setEmptyText(bundledCount > 0
-		? u"No plugins installed yet. Open Bundled Plugin Library above to browse %1 built-in plugins with 1-click install!"_q.arg(bundledCount)
+		? u"No plugins match. Open Bundled Plugin Library above to browse %1 built-in plugins!"_q.arg(bundledCount)
 		: u"No plugins yet. Open a .plugin file from any chat, "
 			"install one from a file or pick one in the catalog."_q);
 	*rebuild = [=] {
 		const auto query = search->text().trimmed();
+		const auto filter = stateChips->chosen();
 		auto cards = std::vector<Xogram::Cards::Card>();
 		for (const auto &plugin : ListPlugins()) {
+			if ((filter == 1 && !plugin.enabled) || (filter == 2 && plugin.enabled)) {
+				continue;
+			}
 			if (!query.isEmpty()
 				&& !plugin.name.contains(query, Qt::CaseInsensitive)
 				&& !plugin.description.contains(query, Qt::CaseInsensitive)
@@ -1370,6 +1408,9 @@ void PluginsBox(
 	};
 	(*rebuild)();
 	search->changes() | rpl::on_next([=] {
+		(*rebuild)();
+	}, list->lifetime());
+	stateChips->chosenChanges() | rpl::on_next([=] {
 		(*rebuild)();
 	}, list->lifetime());
 	list->toggles() | rpl::on_next([=](std::pair<QString, bool> toggle) {

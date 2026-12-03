@@ -96,6 +96,7 @@ struct BubbleSettings {
 
 enum class ThemeElement {
 	WindowBg,
+	ChatBg,
 	ChatListBg,
 	ChatListSelected,
 	FolderRailBg,
@@ -116,6 +117,7 @@ enum class ThemeElement {
 	ButtonBg,
 	DangerFg,
 	PopupBg,
+	Scrollbar,
 	Divider,
 	NotesBg,
 	NotesAccent,
@@ -128,6 +130,7 @@ struct PaletteConfig {
 	bool dark = true;
 
 	QColor windowBg = QColor(0x16, 0x1b, 0x24);
+	QColor chatBg = QColor(0x0f, 0x14, 0x1d);
 	QColor chatListBg = QColor(0x12, 0x16, 0x1e);
 	QColor chatListSelected = QColor(0x25, 0x3b, 0x5c);
 	QColor folderRailBg = QColor(0x0d, 0x10, 0x17);
@@ -148,6 +151,7 @@ struct PaletteConfig {
 	QColor buttonBg = QColor(0x3a, 0x86, 0xe8);
 	QColor dangerFg = QColor(0xef, 0x5b, 0x5b);
 	QColor popupBg = QColor(0x18, 0x1e, 0x2a);
+	QColor scrollbar = QColor(0x7c, 0x96, 0xb8);
 	QColor divider = QColor(0x28, 0x32, 0x44);
 	QColor notesBg = QColor(0x16, 0x1b, 0x24);
 	QColor notesAccent = QColor(0x4f, 0xa8, 0xff);
@@ -207,8 +211,30 @@ void ApplyLivePalette();
 void ApplyLivePaletteDebounced();
 [[nodiscard]] QByteArray CompilePaletteBytes(const PaletteConfig &p);
 
+struct VisualProfile {
+	QString id;
+	QString name;
+	QString createdAt;
+	QString presetName;
+	bool hasWallpaper = false;
+};
+
 [[nodiscard]] QString ElementName(ThemeElement el);
 [[nodiscard]] bool ExportThemeFile(const QString &path, QString *error = nullptr);
 [[nodiscard]] bool ImportThemeFile(const QString &path, QString *error = nullptr);
+
+// Named visual profiles (palette + bubbles + notes + bundled wallpaper),
+// plus self-contained .xoprofile archive export/import.
+[[nodiscard]] std::vector<VisualProfile> ListProfiles();
+[[nodiscard]] bool SaveProfile(const QString &name, QString *error = nullptr);
+[[nodiscard]] bool ApplyProfile(const QString &id, QString *error = nullptr);
+[[nodiscard]] bool DeleteProfile(const QString &id);
+[[nodiscard]] bool ExportProfileArchive(
+	const QString &id,
+	const QString &destPath,
+	QString *error = nullptr);
+[[nodiscard]] bool ImportProfileArchive(
+	const QString &archivePath,
+	QString *error = nullptr);
 
 } // namespace Xogram::Appearance

@@ -9,13 +9,18 @@
 #include "window/themes/window_theme.h"
 
 #include <QtCore/QCryptographicHash>
+#include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QProcess>
+#include <QtCore/QRegularExpression>
 #include <QtCore/QSaveFile>
+#include <QtCore/QStandardPaths>
+#include <QtCore/QTemporaryDir>
 
 #include <algorithm>
 #include <cmath>
@@ -49,6 +54,10 @@ State &S() {
 
 [[nodiscard]] QString BackgroundsDir() {
 	return StorageDir() + u"/backgrounds"_q;
+}
+
+[[nodiscard]] QString ProfilesDir() {
+	return StorageDir() + u"/profiles"_q;
 }
 
 [[nodiscard]] QString ColorToHex(const QColor &c) {
@@ -198,6 +207,7 @@ State &S() {
 	o[u"activePreset"_q] = p.activePreset;
 	o[u"dark"_q] = p.dark;
 	o[u"windowBg"_q] = ColorToHex(p.windowBg);
+	o[u"chatBg"_q] = ColorToHex(p.chatBg);
 	o[u"chatListBg"_q] = ColorToHex(p.chatListBg);
 	o[u"chatListSelected"_q] = ColorToHex(p.chatListSelected);
 	o[u"folderRailBg"_q] = ColorToHex(p.folderRailBg);
@@ -218,6 +228,7 @@ State &S() {
 	o[u"buttonBg"_q] = ColorToHex(p.buttonBg);
 	o[u"dangerFg"_q] = ColorToHex(p.dangerFg);
 	o[u"popupBg"_q] = ColorToHex(p.popupBg);
+	o[u"scrollbar"_q] = ColorToHex(p.scrollbar);
 	o[u"divider"_q] = ColorToHex(p.divider);
 	o[u"notesBg"_q] = ColorToHex(p.notesBg);
 	o[u"notesAccent"_q] = ColorToHex(p.notesAccent);
@@ -230,6 +241,7 @@ State &S() {
 	p.activePreset = o[u"activePreset"_q].toString(u"Default"_q);
 	p.dark = o[u"dark"_q].toBool(true);
 	p.windowBg = ColorFromHex(o[u"windowBg"_q].toString(), p.windowBg);
+	p.chatBg = ColorFromHex(o[u"chatBg"_q].toString(), Mix(p.windowBg, p.dark ? Qt::black : Qt::white, p.dark ? 0.28 : 0.08));
 	p.chatListBg = ColorFromHex(o[u"chatListBg"_q].toString(), p.chatListBg);
 	p.chatListSelected = ColorFromHex(o[u"chatListSelected"_q].toString(), p.chatListSelected);
 	p.folderRailBg = ColorFromHex(o[u"folderRailBg"_q].toString(), Mix(p.chatListBg, Qt::black, p.dark ? 0.2 : 0.04));
@@ -250,6 +262,7 @@ State &S() {
 	p.buttonBg = ColorFromHex(o[u"buttonBg"_q].toString(), p.buttonBg);
 	p.dangerFg = ColorFromHex(o[u"dangerFg"_q].toString(), p.dangerFg);
 	p.popupBg = ColorFromHex(o[u"popupBg"_q].toString(), p.windowBg);
+	p.scrollbar = ColorFromHex(o[u"scrollbar"_q].toString(), Mix(p.secondaryText, p.accent, 0.35));
 	p.divider = ColorFromHex(o[u"divider"_q].toString(), p.divider);
 	p.notesBg = ColorFromHex(o[u"notesBg"_q].toString(), p.notesBg);
 	p.notesAccent = ColorFromHex(o[u"notesAccent"_q].toString(), p.notesAccent);
@@ -433,6 +446,7 @@ BubbleSettings::BubbleSettings() {
 QColor PaletteConfig::colorOf(ThemeElement el) const {
 	switch (el) {
 	case ThemeElement::WindowBg: return windowBg;
+	case ThemeElement::ChatBg: return chatBg;
 	case ThemeElement::ChatListBg: return chatListBg;
 	case ThemeElement::ChatListSelected: return chatListSelected;
 	case ThemeElement::FolderRailBg: return folderRailBg;
@@ -453,6 +467,7 @@ QColor PaletteConfig::colorOf(ThemeElement el) const {
 	case ThemeElement::ButtonBg: return buttonBg;
 	case ThemeElement::DangerFg: return dangerFg;
 	case ThemeElement::PopupBg: return popupBg;
+	case ThemeElement::Scrollbar: return scrollbar;
 	case ThemeElement::Divider: return divider;
 	case ThemeElement::NotesBg: return notesBg;
 	case ThemeElement::NotesAccent: return notesAccent;
@@ -464,6 +479,7 @@ QColor PaletteConfig::colorOf(ThemeElement el) const {
 void PaletteConfig::setColorOf(ThemeElement el, const QColor &c) {
 	switch (el) {
 	case ThemeElement::WindowBg: windowBg = c; break;
+	case ThemeElement::ChatBg: chatBg = c; break;
 	case ThemeElement::ChatListBg: chatListBg = c; break;
 	case ThemeElement::ChatListSelected: chatListSelected = c; break;
 	case ThemeElement::FolderRailBg: folderRailBg = c; break;
@@ -484,6 +500,7 @@ void PaletteConfig::setColorOf(ThemeElement el, const QColor &c) {
 	case ThemeElement::ButtonBg: buttonBg = c; break;
 	case ThemeElement::DangerFg: dangerFg = c; break;
 	case ThemeElement::PopupBg: popupBg = c; break;
+	case ThemeElement::Scrollbar: scrollbar = c; break;
 	case ThemeElement::Divider: divider = c; break;
 	case ThemeElement::NotesBg: notesBg = c; break;
 	case ThemeElement::NotesAccent: notesAccent = c; break;
@@ -653,6 +670,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.activePreset = p.id;
 			p.palette.dark = true;
 			p.palette.windowBg = QColor(0x10, 0x15, 0x1f);
+			p.palette.chatBg = QColor(0x0b, 0x10, 0x1a);
 			p.palette.chatListBg = QColor(0x0d, 0x11, 0x19);
 			p.palette.chatListSelected = QColor(0x1e, 0x35, 0x56);
 			p.palette.folderRailBg = QColor(0x09, 0x0c, 0x12);
@@ -673,6 +691,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.buttonBg = QColor(0x3a, 0x94, 0xf2);
 			p.palette.dangerFg = QColor(0xff, 0x62, 0x62);
 			p.palette.popupBg = QColor(0x13, 0x1a, 0x26);
+			p.palette.scrollbar = QColor(0x52, 0xb2, 0xff);
 			p.palette.divider = QColor(0x24, 0x31, 0x46);
 			p.palette.notesBg = QColor(0x12, 0x18, 0x24);
 			p.palette.notesAccent = QColor(0x52, 0xb2, 0xff);
@@ -717,6 +736,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.activePreset = p.id;
 			p.palette.dark = false;
 			p.palette.windowBg = QColor(0xf4, 0xf7, 0xfc);
+			p.palette.chatBg = QColor(0xe6, 0xee, 0xf9);
 			p.palette.chatListBg = QColor(0xec, 0xf1, 0xf8);
 			p.palette.chatListSelected = QColor(0xd2, 0xe4, 0xfc);
 			p.palette.folderRailBg = QColor(0xe4, 0xeb, 0xf5);
@@ -737,6 +757,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.buttonBg = QColor(0x25, 0x7c, 0xf4);
 			p.palette.dangerFg = QColor(0xd9, 0x3b, 0x3b);
 			p.palette.popupBg = QColor(0xff, 0xff, 0xff);
+			p.palette.scrollbar = QColor(0x7c, 0x93, 0xb5);
 			p.palette.divider = QColor(0xd7, 0xe1, 0xee);
 			p.palette.notesBg = QColor(0xf6, 0xf9, 0xff);
 			p.palette.notesAccent = QColor(0x25, 0x7c, 0xf4);
@@ -780,6 +801,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.activePreset = p.id;
 			p.palette.dark = true;
 			p.palette.windowBg = QColor(0x0d, 0x0e, 0x11);
+			p.palette.chatBg = QColor(0x08, 0x09, 0x0c);
 			p.palette.chatListBg = QColor(0x0a, 0x0b, 0x0d);
 			p.palette.chatListSelected = QColor(0x22, 0x25, 0x2c);
 			p.palette.folderRailBg = QColor(0x06, 0x07, 0x09);
@@ -800,6 +822,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.buttonBg = QColor(0x46, 0x4d, 0x5c);
 			p.palette.dangerFg = QColor(0xf0, 0x62, 0x62);
 			p.palette.popupBg = QColor(0x12, 0x13, 0x18);
+			p.palette.scrollbar = QColor(0x9a, 0xa5, 0xb8);
 			p.palette.divider = QColor(0x23, 0x26, 0x2e);
 			p.palette.notesBg = QColor(0x0f, 0x10, 0x14);
 			p.palette.notesAccent = QColor(0xc8, 0xd2, 0xe2);
@@ -842,6 +865,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.activePreset = p.id;
 			p.palette.dark = true;
 			p.palette.windowBg = QColor(0x0c, 0x0a, 0x18);
+			p.palette.chatBg = QColor(0x07, 0x05, 0x12);
 			p.palette.chatListBg = QColor(0x09, 0x07, 0x13);
 			p.palette.chatListSelected = QColor(0x28, 0x16, 0x45);
 			p.palette.folderRailBg = QColor(0x06, 0x05, 0x0e);
@@ -862,6 +886,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.buttonBg = QColor(0xc8, 0x2e, 0xff);
 			p.palette.dangerFg = QColor(0xff, 0x4d, 0x88);
 			p.palette.popupBg = QColor(0x12, 0x0e, 0x24);
+			p.palette.scrollbar = QColor(0x00, 0xe5, 0xff);
 			p.palette.divider = QColor(0x2e, 0x21, 0x4f);
 			p.palette.notesBg = QColor(0x0e, 0x0b, 0x1c);
 			p.palette.notesAccent = QColor(0x00, 0xe5, 0xff);
@@ -904,6 +929,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.activePreset = p.id;
 			p.palette.dark = true;
 			p.palette.windowBg = QColor(0x19, 0x14, 0x10);
+			p.palette.chatBg = QColor(0x12, 0x0e, 0x0b);
 			p.palette.chatListBg = QColor(0x14, 0x10, 0x0d);
 			p.palette.chatListSelected = QColor(0x3a, 0x28, 0x19);
 			p.palette.folderRailBg = QColor(0x0f, 0x0c, 0x0a);
@@ -924,6 +950,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.buttonBg = QColor(0xd9, 0x85, 0x29);
 			p.palette.dangerFg = QColor(0xf2, 0x5f, 0x5c);
 			p.palette.popupBg = QColor(0x1f, 0x19, 0x14);
+			p.palette.scrollbar = QColor(0xf5, 0xa6, 0x42);
 			p.palette.divider = QColor(0x36, 0x2b, 0x22);
 			p.palette.notesBg = QColor(0x1b, 0x15, 0x11);
 			p.palette.notesAccent = QColor(0xf5, 0xa6, 0x42);
@@ -968,6 +995,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.activePreset = p.id;
 			p.palette.dark = true;
 			p.palette.windowBg = QColor(0x04, 0x05, 0x07);
+			p.palette.chatBg = QColor(0x01, 0x02, 0x03);
 			p.palette.chatListBg = QColor(0x02, 0x03, 0x04);
 			p.palette.chatListSelected = QColor(0x10, 0x2e, 0x26);
 			p.palette.folderRailBg = QColor(0x00, 0x00, 0x00);
@@ -988,6 +1016,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.buttonBg = QColor(0x1f, 0xa8, 0x7a);
 			p.palette.dangerFg = QColor(0xff, 0x5c, 0x5c);
 			p.palette.popupBg = QColor(0x09, 0x0b, 0x0e);
+			p.palette.scrollbar = QColor(0x2d, 0xd4, 0x9b);
 			p.palette.divider = QColor(0x18, 0x22, 0x20);
 			p.palette.notesBg = QColor(0x05, 0x07, 0x08);
 			p.palette.notesAccent = QColor(0x2d, 0xd4, 0x9b);
@@ -1031,6 +1060,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.activePreset = p.id;
 			p.palette.dark = true;
 			p.palette.windowBg = QColor(0x19, 0x13, 0x1d);
+			p.palette.chatBg = QColor(0x13, 0x0d, 0x17);
 			p.palette.chatListBg = QColor(0x14, 0x0f, 0x18);
 			p.palette.chatListSelected = QColor(0x42, 0x23, 0x3c);
 			p.palette.folderRailBg = QColor(0x0f, 0x0b, 0x13);
@@ -1051,6 +1081,7 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			p.palette.buttonBg = QColor(0xe6, 0x55, 0x9c);
 			p.palette.dangerFg = QColor(0xff, 0x59, 0x73);
 			p.palette.popupBg = QColor(0x20, 0x17, 0x26);
+			p.palette.scrollbar = QColor(0xff, 0x7a, 0xb8);
 			p.palette.divider = QColor(0x3a, 0x2a, 0x42);
 			p.palette.notesBg = QColor(0x1b, 0x14, 0x20);
 			p.palette.notesAccent = QColor(0xff, 0x7a, 0xb8);
@@ -1363,11 +1394,15 @@ QByteArray CompilePaletteBytes(const PaletteConfig &p) {
 	set("radialFg", btnFg);
 	set("radialBg", WithAlpha(black, 0x66));
 
-	// Scrollbars
-	set("scrollBarBg", WithAlpha(p.primaryText, 0x44));
-	set("scrollBarBgOver", WithAlpha(p.primaryText, 0x66));
-	set("scrollBg", WithAlpha(p.primaryText, 0x10));
-	set("scrollBgOver", WithAlpha(p.primaryText, 0x18));
+	// Scrollbars (global + chat history scrollbar — overrides default green #517c41!)
+	set("scrollBarBg", WithAlpha(p.scrollbar, 0x78));
+	set("scrollBarBgOver", WithAlpha(p.scrollbar, 0xbe));
+	set("scrollBg", WithAlpha(p.scrollbar, 0x18));
+	set("scrollBgOver", WithAlpha(p.scrollbar, 0x2e));
+	set("historyScrollBarBg", WithAlpha(p.scrollbar, 0x82));
+	set("historyScrollBarBgOver", WithAlpha(p.scrollbar, 0xc8));
+	set("historyScrollBg", WithAlpha(p.scrollbar, 0x1c));
+	set("historyScrollBgOver", WithAlpha(p.scrollbar, 0x34));
 
 	return lines.join('\n').toUtf8();
 }
@@ -1384,6 +1419,7 @@ void ApplyLivePalette() {
 QString ElementName(ThemeElement el) {
 	switch (el) {
 	case ThemeElement::WindowBg: return u"Window Background"_q;
+	case ThemeElement::ChatBg: return u"Chat Background"_q;
 	case ThemeElement::ChatListBg: return u"Chat List"_q;
 	case ThemeElement::ChatListSelected: return u"Active Chat"_q;
 	case ThemeElement::FolderRailBg: return u"Folder Rail"_q;
@@ -1404,6 +1440,7 @@ QString ElementName(ThemeElement el) {
 	case ThemeElement::ButtonBg: return u"Action Buttons"_q;
 	case ThemeElement::DangerFg: return u"Danger / Warnings"_q;
 	case ThemeElement::PopupBg: return u"Menus & Emoji Panel"_q;
+	case ThemeElement::Scrollbar: return u"Scrollbar / Slider"_q;
 	case ThemeElement::Divider: return u"Borders & Dividers"_q;
 	case ThemeElement::NotesBg: return u"Notes Surface"_q;
 	case ThemeElement::NotesAccent: return u"Notes Accent"_q;
@@ -1455,6 +1492,249 @@ bool ImportThemeFile(const QString &path, QString *error) {
 	SaveNow();
 	S().changes.fire({});
 	return true;
+}
+
+std::vector<VisualProfile> ListProfiles() {
+	auto list = std::vector<VisualProfile>();
+	const auto dir = QDir(ProfilesDir());
+	if (!dir.exists()) {
+		return list;
+	}
+	const auto entries = dir.entryInfoList(
+		QDir::Dirs | QDir::NoDotAndDotDot,
+		QDir::Time);
+	for (const auto &entry : entries) {
+		QFile f(entry.absoluteFilePath() + u"/profile.json"_q);
+		if (!f.open(QIODevice::ReadOnly)) {
+			continue;
+		}
+		const auto doc = QJsonDocument::fromJson(f.readAll());
+		if (!doc.isObject()) {
+			continue;
+		}
+		const auto obj = doc.object();
+		const auto meta = obj[u"meta"_q].toObject();
+		VisualProfile p;
+		p.id = entry.fileName();
+		p.name = meta[u"name"_q].toString(p.id);
+		p.createdAt = meta[u"createdAt"_q].toString();
+		p.presetName = obj[u"palette"_q].toObject()[u"activePreset"_q].toString(u"Custom"_q);
+		p.hasWallpaper = !meta[u"wallpaperFile"_q].toString().isEmpty();
+		list.push_back(std::move(p));
+	}
+	return list;
+}
+
+bool SaveProfile(const QString &name, QString *error) {
+	const auto cleanName = name.trimmed();
+	if (cleanName.isEmpty()) {
+		if (error) {
+			*error = u"Profile name cannot be empty."_q;
+		}
+		return false;
+	}
+	auto slug = cleanName.toLower();
+	slug.replace(QRegularExpression(u"[^a-z0-9_-]+"_q), u"-"_q);
+	slug.remove(QRegularExpression(u"^-+|-+$"_q));
+	if (slug.isEmpty()) {
+		slug = u"profile"_q;
+	}
+	const auto id = u"%1-%2"_q
+		.arg(slug.left(28))
+		.arg(QDateTime::currentSecsSinceEpoch());
+	const auto profDir = ProfilesDir() + '/' + id;
+	if (!QDir().mkpath(profDir)) {
+		if (error) {
+			*error = u"Cannot create profile directory."_q;
+		}
+		return false;
+	}
+	auto root = SerializeAll(Current(), false);
+	auto meta = QJsonObject();
+	meta[u"name"_q] = cleanName;
+	meta[u"createdAt"_q] = QDateTime::currentDateTime().toString(u"yyyy-MM-dd HH:mm"_q);
+
+	// Copy global wallpaper into the profile directory so profiles are self-contained.
+	const auto &bg = Current().globalBackground;
+	if (bg.active() && QFileInfo::exists(bg.path)) {
+		const auto ext = QFileInfo(bg.path).suffix().toLower();
+		const auto wpName = u"wallpaper.%1"_q.arg(ext.isEmpty() ? u"png"_q : ext);
+		const auto wpDest = profDir + '/' + wpName;
+		QFile::remove(wpDest);
+		if (QFile::copy(bg.path, wpDest)) {
+			meta[u"wallpaperFile"_q] = wpName;
+		}
+	}
+	root[u"meta"_q] = meta;
+
+	auto file = QSaveFile(profDir + u"/profile.json"_q);
+	if (!file.open(QIODevice::WriteOnly)) {
+		if (error) {
+			*error = u"Cannot write profile.json."_q;
+		}
+		return false;
+	}
+	file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+	if (!file.commit()) {
+		if (error) {
+			*error = u"Failed to save profile."_q;
+		}
+		return false;
+	}
+	return true;
+}
+
+bool ApplyProfile(const QString &id, QString *error) {
+	if (id.isEmpty() || id.contains('/') || id.contains('\\') || id.contains(u".."_q)) {
+		if (error) {
+			*error = u"Invalid profile ID."_q;
+		}
+		return false;
+	}
+	const auto profDir = ProfilesDir() + '/' + id;
+	QFile f(profDir + u"/profile.json"_q);
+	if (!f.open(QIODevice::ReadOnly)) {
+		if (error) {
+			*error = u"Profile not found."_q;
+		}
+		return false;
+	}
+	const auto doc = QJsonDocument::fromJson(f.readAll());
+	if (!doc.isObject()) {
+		if (error) {
+			*error = u"Corrupted profile JSON."_q;
+		}
+		return false;
+	}
+	const auto root = doc.object();
+	auto &s = Current();
+	DeserializeInto(root, s, false);
+
+	const auto wpFile = root[u"meta"_q].toObject()[u"wallpaperFile"_q].toString();
+	if (!wpFile.isEmpty() && !wpFile.contains('/') && !wpFile.contains('\\')) {
+		const auto wpPath = profDir + '/' + wpFile;
+		if (QFileInfo::exists(wpPath)) {
+			s.globalBackground.path = ImportBackgroundFile(wpPath);
+			s.globalBackground.type = DetectBackgroundType(s.globalBackground.path);
+		}
+	} else if (!s.globalBackground.path.isEmpty()
+		&& !QFileInfo::exists(s.globalBackground.path)) {
+		s.globalBackground = BackgroundConfig();
+	}
+
+	S().paletteTimer.cancel();
+	if (s.palette.enabled) {
+		ApplyLivePalette();
+	} else {
+		Window::Theme::ResetToSomeDefault();
+	}
+	SaveNow();
+	S().changes.fire({});
+	return true;
+}
+
+bool DeleteProfile(const QString &id) {
+	if (id.isEmpty() || id.contains('/') || id.contains('\\') || id.contains(u".."_q)) {
+		return false;
+	}
+	return QDir(ProfilesDir() + '/' + id).removeRecursively();
+}
+
+bool ExportProfileArchive(
+		const QString &id,
+		const QString &destPath,
+		QString *error) {
+	if (id.isEmpty() || id.contains('/') || id.contains('\\') || id.contains(u".."_q)) {
+		if (error) {
+			*error = u"Invalid profile ID."_q;
+		}
+		return false;
+	}
+	const auto profDir = ProfilesDir() + '/' + id;
+	if (!QDir(profDir).exists()) {
+		if (error) {
+			*error = u"Profile directory not found."_q;
+		}
+		return false;
+	}
+	const auto py = QStandardPaths::findExecutable(u"python3"_q);
+	if (py.isEmpty()) {
+		if (error) {
+			*error = u"Python 3 is required to export .xoprofile archives."_q;
+		}
+		return false;
+	}
+	const auto script = uR"PY(
+import os, sys, zipfile
+src, dst = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+    for fn in sorted(os.listdir(src)):
+        full = os.path.join(src, fn)
+        if os.path.isfile(full):
+            z.write(full, fn)
+)PY"_q;
+	QProcess proc;
+	proc.start(py, { u"-I"_q, u"-c"_q, script, profDir, destPath });
+	if (!proc.waitForFinished(30000) || proc.exitCode() != 0) {
+		if (error) {
+			*error = u"Failed to pack .xoprofile archive."_q;
+		}
+		return false;
+	}
+	return QFileInfo::exists(destPath) && QFileInfo(destPath).size() > 0;
+}
+
+bool ImportProfileArchive(const QString &archivePath, QString *error) {
+	if (!QFileInfo::exists(archivePath)) {
+		if (error) {
+			*error = u"Archive file not found."_q;
+		}
+		return false;
+	}
+	// Support plain .xotheme JSON as well as .xoprofile ZIP archives.
+	if (archivePath.endsWith(u".xotheme"_q, Qt::CaseInsensitive)
+		|| archivePath.endsWith(u".json"_q, Qt::CaseInsensitive)) {
+		return ImportThemeFile(archivePath, error);
+	}
+	const auto py = QStandardPaths::findExecutable(u"python3"_q);
+	if (py.isEmpty()) {
+		if (error) {
+			*error = u"Python 3 is required to import .xoprofile archives."_q;
+		}
+		return false;
+	}
+	const auto id = u"imported-%1"_q.arg(QDateTime::currentSecsSinceEpoch());
+	const auto profDir = ProfilesDir() + '/' + id;
+	QDir().mkpath(profDir);
+	const auto script = uR"PY(
+import os, sys, shutil, zipfile
+src, dst = sys.argv[1], sys.argv[2]
+base = os.path.realpath(dst)
+with zipfile.ZipFile(src, 'r') as z:
+    for info in z.infolist():
+        if info.is_dir() or ((info.external_attr >> 16) & 0o120000 == 0o120000):
+            continue
+        name = os.path.basename(info.filename)
+        if not name or name in ('.', '..'):
+            continue
+        target = os.path.realpath(os.path.join(base, name))
+        if not target.startswith(base + os.sep):
+            raise RuntimeError('Unsafe path')
+        with z.open(info, 'r') as r, open(target, 'wb') as w:
+            shutil.copyfileobj(r, w)
+if not os.path.isfile(os.path.join(base, 'profile.json')):
+    raise RuntimeError('Archive is missing profile.json')
+)PY"_q;
+	QProcess proc;
+	proc.start(py, { u"-I"_q, u"-c"_q, script, archivePath, profDir });
+	if (!proc.waitForFinished(30000) || proc.exitCode() != 0) {
+		QDir(profDir).removeRecursively();
+		if (error) {
+			*error = u"Invalid .xoprofile archive."_q;
+		}
+		return false;
+	}
+	return ApplyProfile(id, error);
 }
 
 } // namespace Xogram::Appearance

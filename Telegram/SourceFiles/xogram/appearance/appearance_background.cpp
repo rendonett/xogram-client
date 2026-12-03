@@ -766,6 +766,165 @@ bool PaintBackgroundConfig(
 	return true;
 }
 
+namespace {
+
+struct PresetBackdropSlot {
+	QSize fill;
+	uint64 key = 0;
+	crl::time lastUsed = 0;
+	QPixmap pixmap;
+};
+
+[[nodiscard]] uint64 PresetBackdropKey(const PaletteConfig &pal) {
+	uint64 h = 1469598103934665603ULL;
+	const auto mix = [&](uint64 v) {
+		h ^= v;
+		h *= 1099511628211ULL;
+	};
+	mix(uint64(pal.chatBg.rgba()));
+	mix(uint64(pal.accent.rgba()));
+	mix(uint64(pal.outgoingBubble.rgba()));
+	mix(uint64(pal.dark ? 1 : 0));
+	return h;
+}
+
+[[nodiscard]] QColor BlendCol(const QColor &a, const QColor &b, double t) {
+	t = std::clamp(t, 0.0, 1.0);
+	return QColor(
+		int(std::round(a.red() + (b.red() - a.red()) * t)),
+		int(std::round(a.green() + (b.green() - a.green()) * t)),
+		int(std::round(a.blue() + (b.blue() - a.blue()) * t)),
+		255);
+}
+
+[[nodiscard]] QPixmap RenderPresetPixmap(const PaletteConfig &pal, QSize fill) {
+	auto img = QImage(fill, QImage::Format_ARGB32_Premultiplied);
+	auto p = QPainter(&img);
+	p.setRenderHint(QPainter::Antialiasing, true);
+
+	const auto w = double(fill.width());
+	const auto h = double(fill.height());
+	auto base = QLinearGradient(0, 0, w, h);
+	const auto c0 = pal.chatBg;
+	const auto c1 = BlendCol(pal.chatBg, pal.accent, pal.dark ? 0.14 : 0.09);
+	const auto c2 = BlendCol(pal.chatBg, pal.outgoingBubble, pal.dark ? 0.12 : 0.07);
+	base.setColorAt(0.0, c0);
+	base.setColorAt(0.52, c1);
+	base.setColorAt(1.0, c2);
+	p.fillRect(img.rect(), base);
+
+	// Soft ambient glows so Liquid Glass bubbles catch subtle color shifts.
+	auto g1 = QRadialGradient(QPointF(w * 0.82, h * 0.18), std::max(w, h) * 0.65);
+	auto a1 = pal.accent;
+	a1.setAlpha(pal.dark ? 34 : 24);
+	g1.setColorAt(0.0, a1);
+	a1.setAlpha(0);
+	g1.setColorAt(1.0, a1);
+	p.fillRect(img.rect(), g1);
+
+	auto g2 = QRadialGradient(QPointF(w * 0.18, h * 0.84), std::max(w, h) * 0.6);
+	auto a2 = pal.outgoingBubble;
+	a2.setAlpha(pal.dark ? 32 : 20);
+	g2.setColorAt(0.0, a2);
+	a2.setAlpha(0);
+	g2.setColorAt(1.0, a2);
+	p.fillRect(img.rect(), g2);
+
+	p.end();
+	return QPixmap::fromImage(std::move(img));
+}
+
+struct PresetCache {
+	std::array<PresetBackdropSlot, 4> fullSlots;
+	std::array<PresetBackdropSlot, 4> glassSlots;
+};
+
+PresetCache &PresetBackdropCache() {
+	static auto c = PresetCache();
+	return c;
+}
+
+} // namespace
+
+bool PaintPresetBackdrop(
+		QPainter &p,
+		const PaletteConfig &pal,
+		QSize fill,
+		QRect clip) {
+	if (fill.isEmpty()) {
+		return false;
+	}
+	const auto key = PresetBackdropKey(pal);
+	const auto now = crl::now();
+	auto &slots = PresetBackdropCache().fullSlots;
+	PresetBackdropSlot *lru = &slots[0];
+	PresetBackdropSlot *sameFill = nullptr;
+	PresetBackdropSlot *hit = nullptr;
+	for (auto &slot : slots) {
+		if (slot.fill == fill && slot.key == key && !slot.pixmap.isNull()) {
+			slot.lastUsed = now;
+			hit = &slot;
+			break;
+		}
+		if (slot.fill == fill) {
+			sameFill = &slot;
+		}
+		if (slot.lastUsed < lru->lastUsed) {
+			lru = &slot;
+		}
+	}
+	if (!hit) {
+		hit = sameFill ? sameFill : lru;
+		hit->fill = fill;
+		hit->key = key;
+		hit->lastUsed = now;
+		hit->pixmap = RenderPresetPixmap(pal, fill);
+	}
+	const auto bounds = QRect(QPoint(), hit->pixmap.size());
+	const auto target = clip.isEmpty() ? bounds : clip.intersected(bounds);
+	if (!target.isEmpty()) {
+		p.drawPixmap(target, hit->pixmap, target);
+	}
+	return true;
+}
+
+QPixmap GlassBackdropForPreset(const PaletteConfig &pal, QSize fill) {
+	if (fill.isEmpty()) {
+		return QPixmap();
+	}
+	auto smallSize = fill;
+	const auto maxSide = std::max(fill.width(), fill.height());
+	if (maxSide > kMaxGlassBackdropSide) {
+		const auto ratio = double(kMaxGlassBackdropSide) / double(maxSide);
+		smallSize = QSize(
+			std::max(16, int(std::round(fill.width() * ratio))),
+			std::max(16, int(std::round(fill.height() * ratio))));
+	}
+	const auto key = PresetBackdropKey(pal);
+	const auto now = crl::now();
+	auto &slots = PresetBackdropCache().glassSlots;
+	PresetBackdropSlot *lru = &slots[0];
+	PresetBackdropSlot *sameFill = nullptr;
+	for (auto &slot : slots) {
+		if (slot.fill == smallSize && slot.key == key && !slot.pixmap.isNull()) {
+			slot.lastUsed = now;
+			return slot.pixmap;
+		}
+		if (slot.fill == smallSize) {
+			sameFill = &slot;
+		}
+		if (slot.lastUsed < lru->lastUsed) {
+			lru = &slot;
+		}
+	}
+	auto *target = sameFill ? sameFill : lru;
+	target->fill = smallSize;
+	target->key = key;
+	target->lastUsed = now;
+	target->pixmap = RenderPresetPixmap(pal, smallSize);
+	return target->pixmap;
+}
+
 bool PaintBackground(
 		QPainter &p,
 		const ThreadKey &key,
@@ -774,10 +933,14 @@ bool PaintBackground(
 		QRect clip,
 		bool paused) {
 	const auto *cfg = ResolveBackground(key);
-	if (!cfg) {
-		return false;
+	if (cfg) {
+		return PaintBackgroundConfig(p, *cfg, widget, fill, clip, paused);
 	}
-	return PaintBackgroundConfig(p, *cfg, widget, fill, clip, paused);
+	const auto &pal = Current().palette;
+	if (pal.enabled) {
+		return PaintPresetBackdrop(p, pal, fill, clip);
+	}
+	return false;
 }
 
 QPixmap GlassBackdropForConfig(
@@ -850,14 +1013,24 @@ QPixmap GlassBackdropFor(
 		QSize fill,
 		int blurStrength) {
 	const auto *cfg = ResolveBackground(key);
-	if (!cfg) {
-		return QPixmap();
+	if (cfg) {
+		return GlassBackdropForConfig(*cfg, fill, blurStrength);
 	}
-	return GlassBackdropForConfig(*cfg, fill, blurStrength);
+	const auto &pal = Current().palette;
+	if (pal.enabled) {
+		return GlassBackdropForPreset(pal, fill);
+	}
+	return QPixmap();
 }
 
 void ClearBackgroundCache() {
 	Cache().entries.clear();
+	for (auto &s : PresetBackdropCache().fullSlots) {
+		s = PresetBackdropSlot();
+	}
+	for (auto &s : PresetBackdropCache().glassSlots) {
+		s = PresetBackdropSlot();
+	}
 }
 
 } // namespace Xogram::Appearance

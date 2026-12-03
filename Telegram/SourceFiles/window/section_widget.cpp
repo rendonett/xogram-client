@@ -433,6 +433,15 @@ void SectionWidget::PaintBackground(
 		QSize fill,
 		QRect clip,
 		bool paused) {
+	// xogram: appearance (also cover direct QPainter callers like chat previews)
+	{
+		const auto key = Xogram::Appearance::CurrentPaintContext().active
+			? Xogram::Appearance::CurrentPaintContext().thread
+			: Xogram::Appearance::ThreadKey();
+		if (Xogram::Appearance::PaintBackground(p, key, nullptr, fill, clip, paused)) {
+			return;
+		}
+	}
 	const auto &background = theme->background();
 	if (background.colorForFill) {
 		p.fillRect(clip, *background.colorForFill);

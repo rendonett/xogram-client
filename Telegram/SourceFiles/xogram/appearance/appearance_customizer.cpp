@@ -11,6 +11,7 @@
 #include "ui/vertical_list.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
+#include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/vertical_layout.h"
 #include "window/themes/window_theme.h"
@@ -723,10 +724,17 @@ protected:
 				p.restore();
 			}
 			if (!paintedWallpaper) {
-				auto bgGrad = QLinearGradient(chatAreaRect.topLeft(), chatAreaRect.bottomRight());
-				bgGrad.setColorAt(0.0, Blend(cWindow, cAccent, 0.16));
-				bgGrad.setColorAt(1.0, Blend(cWindow, Qt::black, IsDarkColor(cWindow) ? 0.35 : 0.08));
-				p.fillRect(chatAreaRect, bgGrad);
+				if (pal.enabled) {
+					p.save();
+					p.translate(chatAreaRect.topLeft());
+					PaintPresetBackdrop(p, pal, chatAreaRect.size(), QRect(QPoint(), chatAreaRect.size()));
+					p.restore();
+				} else {
+					auto bgGrad = QLinearGradient(chatAreaRect.topLeft(), chatAreaRect.bottomRight());
+					bgGrad.setColorAt(0.0, Blend(cWindow, cAccent, 0.16));
+					bgGrad.setColorAt(1.0, Blend(cWindow, Qt::black, IsDarkColor(cWindow) ? 0.35 : 0.08));
+					p.fillRect(chatAreaRect, bgGrad);
+				}
 			}
 
 			// Service / date pill
@@ -743,10 +751,10 @@ protected:
 			const auto &outStyle = s.bubbles.unifyAll ? s.bubbles.incoming : s.bubbles.outgoing;
 			auto backdropIn = activeBg
 				? GlassBackdropForConfig(*activeBg, chatAreaRect.size(), inStyle.glassBlur)
-				: QPixmap();
+				: (pal.enabled ? GlassBackdropForPreset(pal, chatAreaRect.size()) : QPixmap());
 			auto backdropOut = activeBg
 				? GlassBackdropForConfig(*activeBg, chatAreaRect.size(), outStyle.glassBlur)
-				: QPixmap();
+				: (pal.enabled ? GlassBackdropForPreset(pal, chatAreaRect.size()) : QPixmap());
 
 			const auto inRect = QRect(chatAreaRect.left() + 10, serviceRect.bottom() + 8, std::min(176, chatAreaRect.width() - 30), 46);
 			const auto outRect = QRect(
@@ -860,6 +868,17 @@ protected:
 			p.drawText(QRect(notesRect.left() + 10, notesRect.top() + 54, notesRect.width() - 18, 16), u"• Glass UI"_q, style::al_left);
 			p.drawText(QRect(notesRect.left() + 10, notesRect.top() + 72, notesRect.width() - 18, 16), u"• 60fps fast"_q, style::al_left);
 
+			// Scrollbar preview along right edge of chatAreaRect (clickable!)
+			const auto cScroll = pal.enabled ? pal.scrollbar : st::historyScrollBarBg->c;
+			const auto scrollTrackRect = QRect(chatAreaRect.right() - 7, chatAreaRect.top() + 6, 4, chatAreaRect.height() - 12);
+			const auto scrollThumbRect = QRect(chatAreaRect.right() - 7, chatAreaRect.top() + 26, 4, std::max(28, chatAreaRect.height() / 3));
+			const auto scrollHitRect = QRect(chatAreaRect.right() - 14, chatAreaRect.top() + 4, 14, chatAreaRect.height() - 8);
+			p.setPen(Qt::NoPen);
+			p.setBrush(Alpha(cScroll, 48));
+			p.drawRoundedRect(scrollTrackRect, 2, 2);
+			p.setBrush(Alpha(cScroll, 195));
+			p.drawRoundedRect(scrollThumbRect, 2, 2);
+
 			// Dividers
 			p.fillRect(railRect.right(), outer.top(), 1, outer.height(), cDivider);
 			p.fillRect(listRect.right(), outer.top(), 1, outer.height(), cDivider);
@@ -868,6 +887,7 @@ protected:
 			p.fillRect(composeRect.left(), composeRect.top(), composeRect.width(), 1, cDivider);
 
 			_zones = {
+				{ ThemeElement::Scrollbar, scrollHitRect, u"Scrollbar / Slider"_q },
 				{ ThemeElement::OutgoingBubble, outRect, u"Outgoing Bubble"_q },
 				{ ThemeElement::IncomingBubble, inRect, u"Incoming Bubble"_q },
 				{ ThemeElement::ServicePillBg, serviceRect, u"Date / Service Pill"_q },
@@ -881,7 +901,7 @@ protected:
 				{ ThemeElement::NotesBg, notesRect, u"Notes Surface"_q },
 				{ ThemeElement::FolderRailBg, railRect, u"Folder Rail"_q },
 				{ ThemeElement::ChatListBg, listRect, u"Chat List"_q },
-				{ ThemeElement::WindowBg, chatAreaRect, u"Window / Chat Background"_q },
+				{ ThemeElement::ChatBg, chatAreaRect, u"Chat Background"_q },
 			};
 		}
 
@@ -1044,6 +1064,7 @@ void ShowCustomizerBox(
 				{ u"messages"_q, u"Messages & Glass"_q, std::nullopt },
 				{ u"colors"_q, u"Colors & Presets"_q, std::nullopt },
 				{ u"notes"_q, u"Notes"_q, std::nullopt },
+				{ u"profiles"_q, u"Profiles"_q, std::nullopt },
 			},
 			st->activeTab,
 			[=](QString tab) {
@@ -1619,6 +1640,129 @@ void ShowCustomizerBox(
 					host->add(object_ptr<ColorSwatchRow>(
 						host, u"Notes Text Color"_q, n.textColor, false,
 						[=](QColor c) { Current().notes.textColor = c; refreshAll(false); }));
+				}
+			}
+
+			// ================================================================
+			// TAB 5: VISUAL PROFILES (.xoprofile Save / Switch / Export / Import)
+			// ================================================================
+			else if (st->activeTab == u"profiles"_q) {
+				Ui::AddSubsectionTitle(host, rpl::single(u"Save Current Look as Profile"_q));
+				Ui::AddDividerText(
+					host,
+					rpl::single(u"Profiles save your colors, Liquid Glass bubbles, Notes style, "
+						"and global wallpaper together. Export as .xoprofile to share with friends!"_q));
+
+				const auto nameField = host->add(
+					object_ptr<Ui::InputField>(
+						host,
+						st::defaultInputField,
+						rpl::single(u"Profile name (e.g. Night Cyber, Clean Work…)"_q),
+						QString()),
+					st::boxRowPadding);
+
+				host->add(object_ptr<ChipStrip>(
+					host,
+					std::vector<ChipItem>{
+						{ u"save"_q, u"Save Current Profile"_q, std::nullopt },
+						{ u"import"_q, u"Import .xoprofile / .xotheme…"_q, std::nullopt },
+					},
+					QString(),
+					[=](QString act) {
+						if (act == u"save"_q) {
+							auto name = nameField->getLastText().trimmed();
+							if (name.isEmpty()) {
+								name = Current().palette.activePreset.isEmpty()
+									? u"My Profile"_q
+									: Current().palette.activePreset;
+							}
+							QString err;
+							if (SaveProfile(name, &err)) {
+								box->showToast(u"Saved profile \"%1\""_q.arg(name));
+								st->rebuildBody();
+							} else {
+								box->showToast(err);
+							}
+						} else if (act == u"import"_q) {
+							const auto file = QFileDialog::getOpenFileName(
+								box->window(),
+								u"Import xogram Profile or Theme"_q,
+								QString(),
+								u"xogram Profiles (*.xoprofile *.xotheme *.json);;All Files (*)"_q);
+							if (!file.isEmpty()) {
+								QString err;
+								if (ImportProfileArchive(file, &err)) {
+									box->showToast(u"Profile imported & applied!"_q);
+									if (st->preview) {
+										st->preview->update();
+									}
+									st->rebuildBody();
+								} else {
+									box->showToast(err);
+								}
+							}
+						}
+					}));
+
+				Ui::AddDivider(host);
+				const auto profiles = ListProfiles();
+				Ui::AddSubsectionTitle(
+					host,
+					rpl::single(u"Saved Profiles (%1)"_q.arg(profiles.size())));
+				if (profiles.empty()) {
+					Ui::AddDividerText(
+						host,
+						rpl::single(u"No saved profiles yet. Customize your look and tap Save Current Profile above."_q));
+				} else {
+					for (const auto &prof : profiles) {
+						const auto pid = prof.id;
+						const auto pname = prof.name;
+						const auto sub = u"%1 · %2%3"_q
+							.arg(prof.presetName)
+							.arg(prof.createdAt)
+							.arg(prof.hasWallpaper ? u" · with wallpaper"_q : QString());
+						Ui::AddDividerText(host, rpl::single(u"%1  (%2)"_q.arg(pname, sub)));
+						host->add(object_ptr<ChipStrip>(
+							host,
+							std::vector<ChipItem>{
+								{ u"apply"_q, u"Apply"_q, std::nullopt },
+								{ u"export"_q, u"Export .xoprofile"_q, std::nullopt },
+								{ u"delete"_q, u"Delete"_q, std::nullopt },
+							},
+							QString(),
+							[=](QString act) {
+								if (act == u"apply"_q) {
+									QString err;
+									if (ApplyProfile(pid, &err)) {
+										box->showToast(u"Switched to \"%1\""_q.arg(pname));
+										if (st->preview) {
+											st->preview->update();
+										}
+									} else {
+										box->showToast(err);
+									}
+								} else if (act == u"export"_q) {
+									const auto dest = QFileDialog::getSaveFileName(
+										box->window(),
+										u"Export Visual Profile"_q,
+										pname + u".xoprofile"_q,
+										u"xogram Profile (*.xoprofile)"_q);
+									if (!dest.isEmpty()) {
+										QString err;
+										if (ExportProfileArchive(pid, dest, &err)) {
+											box->showToast(u"Exported %1"_q.arg(QFileInfo(dest).fileName()));
+										} else {
+											box->showToast(err);
+										}
+									}
+								} else if (act == u"delete"_q) {
+									if (DeleteProfile(pid)) {
+										box->showToast(u"Deleted \"%1\""_q.arg(pname));
+										st->rebuildBody();
+									}
+								}
+							}));
+					}
 				}
 			}
 

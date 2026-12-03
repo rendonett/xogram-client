@@ -16,11 +16,13 @@
 #include "settings.h"
 #include "ui/layers/generic_box.h"
 #include "ui/layers/show.h"
+#include "ui/rp_widget.h"
 #include "ui/vertical_list.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
+#include "xogram/studio/studio_window.h"
 #include "xogram/ui/xogram_cards.h"
 #include "styles/style_boxes.h"
 #include "styles/style_layers.h"
@@ -40,9 +42,11 @@
 #include <QtCore/QTemporaryDir>
 #include <QtGui/QImageReader>
 #include <QtGui/QImageWriter>
+#include <QtGui/QMouseEvent>
 #include <QtGui/QPageLayout>
 #include <QtGui/QPageSize>
 #include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
 #include <QtGui/QPdfWriter>
 #include <QtGui/QTextDocument>
 
@@ -1222,6 +1226,523 @@ void Run(
 	});
 }
 
+namespace {
+
+struct FormatVisual {
+	QString badge;
+	QString title;
+	QString subtitle;
+	QColor color;
+};
+
+[[nodiscard]] FormatVisual DescribeFormat(const Option &opt) {
+	const auto colSticker = QColor(0x28, 0xc7, 0x7e);
+	const auto colImage = QColor(0x3b, 0x97, 0xf2);
+	const auto colVideo = QColor(0x9b, 0x59, 0xf6);
+	const auto colAudio = QColor(0xf5, 0x9e, 0x0b);
+	const auto colDoc = QColor(0xef, 0x53, 0x72);
+	const auto colArc = QColor(0x63, 0x66, 0xf1);
+	switch (opt.kind) {
+	case Kind::ImageSticker:
+		return { u"WEBP"_q, u"Telegram Sticker"_q, u"512px · alpha · ≤512 KB"_q, colSticker };
+	case Kind::VideoSticker:
+		return { u"WEBM"_q, u"Video Sticker"_q, u"512px VP9 · ≤3s · ≤256 KB"_q, colSticker };
+	case Kind::ImageSmaller:
+		return { u"1280"_q, u"Compress Image"_q, u"Max 1280px · JPEG 80%"_q, colImage };
+	case Kind::ImagePng:
+		return { u"PNG"_q, u"PNG Lossless"_q, u"Crisp · keeps transparency"_q, colImage };
+	case Kind::ImageJpeg:
+		return { u"JPG"_q, u"JPEG Photo"_q, u"Universal · 90% quality"_q, colImage };
+	case Kind::ImageWebp:
+		return { u"WEBP"_q, u"WebP Image"_q, u"Modern · small file size"_q, colImage };
+	case Kind::ImageBmp:
+		return { u"BMP"_q, u"Bitmap (BMP)"_q, u"Uncompressed RGB"_q, colImage };
+	case Kind::ImageTiff:
+		return { u"TIFF"_q, u"TIFF Image"_q, u"Print / archival lossless"_q, colImage };
+	case Kind::ImageIco:
+		return { u"ICO"_q, u"App Icon (.ico)"_q, u"Up to 256×256 icon"_q, colImage };
+	case Kind::ImageGif:
+		return { u"GIF"_q, u"GIF Image"_q, u"256-color web format"_q, colImage };
+	case Kind::ImagePdf:
+		return { u"PDF"_q, u"PDF Document"_q, u"Fit neatly on A4 page"_q, colDoc };
+	case Kind::VideoMp4:
+		return { u"MP4"_q, u"MP4 (H.264)"_q, u"Universal playback"_q, colVideo };
+	case Kind::VideoWebm:
+		return { u"WEBM"_q, u"WebM (VP9)"_q, u"Compact web video"_q, colVideo };
+	case Kind::VideoMov:
+		return { u"MOV"_q, u"MOV QuickTime"_q, u"Apple / editor container"_q, colVideo };
+	case Kind::VideoMkv:
+		return { u"MKV"_q, u"MKV Matroska"_q, u"Flexible container"_q, colVideo };
+	case Kind::Video720:
+		return { u"720p"_q, u"Compress 720p"_q, u"HD · smaller MP4"_q, colVideo };
+	case Kind::Video480:
+		return { u"480p"_q, u"Compress 480p"_q, u"Fast upload MP4"_q, colVideo };
+	case Kind::Video360:
+		return { u"360p"_q, u"Compress 360p"_q, u"Ultra-lightweight MP4"_q, colVideo };
+	case Kind::VideoGif:
+		return { u"GIF"_q, u"Animated GIF"_q, u"480p · 15fps palette"_q, colVideo };
+	case Kind::GifVideo:
+		return { u"MP4"_q, u"GIF → MP4"_q, u"Smooth Telegram loop"_q, colVideo };
+	case Kind::VideoMute:
+		return { u"MUTE"_q, u"Remove Audio"_q, u"Keep video, drop sound"_q, colVideo };
+	case Kind::VideoAudio:
+	case Kind::AudioM4a:
+		return { u"M4A"_q, u"M4A (AAC)"_q, u"High quality · small"_q, colAudio };
+	case Kind::VideoAudioMp3:
+	case Kind::AudioMp3:
+		return { u"MP3"_q, u"MP3 Audio"_q, u"192 kbps · plays anywhere"_q, colAudio };
+	case Kind::VideoAudioOgg:
+	case Kind::AudioOgg:
+		return { u"OGG"_q, u"OGG (Opus)"_q, u"Crisp low-bitrate audio"_q, colAudio };
+	case Kind::VideoAudioWav:
+	case Kind::AudioWav:
+		return { u"WAV"_q, u"WAV PCM"_q, u"Uncompressed lossless"_q, colAudio };
+	case Kind::VideoAudioFlac:
+	case Kind::AudioFlac:
+		return { u"FLAC"_q, u"FLAC Lossless"_q, u"Compressed lossless"_q, colAudio };
+	case Kind::AudioVoice:
+		return { u"VOX"_q, u"Telegram Voice"_q, u"Compact mono Opus"_q, colAudio };
+	case Kind::DocPdf:
+		return { u"PDF"_q, u"PDF Document"_q, u"Clean print-ready PDF"_q, colDoc };
+	case Kind::DocTxt:
+		return { u"TXT"_q, u"Plain Text"_q, u"Strip formatting to UTF-8"_q, colDoc };
+	case Kind::DocHtml:
+		return { u"HTML"_q, u"Web Page (.html)"_q, u"Formatted HTML export"_q, colDoc };
+	case Kind::DocDocx:
+		return { u"DOCX"_q, u"Word (.docx)"_q, u"Editable Office document"_q, colDoc };
+	case Kind::DataJson:
+		return { u"JSON"_q, u"Formatted JSON"_q, u"Pretty-printed UTF-8"_q, colDoc };
+	case Kind::DataCsv:
+		return { u"CSV"_q, u"CSV Table"_q, u"Spreadsheet compatible"_q, colDoc };
+	case Kind::ArchiveZip:
+		return { u"ZIP"_q, u"ZIP Archive"_q, u"Universal compression"_q, colArc };
+	case Kind::ArchiveTarGz:
+		return { u"TGZ"_q, u"TAR.GZ Archive"_q, u"Gzip tarball"_q, colArc };
+	case Kind::ArchiveTarXz:
+		return { u"TXZ"_q, u"TAR.XZ Archive"_q, u"Maximum LZMA ratio"_q, colArc };
+	case Kind::ArchiveTar:
+		return { u"TAR"_q, u"TAR Archive"_q, u"Uncompressed bundle"_q, colArc };
+	case Kind::Archive7z:
+		return { u"7Z"_q, u"7-Zip (.7z)"_q, u"High compression"_q, colArc };
+	}
+	return { opt.category.left(4).toUpper(), opt.title, u"Local offline conversion"_q, colImage };
+}
+
+class ConverterHeaderWidget final : public Ui::RpWidget {
+public:
+	ConverterHeaderWidget(
+		QWidget *parent,
+		bool allowSend,
+		Fn<void(bool saveMode)> onModeChange)
+	: Ui::RpWidget(parent)
+	, _allowSend(allowSend)
+	, _saveMode(!allowSend)
+	, _onModeChange(std::move(onModeChange)) {
+		setMouseTracking(true);
+		resize(width(), 64);
+	}
+
+	void setFiles(const QStringList &paths) {
+		_paths = paths;
+		_thumb = QPixmap();
+		if (!paths.isEmpty()) {
+			auto reader = QImageReader(paths.front());
+			reader.setAutoTransform(true);
+			if (reader.canRead()) {
+				const auto img = reader.read();
+				if (!img.isNull()) {
+					_thumb = QPixmap::fromImage(img.scaled(
+						88, 88, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+				}
+			}
+		}
+		update();
+	}
+
+	void setSaveMode(bool save) {
+		if (_saveMode != save) {
+			_saveMode = save;
+			update();
+		}
+	}
+
+protected:
+	void mouseMoveEvent(QMouseEvent *e) override {
+		if (!_allowSend) {
+			return;
+		}
+		const auto over = toggleRect().contains(e->pos());
+		setCursor(over ? style::cur_pointer : style::cur_default);
+	}
+
+	void mouseReleaseEvent(QMouseEvent *e) override {
+		if (!_allowSend || e->button() != Qt::LeftButton) {
+			return;
+		}
+		const auto tr = toggleRect();
+		if (tr.contains(e->pos())) {
+			const auto wantSave = (e->pos().x() >= tr.center().x());
+			if (_saveMode != wantSave) {
+				_saveMode = wantSave;
+				update();
+				if (_onModeChange) {
+					_onModeChange(_saveMode);
+				}
+			}
+		}
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+
+		const auto card = rect().adjusted(16, 4, -16, -4);
+		const auto fg = st::windowFg->c;
+		const auto sub = st::windowSubTextFg->c;
+		const auto accent = st::windowBgActive->c;
+
+		p.setPen(QPen(QColor(fg.red(), fg.green(), fg.blue(), 22), 1));
+		p.setBrush(st::windowBgOver->c);
+		p.drawRoundedRect(card, 12, 12);
+
+		// Thumbnail / file badge
+		const auto iconRect = QRect(card.left() + 10, card.top() + 8, 40, 40);
+		if (!_thumb.isNull()) {
+			QPainterPath clip;
+			clip.addRoundedRect(iconRect, 8, 8);
+			p.save();
+			p.setClipPath(clip);
+			const auto src = QRect(
+				std::max(0, (_thumb.width() - iconRect.width()) / 2),
+				std::max(0, (_thumb.height() - iconRect.height()) / 2),
+				std::min(_thumb.width(), iconRect.width()),
+				std::min(_thumb.height(), iconRect.height()));
+			p.drawPixmap(iconRect, _thumb, src);
+			p.restore();
+		} else {
+			const auto ext = _paths.isEmpty()
+				? u"FILE"_q
+				: QFileInfo(_paths.front()).suffix().toUpper().left(4);
+			p.setPen(Qt::NoPen);
+			auto bg = accent;
+			bg.setAlpha(36);
+			p.setBrush(bg);
+			p.drawRoundedRect(iconRect, 8, 8);
+			auto bf = font();
+			bf.setPointSize(8);
+			bf.setBold(true);
+			p.setFont(bf);
+			p.setPen(accent);
+			p.drawText(iconRect, Qt::AlignCenter, ext.isEmpty() ? u"FILE"_q : ext);
+		}
+
+		// Mode toggle pill on right
+		const auto tr = toggleRect();
+		const auto textRight = _allowSend ? (tr.left() - 10) : (card.right() - 12);
+		const auto textLeft = iconRect.right() + 10;
+		const auto textW = std::max(40, textRight - textLeft);
+
+		qint64 totalSize = 0;
+		for (const auto &path : _paths) {
+			totalSize += QFileInfo(path).size();
+		}
+		const auto title = _paths.isEmpty()
+			? u"No file"_q
+			: (_paths.size() == 1
+				? QFileInfo(_paths.front()).fileName()
+				: u"%1 files selected"_q.arg(_paths.size()));
+		const auto meta = _paths.isEmpty()
+			? QString()
+			: u"%1 · Offline local converter"_q.arg(FormatSize(totalSize));
+
+		auto tf = font();
+		tf.setPointSize(10);
+		tf.setBold(true);
+		p.setFont(tf);
+		p.setPen(fg);
+		p.drawText(
+			QRect(textLeft, card.top() + 9, textW, 20),
+			Qt::AlignLeft | Qt::AlignVCenter,
+			p.fontMetrics().elidedText(title, Qt::ElideMiddle, textW));
+
+		auto sf = font();
+		sf.setPointSize(8);
+		p.setFont(sf);
+		p.setPen(sub);
+		p.drawText(
+			QRect(textLeft, card.top() + 29, textW, 17),
+			Qt::AlignLeft | Qt::AlignVCenter,
+			p.fontMetrics().elidedText(meta, Qt::ElideRight, textW));
+
+		if (_allowSend) {
+			p.setPen(QPen(QColor(fg.red(), fg.green(), fg.blue(), 26), 1));
+			p.setBrush(st::windowBg->c);
+			p.drawRoundedRect(tr, 9, 9);
+
+			const auto half = tr.width() / 2;
+			const auto sendR = QRect(tr.left() + 2, tr.top() + 2, half - 2, tr.height() - 4);
+			const auto saveR = QRect(tr.left() + half, tr.top() + 2, tr.width() - half - 2, tr.height() - 4);
+			const auto activeR = _saveMode ? saveR : sendR;
+			p.setPen(Qt::NoPen);
+			p.setBrush(accent);
+			p.drawRoundedRect(activeR, 7, 7);
+
+			auto mf = font();
+			mf.setPointSize(8);
+			mf.setBold(true);
+			p.setFont(mf);
+			p.setPen(_saveMode ? sub : st::windowFgActive->c);
+			p.drawText(sendR, Qt::AlignCenter, u"Send"_q);
+			p.setPen(_saveMode ? st::windowFgActive->c : sub);
+			p.drawText(saveR, Qt::AlignCenter, u"Save"_q);
+		}
+	}
+
+private:
+	[[nodiscard]] QRect toggleRect() const {
+		const auto card = rect().adjusted(16, 4, -16, -4);
+		return QRect(card.right() - 122, card.top() + 13, 112, 30);
+	}
+
+	QStringList _paths;
+	QPixmap _thumb;
+	bool _allowSend = true;
+	bool _saveMode = false;
+	Fn<void(bool)> _onModeChange;
+};
+
+class FormatGridWidget final : public Ui::RpWidget {
+public:
+	FormatGridWidget(
+		QWidget *parent,
+		Fn<void(Kind)> onSelect,
+		Fn<void(Kind)> onActivate)
+	: Ui::RpWidget(parent)
+	, _onSelect(std::move(onSelect))
+	, _onActivate(std::move(onActivate)) {
+		setMouseTracking(true);
+		setCursor(style::cur_pointer);
+	}
+
+	void setOptions(const std::vector<Option> &options) {
+		_items.clear();
+		for (const auto &opt : options) {
+			_items.push_back({ opt, DescribeFormat(opt) });
+		}
+		if (!_items.empty()) {
+			auto found = false;
+			for (const auto &it : _items) {
+				if (it.option.kind == _selected) {
+					found = true;
+					break;
+				}
+			}
+			if (!found) {
+				_selected = _items.front().option.kind;
+				if (_onSelect) {
+					_onSelect(_selected);
+				}
+			}
+		}
+		_hoverIndex = -1;
+		updateHeight();
+		update();
+	}
+
+	[[nodiscard]] Kind selectedKind() const {
+		return _selected;
+	}
+
+protected:
+	void resizeEvent(QResizeEvent *e) override {
+		Ui::RpWidget::resizeEvent(e);
+		updateHeight();
+	}
+
+	void mouseMoveEvent(QMouseEvent *e) override {
+		const auto idx = hitTest(e->pos());
+		if (_hoverIndex != idx) {
+			_hoverIndex = idx;
+			update();
+		}
+	}
+
+	void leaveEventHook(QEvent *e) override {
+		if (_hoverIndex != -1) {
+			_hoverIndex = -1;
+			update();
+		}
+		Ui::RpWidget::leaveEventHook(e);
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		if (e->button() != Qt::LeftButton) {
+			return;
+		}
+		const auto idx = hitTest(e->pos());
+		if (idx >= 0 && idx < int(_items.size())) {
+			_selected = _items[idx].option.kind;
+			update();
+			if (_onSelect) {
+				_onSelect(_selected);
+			}
+		}
+	}
+
+	void mouseDoubleClickEvent(QMouseEvent *e) override {
+		if (e->button() != Qt::LeftButton) {
+			return;
+		}
+		const auto idx = hitTest(e->pos());
+		if (idx >= 0 && idx < int(_items.size())) {
+			_selected = _items[idx].option.kind;
+			update();
+			if (_onActivate) {
+				_onActivate(_selected);
+			}
+		}
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+
+		const auto fg = st::windowFg->c;
+		const auto sub = st::windowSubTextFg->c;
+		const auto accent = st::windowBgActive->c;
+		const auto baseBg = st::windowBgOver->c;
+
+		for (auto i = 0; i != int(_items.size()); ++i) {
+			const auto r = tileRect(i);
+			const auto &it = _items[i];
+			const auto selected = (it.option.kind == _selected);
+			const auto hovered = (i == _hoverIndex);
+
+			QColor fill = baseBg;
+			if (selected) {
+				fill = QColor(
+					(baseBg.red() * 5 + accent.red()) / 6,
+					(baseBg.green() * 5 + accent.green()) / 6,
+					(baseBg.blue() * 5 + accent.blue()) / 6,
+					255);
+			} else if (hovered) {
+				fill = QColor(
+					std::min(255, baseBg.red() + 10),
+					std::min(255, baseBg.green() + 10),
+					std::min(255, baseBg.blue() + 10),
+					255);
+			}
+
+			p.setBrush(fill);
+			p.setPen(selected
+				? QPen(accent, 1.8)
+				: QPen(QColor(fg.red(), fg.green(), fg.blue(), hovered ? 42 : 20), 1));
+			p.drawRoundedRect(r, 12, 12);
+
+			// Colored format badge pill
+			const auto badgeRect = QRect(r.left() + 10, r.top() + 12, 46, 36);
+			auto badgeBg = it.visual.color;
+			badgeBg.setAlpha(42);
+			p.setPen(QPen(QColor(it.visual.color.red(), it.visual.color.green(), it.visual.color.blue(), 140), 1));
+			p.setBrush(badgeBg);
+			p.drawRoundedRect(badgeRect, 9, 9);
+
+			auto bf = font();
+			bf.setPointSize(8);
+			bf.setBold(true);
+			p.setFont(bf);
+			p.setPen(it.visual.color.lighter(125));
+			p.drawText(badgeRect, Qt::AlignCenter, it.visual.badge);
+
+			// Title + subtitle
+			const auto tx = badgeRect.right() + 10;
+			const auto tw = std::max(30, r.right() - 10 - tx - (selected ? 18 : 0));
+
+			auto tf = font();
+			tf.setPointSize(9);
+			tf.setBold(true);
+			p.setFont(tf);
+			p.setPen(fg);
+			p.drawText(
+				QRect(tx, r.top() + 11, tw, 19),
+				Qt::AlignLeft | Qt::AlignVCenter,
+				p.fontMetrics().elidedText(it.visual.title, Qt::ElideRight, tw));
+
+			auto sf = font();
+			sf.setPointSize(8);
+			p.setFont(sf);
+			p.setPen(sub);
+			p.drawText(
+				QRect(tx, r.top() + 31, tw, 17),
+				Qt::AlignLeft | Qt::AlignVCenter,
+				p.fontMetrics().elidedText(it.visual.subtitle, Qt::ElideRight, tw));
+
+			// Selection checkmark dot
+			if (selected) {
+				const auto dot = QRect(r.right() - 22, r.top() + 11, 14, 14);
+				p.setPen(Qt::NoPen);
+				p.setBrush(accent);
+				p.drawEllipse(dot);
+				p.setPen(QPen(st::windowFgActive->c, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+				p.drawLine(dot.left() + 3, dot.top() + 7, dot.left() + 6, dot.top() + 10);
+				p.drawLine(dot.left() + 6, dot.top() + 10, dot.left() + 11, dot.top() + 4);
+			}
+		}
+	}
+
+private:
+	static constexpr int kPadX = 16;
+	static constexpr int kGap = 10;
+	static constexpr int kTileH = 60;
+
+	[[nodiscard]] int columns() const {
+		return (width() >= 420) ? 2 : 1;
+	}
+
+	[[nodiscard]] QRect tileRect(int idx) const {
+		const auto cols = columns();
+		const auto avail = std::max(180, width() - 2 * kPadX - (cols - 1) * kGap);
+		const auto tileW = avail / cols;
+		const auto row = idx / cols;
+		const auto col = idx % cols;
+		return QRect(
+			kPadX + col * (tileW + kGap),
+			4 + row * (kTileH + kGap),
+			tileW,
+			kTileH);
+	}
+
+	[[nodiscard]] int hitTest(QPoint pos) const {
+		for (auto i = 0; i != int(_items.size()); ++i) {
+			if (tileRect(i).contains(pos)) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	void updateHeight() {
+		const auto cols = columns();
+		const auto rows = (_items.empty()) ? 1 : int((_items.size() + cols - 1) / cols);
+		const auto h = 8 + rows * kTileH + std::max(0, rows - 1) * kGap;
+		if (height() != h) {
+			resize(width(), h);
+		}
+	}
+
+	struct Item {
+		Option option;
+		FormatVisual visual;
+	};
+	std::vector<Item> _items;
+	Kind _selected = Kind::ImageSticker;
+	int _hoverIndex = -1;
+	Fn<void(Kind)> _onSelect;
+	Fn<void(Kind)> _onActivate;
+};
+
+} // namespace
+
 void ShowUniversalConverterBox(
 		std::shared_ptr<Ui::Show> show,
 		QStringList paths,
@@ -1230,36 +1751,33 @@ void ShowUniversalConverterBox(
 	if (!show || paths.isEmpty()) {
 		return;
 	}
-	const auto options = OptionsFor(paths.front());
-	if (options.empty()) {
+	const auto initialOptions = OptionsFor(paths.front());
+	if (initialOptions.empty()) {
 		show->showToast(u"No conversion formats available for this file."_q);
 		return;
 	}
 	show->showBox(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(rpl::single(u"Universal File Converter"_q));
-		box->setWidth(st::boxWideWidth);
+		box->setWidth(520);
 		const auto content = box->verticalLayout();
 
-		// Summary of selected input files
-		auto summary = QStringList();
-		qint64 totalSize = 0;
-		for (const auto &p : paths) {
-			const auto fi = QFileInfo(p);
-			totalSize += fi.size();
-			if (summary.size() < 4) {
-				summary.push_back(u"%1 (%2)"_q.arg(fi.fileName(), FormatSize(fi.size())));
-			}
-		}
-		if (paths.size() > 4) {
-			summary.push_back(u"+ %1 more files (total %2)"_q
-				.arg(paths.size() - 4)
-				.arg(FormatSize(totalSize)));
-		}
-		Ui::AddDividerText(content, rpl::single(summary.join('\n')));
+		const auto activePaths = std::make_shared<QStringList>(paths);
+		const auto options = std::make_shared<std::vector<Option>>(initialOptions);
+		const auto busy = std::make_shared<bool>(false);
+		const auto saveToDisk = std::make_shared<rpl::variable<bool>>(!onDone);
+		const auto weakBox = base::make_weak(box.get());
+
+		const auto header = content->add(object_ptr<ConverterHeaderWidget>(
+			content,
+			bool(onDone),
+			[=](bool saveMode) {
+				*saveToDisk = saveMode;
+			}));
+		header->setFiles(*activePaths);
 
 		// Category filter chips
 		auto categories = std::vector<QString>{ u"All"_q };
-		for (const auto &opt : options) {
+		for (const auto &opt : *options) {
 			if (!opt.category.isEmpty()
 				&& std::find(categories.begin(), categories.end(), opt.category)
 					== categories.end()) {
@@ -1270,29 +1788,36 @@ void ShowUniversalConverterBox(
 			content,
 			categories,
 			0));
+
 		const auto statusLabel = content->add(
 			object_ptr<Ui::FlatLabel>(
 				content,
-				u"Choose target format below — click any format to convert immediately:"_q,
+				u"Select a format (or double-click a tile to convert right away):"_q,
 				st::boxDividerLabel),
 			st::boxRowPadding);
-		const auto list = content->add(object_ptr<Cards::CardList>(content));
 
-		const auto busy = std::make_shared<bool>(false);
-		const auto saveToDisk = std::make_shared<bool>(false);
-		const auto weakBox = base::make_weak(box.get());
+		const auto startBatch = std::make_shared<Fn<void(Kind)>>();
+		const auto grid = content->add(object_ptr<FormatGridWidget>(
+			content,
+			nullptr,
+			[=](Kind k) {
+				if (*startBatch) {
+					(*startBatch)(k);
+				}
+			}));
 
-		const auto startBatch = [=](Kind kind) {
+		*startBatch = [=](Kind kind) {
 			if (*busy) {
 				return;
 			}
 			*busy = true;
-			statusLabel->setText(u"Converting %1 file(s)… please wait."_q.arg(paths.size()));
+			const auto curPaths = *activePaths;
+			statusLabel->setText(u"Converting %1 file(s)… please wait."_q.arg(curPaths.size()));
 			const auto results = std::make_shared<QStringList>();
 			const auto errors = std::make_shared<QStringList>();
 			const auto next = std::make_shared<Fn<void(int)>>();
 			*next = [=](int index) {
-				if (index >= paths.size()) {
+				if (index >= curPaths.size()) {
 					*busy = false;
 					if (results->isEmpty()) {
 						const auto err = errors->isEmpty()
@@ -1308,7 +1833,7 @@ void ShowUniversalConverterBox(
 					}
 					const auto converted = *results;
 					const auto asSticker = IsStickerKind(kind);
-					if (*saveToDisk) {
+					if (saveToDisk->current()) {
 						const auto first = converted.front();
 						const auto destDir = QStandardPaths::writableLocation(
 							QStandardPaths::DownloadLocation);
@@ -1355,10 +1880,10 @@ void ShowUniversalConverterBox(
 				if (weakBox) {
 					statusLabel->setText(u"Converting %1 / %2: %3…"_q
 						.arg(index + 1)
-						.arg(paths.size())
-						.arg(QFileInfo(paths[index]).fileName()));
+						.arg(curPaths.size())
+						.arg(QFileInfo(curPaths[index]).fileName()));
 				}
-				Run(kind, paths[index], [=](QString res, QString err) {
+				Run(kind, curPaths[index], [=](QString res, QString err) {
 					if (!res.isEmpty()) {
 						results->push_back(res);
 					} else if (!err.isEmpty()) {
@@ -1375,64 +1900,61 @@ void ShowUniversalConverterBox(
 			const auto filterCat = (catIdx > 0 && catIdx < int(categories.size()))
 				? categories[catIdx]
 				: QString();
-			auto cards = std::vector<Cards::Card>();
-			for (auto i = 0; i != int(options.size()); ++i) {
-				const auto &opt = options[i];
-				if (!filterCat.isEmpty() && opt.category != filterCat) {
-					continue;
+			auto filtered = std::vector<Option>();
+			for (const auto &opt : *options) {
+				if (filterCat.isEmpty() || opt.category == filterCat) {
+					filtered.push_back(opt);
 				}
-				auto badges = std::vector<Cards::Badge>();
-				if (IsStickerKind(opt.kind)) {
-					badges.push_back({ u"sticker"_q, Cards::BadgeKind::Accent });
-				} else if (!opt.category.isEmpty()) {
-					badges.push_back({ opt.category, Cards::BadgeKind::Muted });
-				}
-				cards.push_back({
-					.id = QString::number(i),
-					.title = opt.title,
-					.subtitle = IsStickerKind(opt.kind)
-						? u"Auto-resized to 512px & optimized for Telegram stickers"_q
-						: u"Local offline conversion · no upload to external servers"_q,
-					.badges = std::move(badges),
-					.preview = Cards::LetterTile(
-						u"conv-"_q + opt.category,
-						opt.category.left(2).toUpper(),
-						st::xoCardAvatar),
-					.action = *saveToDisk
-						? u"Save"_q
-						: (confirmLabel.isEmpty() ? u"Convert"_q : confirmLabel),
-				});
 			}
-			list->setCards(std::move(cards));
+			grid->setOptions(filtered);
 		};
 
 		rebuild();
-		chips->chosenChanges() | rpl::on_next([=] { rebuild(); }, list->lifetime());
-		list->clicks() | rpl::on_next([=](QString id) {
-			const auto idx = id.toInt();
-			if (idx >= 0 && idx < int(options.size())) {
-				startBatch(options[idx].kind);
-			}
-		}, list->lifetime());
-		list->actions() | rpl::on_next([=](QString id) {
-			const auto idx = id.toInt();
-			if (idx >= 0 && idx < int(options.size())) {
-				startBatch(options[idx].kind);
-			}
-		}, list->lifetime());
+		chips->chosenChanges() | rpl::on_next([=] { rebuild(); }, grid->lifetime());
 
-		if (onDone) {
-			box->addLeftButton(rpl::single(u"Mode: Send / Save"_q), [=] {
-				*saveToDisk = !*saveToDisk;
-				rebuild();
-				box->showToast(*saveToDisk
-					? u"Mode: Convert & Save to Disk"_q
-					: u"Mode: Convert & Send in Telegram"_q);
+		// Edit in xogram Studio bridge for single image inputs!
+		const auto firstMime = QMimeDatabase().mimeTypeForFile(paths.front()).name();
+		if (paths.size() == 1 && firstMime.startsWith(u"image/"_q)) {
+			box->addLeftButton(rpl::single(u"Edit in Studio"_q), [=] {
+				auto reader = QImageReader(activePaths->front());
+				reader.setAutoTransform(true);
+				const auto img = reader.read();
+				if (img.isNull()) {
+					box->showToast(u"Could not open image in Studio."_q);
+					return;
+				}
+				Xogram::Studio::OpenStudio({
+					.image = img,
+					.title = QFileInfo(activePaths->front()).fileName(),
+					.done = [=](QImage edited, const Xogram::Studio::Document &) {
+						if (edited.isNull()) {
+							return;
+						}
+						const auto out = OutputPath(activePaths->front(), u"studio"_q, u"png"_q);
+						if (edited.save(out, "PNG")) {
+							*activePaths = QStringList{ out };
+							if (weakBox) {
+								header->setFiles(*activePaths);
+								statusLabel->setText(u"Updated from xogram Studio — pick a format & convert!"_q);
+								weakBox->showToast(u"Edited image loaded from Studio!"_q);
+							}
+						}
+					},
+				});
 			});
-		} else {
-			*saveToDisk = true;
-			rebuild();
 		}
+
+		auto actionLabel = saveToDisk->value() | rpl::map([=](bool save) {
+			if (save) {
+				return u"Convert & Save"_q;
+			}
+			return confirmLabel.isEmpty() ? u"Convert & Send"_q : confirmLabel;
+		});
+		box->addButton(std::move(actionLabel), [=] {
+			if (*startBatch) {
+				(*startBatch)(grid->selectedKind());
+			}
+		});
 		box->addButton(rpl::single(u"Cancel"_q), [=] { box->closeBox(); });
 	}));
 }
