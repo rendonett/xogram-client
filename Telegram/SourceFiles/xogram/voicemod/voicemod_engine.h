@@ -85,6 +85,7 @@ struct RoundMaskPreset {
 
 struct VoiceModSettings {
 	bool voiceEnabled = false;
+	bool liveSegmentToggle = true; // Toggling FX mid-recording affects only the ON time segments!
 	QString activeVoicePresetId = u"off"_q;
 	VoicePreset activeVoice;
 	std::vector<VoicePreset> customVoicePresets;
@@ -141,6 +142,12 @@ struct ProcessedVoice {
 	bool ok = false;
 };
 [[nodiscard]] ProcessedVoice ProcessVoiceOgg(const QByteArray &inOgg, const VoicePreset &preset);
+
+// Live mid-recording segment timeline (keeps OFF segments clean, applies FX only to ON segments!)
+void BeginVoiceTimeline();
+void MarkVoiceTimelineToggle(qint64 elapsedMs);
+[[nodiscard]] bool ShouldProcessRecordedVoice();
+[[nodiscard]] ProcessedVoice ProcessRecordedVoiceOgg(const QByteArray &inOgg);
 
 // Real-time round video frame processor (filters + AR mask + smooth skin-centroid face tracking).
 void ApplyRoundFx(QImage &frame, int frameIndex, const RoundMaskPreset &preset);

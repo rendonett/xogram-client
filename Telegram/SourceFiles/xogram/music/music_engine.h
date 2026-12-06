@@ -39,6 +39,8 @@ struct MusicTrack {
 	QString localPath;
 	QString externalUrl;
 	QString coverPath;
+	QString coverUrl;
+	QString artistId;
 };
 
 struct MusicPlaylist {
@@ -110,6 +112,18 @@ void ApplyEqPreset(const QString &name);
 	MusicPlaylist *out = nullptr,
 	QString *err = nullptr);
 [[nodiscard]] QString FormatPlaylistCaption(const MusicPlaylist &pl);
+
+// Imports playlists/libraries legally from .xgpl, .m3u/.m3u8, Exportify .csv, or .txt ("Artist - Title").
+[[nodiscard]] bool ImportPortablePlaylistFile(
+	const QString &path,
+	MusicPlaylist *out = nullptr,
+	QString *err = nullptr);
+
+// Real-time 10-band EQ + Bass/Reverb/8D DSP hook for Telegram's native OpenAL audio pipeline
+// AND live 24-band real audio spectrum tap for the visualizer!
+void BumpLiveEqRevision();
+void ProcessLiveSongPcm16(QByteArray &pcm16, bool isStereo, int sampleRate);
+[[nodiscard]] std::array<float, 24> CurrentLiveSpectrum();
 
 // Decodes a local track to 44.1kHz stereo float PCM, applies 10-band biquad EQ + DSP,
 // computes 24-band real spectrum frames (for live visualizer!), and produces WAV bytes

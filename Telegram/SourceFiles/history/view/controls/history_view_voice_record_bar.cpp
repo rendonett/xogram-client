@@ -2672,6 +2672,12 @@ void VoiceRecordBar::setTranscribeButtonVisible(bool visible) {
 					Xogram::VoiceMod::SelectVoicePreset(u"studio"_q);
 					vm.voiceEnabled = true;
 				}
+				if (isRecording()) {
+					const qint64 elapsedMs = (_recordingSamples > 0)
+						? (qint64(_recordingSamples) * 1000LL / 48000LL)
+						: std::max<qint64>(0, crl::now() - _voiceRecStartTime);
+					Xogram::VoiceMod::MarkVoiceTimelineToggle(elapsedMs);
+				}
 			}
 			Xogram::VoiceMod::Save();
 			if (_fxButton) _fxButton->update();
@@ -3271,6 +3277,10 @@ void VoiceRecordBar::startRecording() {
 		startRedCircleAnimation();
 
 		_recording = true;
+		if (!_recordingVideo && !_paused.current()) {
+			_voiceRecStartTime = crl::now();
+			Xogram::VoiceMod::BeginVoiceTimeline();
+		}
 		if (_paused.current()) {
 			_paused = false;
 			if (_videoRecorder) {
@@ -3728,14 +3738,13 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 				this,
 				[=, this](Fn<void()> &&close)
 				{
-					if (Xogram::VoiceMod::HasActiveVoiceFx()) {
+					if (Xogram::VoiceMod::ShouldProcessRecordedVoice()) {
 						const auto rawBytes = _data.content;
 						const auto rawWf = _data.waveform;
 						const auto dur = _data.duration;
-						const auto preset = Xogram::VoiceMod::Current().activeVoice;
 						const auto guard = QPointer<VoiceRecordBar>(this);
 						crl::async([=] {
-							auto proc = Xogram::VoiceMod::ProcessVoiceOgg(rawBytes, preset);
+							auto proc = Xogram::VoiceMod::ProcessRecordedVoiceOgg(rawBytes);
 							crl::on_main([=, proc = std::move(proc)]() mutable {
 								if (!guard) return;
 								VoiceWaveform wf = rawWf;
@@ -3859,15 +3868,14 @@ void VoiceRecordBar::requestToSendWithOptions(Api::SendOptions options) {
 			this,
 			[=, this](Fn<void()> &&close)
 			{
-				if (!video && Xogram::VoiceMod::HasActiveVoiceFx()) {
+				if (!video && Xogram::VoiceMod::ShouldProcessRecordedVoice()) {
 					const auto rawBytes = _data.content;
 					const auto rawWf = _data.waveform;
 					const auto dur = _data.duration;
 					const auto vSrc = _data.videoSource;
-					const auto preset = Xogram::VoiceMod::Current().activeVoice;
 					const auto guard = QPointer<VoiceRecordBar>(this);
 					crl::async([=] {
-						auto proc = Xogram::VoiceMod::ProcessVoiceOgg(rawBytes, preset);
+						auto proc = Xogram::VoiceMod::ProcessRecordedVoiceOgg(rawBytes);
 						crl::on_main([=, proc = std::move(proc)]() mutable {
 							if (!guard) return;
 							VoiceWaveform wf = rawWf;

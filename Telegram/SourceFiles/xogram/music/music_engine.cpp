@@ -22,10 +22,13 @@ extern "C" {
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QSaveFile>
+#include <QtCore/QTextStream>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 
 namespace Xogram::Music {
 namespace {
@@ -56,6 +59,8 @@ constexpr std::array<double, 10> kBandFreqs = {
 	o[u"localPath"_q] = t.localPath;
 	o[u"externalUrl"_q] = t.externalUrl;
 	o[u"coverPath"_q] = t.coverPath;
+	if (!t.coverUrl.isEmpty()) o[u"coverUrl"_q] = t.coverUrl;
+	if (!t.artistId.isEmpty()) o[u"artistId"_q] = t.artistId;
 	return o;
 }
 
@@ -71,6 +76,8 @@ constexpr std::array<double, 10> kBandFreqs = {
 	t.localPath = o[u"localPath"_q].toString();
 	t.externalUrl = o[u"externalUrl"_q].toString();
 	t.coverPath = o[u"coverPath"_q].toString();
+	t.coverUrl = o[u"coverUrl"_q].toString();
+	t.artistId = o[u"artistId"_q].toString();
 	return t;
 }
 
@@ -628,6 +635,308 @@ PreparedPlayback RenderTrackForPlayback(
 	}
 	res.ok = true;
 	return res;
+}
+
+namespace {
+
+struct LiveDspState {
+	std::mutex mutex;
+	std::atomic<uint64_t> eqRevision{ 1 };
+	uint64_t appliedRevision = 0;
+	int appliedRate = 0;
+	EqualizerConfig eq;
+	std::array<Biquad, 10> filters{};
+	float lpL = 0.0f;
+	float lpR = 0.0f;
+	std::vector<float> revBuf;
+	size_t revPos = 0;
+	uint64_t sampleCounter = 0;
+	std::array<float, 24> latestSpectrum{};
+};
+
+LiveDspState &LiveDsp() {
+	static LiveDspState s;
+	return s;
+}
+
+[[nodiscard]] QStringList ParseCsvRow(const QString &line) {
+	QStringList cols;
+	QString cur;
+	bool inQuotes = false;
+	for (int i = 0; i < line.size(); ++i) {
+		const QChar ch = line[i];
+		if (ch == '"') {
+			if (inQuotes && i + 1 < line.size() && line[i + 1] == '"') {
+				cur.append('"');
+				++i;
+			} else {
+				inQuotes = !inQuotes;
+			}
+		} else if (ch == ',' && !inQuotes) {
+			cols.push_back(cur.trimmed());
+			cur.clear();
+		} else {
+			cur.append(ch);
+		}
+	}
+	cols.push_back(cur.trimmed());
+	return cols;
+}
+
+} // namespace
+
+void BumpLiveEqRevision() {
+	auto &st = LiveDsp();
+	{
+		std::lock_guard<std::mutex> lock(st.mutex);
+		st.eq = Current().eq;
+	}
+	st.eqRevision.fetch_add(1, std::memory_order_release);
+}
+
+void ProcessLiveSongPcm16(QByteArray &pcm16, bool isStereo, int sampleRate) {
+	if (pcm16.isEmpty() || sampleRate <= 0) return;
+	auto &st = LiveDsp();
+	std::lock_guard<std::mutex> lock(st.mutex);
+
+	const uint64_t rev = st.eqRevision.load(std::memory_order_acquire);
+	if (st.appliedRevision == 0) {
+		st.eq = Current().eq;
+	}
+	if (rev != st.appliedRevision || sampleRate != st.appliedRate) {
+		st.appliedRevision = rev;
+		st.appliedRate = sampleRate;
+		for (int b = 0; b < 10; ++b) {
+			st.filters[b].setPeaking(kBandFreqs[b], double(sampleRate), 1.4, st.eq.gainsDb[b]);
+		}
+		if (st.revBuf.size() != size_t(sampleRate) * 2) {
+			st.revBuf.assign(size_t(sampleRate) * 2, 0.0f);
+			st.revPos = 0;
+		}
+	}
+
+	auto *samples = reinterpret_cast<int16_t*>(pcm16.data());
+	const size_t totalInt16 = size_t(pcm16.size()) / sizeof(int16_t);
+	const size_t frames = isStereo ? (totalInt16 / 2) : totalInt16;
+	if (frames == 0) return;
+
+	bool anyBand = false;
+	if (st.eq.enabled) {
+		for (double g : st.eq.gainsDb) {
+			if (std::abs(g) >= 0.05) { anyBand = true; break; }
+		}
+	}
+	const float bassAmt = st.eq.bassBoost / 100.0f;
+	const float revAmt = st.eq.reverbMix / 100.0f;
+	const bool doDsp = anyBand || bassAmt > 0.01f || revAmt > 0.01f || st.eq.spatial8D;
+	const size_t revCap = std::max<size_t>(1, st.revBuf.size() / 2);
+	const size_t tap1Off = std::min(revCap - 1, size_t(sampleRate * 0.032));
+	const size_t tap2Off = std::min(revCap - 1, size_t(sampleRate * 0.061));
+
+	if (doDsp) {
+		for (size_t i = 0; i < frames; ++i) {
+			float l = isStereo ? (samples[i * 2] / 32768.0f) : (samples[i] / 32768.0f);
+			float r = isStereo ? (samples[i * 2 + 1] / 32768.0f) : l;
+
+			if (anyBand) {
+				for (int b = 0; b < 10; ++b) {
+					if (std::abs(st.eq.gainsDb[b]) >= 0.05) {
+						st.filters[b].processStereo(l, r);
+					}
+				}
+			}
+			if (bassAmt > 0.01f) {
+				st.lpL = st.lpL * 0.965f + l * 0.035f;
+				st.lpR = st.lpR * 0.965f + r * 0.035f;
+				l += st.lpL * bassAmt * 1.85f;
+				r += st.lpR * bassAmt * 1.85f;
+			}
+			if (revAmt > 0.01f && revCap > 3000) {
+				const size_t t1 = (st.revPos + revCap - tap1Off) % revCap;
+				const size_t t2 = (st.revPos + revCap - tap2Off) % revCap;
+				const float wl = st.revBuf[t1 * 2] * 0.60f + st.revBuf[t2 * 2] * 0.40f;
+				const float wr = st.revBuf[t1 * 2 + 1] * 0.60f + st.revBuf[t2 * 2 + 1] * 0.40f;
+				st.revBuf[st.revPos * 2] = std::clamp(l + wl * 0.42f, -1.0f, 1.0f);
+				st.revBuf[st.revPos * 2 + 1] = std::clamp(r + wr * 0.42f, -1.0f, 1.0f);
+				st.revPos = (st.revPos + 1) % revCap;
+				l = l * (1.0f - 0.28f * revAmt) + wl * revAmt * 0.65f;
+				r = r * (1.0f - 0.28f * revAmt) + wr * revAmt * 0.65f;
+			}
+			if (st.eq.spatial8D && isStereo) {
+				const float pan = 0.5f + 0.45f * std::sin(float(2.0 * kPi * 0.22 * double(st.sampleCounter + i) / double(sampleRate)));
+				l *= (1.15f - pan * 0.80f);
+				r *= (0.35f + pan * 0.80f);
+			}
+			l = std::clamp(std::tanh(l), -0.97f, 0.97f);
+			r = std::clamp(std::tanh(r), -0.97f, 0.97f);
+			if (isStereo) {
+				samples[i * 2] = int16_t(std::clamp(int(std::lround(l * 32767.0f)), -32768, 32767));
+				samples[i * 2 + 1] = int16_t(std::clamp(int(std::lround(r * 32767.0f)), -32768, 32767));
+			} else {
+				samples[i] = int16_t(std::clamp(int(std::lround(0.5f * (l + r) * 32767.0f)), -32768, 32767));
+			}
+		}
+	}
+	st.sampleCounter += frames;
+
+	// Compute real 24-band Goertzel spectrum from the tail 256 frames for live visualizer!
+	constexpr int kWin = 256;
+	const size_t base = (frames > size_t(kWin)) ? (frames - size_t(kWin)) : 0;
+	const size_t winN = std::min<size_t>(size_t(kWin), frames - base);
+	for (int b = 0; b < 24; ++b) {
+		const double f = 55.0 * std::pow(12000.0 / 55.0, double(b) / 23.0);
+		const float c = float(2.0 * std::cos(2.0 * kPi * std::min(f, sampleRate * 0.45) / double(sampleRate)));
+		float s0 = 0.f, s1 = 0.f, s2 = 0.f;
+		for (size_t k = 0; k < winN; ++k) {
+			const size_t idx = base + k;
+			const float m = isStereo
+				? (0.5f * (samples[idx * 2] + samples[idx * 2 + 1]) / 32768.0f)
+				: (samples[idx] / 32768.0f);
+			s0 = m + c * s1 - s2;
+			s2 = s1;
+			s1 = s0;
+		}
+		const float power = std::max(0.0f, s1 * s1 + s2 * s2 - c * s1 * s2);
+		const float mag = std::sqrt(power) / (float(winN) * 0.20f);
+		const float bar = std::clamp(std::pow(mag, 0.62f), 0.04f, 1.0f);
+		st.latestSpectrum[b] = st.latestSpectrum[b] * 0.35f + bar * 0.65f;
+	}
+}
+
+std::array<float, 24> CurrentLiveSpectrum() {
+	auto &st = LiveDsp();
+	std::lock_guard<std::mutex> lock(st.mutex);
+	return st.latestSpectrum;
+}
+
+bool ImportPortablePlaylistFile(const QString &path, MusicPlaylist *out, QString *err) {
+	const QString ext = QFileInfo(path).suffix().toLower();
+	if (ext == u"xgpl"_q || ext == u"json"_q) {
+		return ImportPlaylistXgpl(path, out, err);
+	}
+	QFile f(path);
+	if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+		if (err) *err = u"Cannot open file."_q;
+		return false;
+	}
+	MusicPlaylist pl;
+	pl.id = u"imp_%1"_q.arg(QDateTime::currentMSecsSinceEpoch());
+	pl.name = QFileInfo(path).completeBaseName();
+	QTextStream ts(&f);
+	const QString baseDir = QFileInfo(path).absolutePath();
+
+	if (ext == u"csv"_q) {
+		// Supports Exportify / Spotify GDPR / Apple Music / Soundiiz CSV exports
+		int titleCol = -1, artistCol = -1, albumCol = -1, durCol = -1, urlCol = -1;
+		int rowNum = 0;
+		while (!ts.atEnd()) {
+			const QString line = ts.readLine().trimmed();
+			if (line.isEmpty()) continue;
+			const auto cols = ParseCsvRow(line);
+			if (rowNum == 0) {
+				for (int i = 0; i < cols.size(); ++i) {
+					const auto h = cols[i].toLower();
+					if (titleCol < 0 && (h.contains(u"track name"_q) || h == u"title"_q || h == u"name"_q || h == u"song"_q)) titleCol = i;
+					else if (artistCol < 0 && (h.contains(u"artist"_q) || h == u"performer"_q)) artistCol = i;
+					else if (albumCol < 0 && h.contains(u"album"_q)) albumCol = i;
+					else if (durCol < 0 && h.contains(u"duration"_q)) durCol = i;
+					else if (urlCol < 0 && (h.contains(u"url"_q) || h.contains(u"uri"_q))) urlCol = i;
+				}
+				if (titleCol < 0) { titleCol = 0; artistCol = (cols.size() > 1 ? 1 : -1); }
+				++rowNum;
+				continue;
+			}
+			++rowNum;
+			if (titleCol >= cols.size()) continue;
+			MusicTrack t;
+			t.id = u"csv_%1_%2"_q.arg(QDateTime::currentMSecsSinceEpoch()).arg(rowNum);
+			t.title = cols[titleCol];
+			t.artist = (artistCol >= 0 && artistCol < cols.size()) ? cols[artistCol] : u"Unknown Artist"_q;
+			if (albumCol >= 0 && albumCol < cols.size()) t.album = cols[albumCol];
+			if (durCol >= 0 && durCol < cols.size()) {
+				const int raw = cols[durCol].toInt();
+				t.durationSec = (raw > 3600) ? (raw / 1000) : raw;
+			}
+			if (urlCol >= 0 && urlCol < cols.size()) t.externalUrl = cols[urlCol];
+			t.source = TrackSource::WebLink;
+			if (!t.title.isEmpty()) pl.tracks.push_back(std::move(t));
+		}
+	} else if (ext == u"m3u"_q || ext == u"m3u8"_q) {
+		QString pendingTitle;
+		QString pendingArtist;
+		int pendingDur = 0;
+		int idx = 0;
+		while (!ts.atEnd()) {
+			const QString line = ts.readLine().trimmed();
+			if (line.isEmpty()) continue;
+			if (line.startsWith(u"#EXTINF:"_q, Qt::CaseInsensitive)) {
+				const int comma = line.indexOf(',');
+				if (comma > 8) {
+					pendingDur = std::max(0, line.mid(8, comma - 8).toInt());
+					const QString info = line.mid(comma + 1).trimmed();
+					const int dash = info.indexOf(u" - "_q);
+					if (dash > 0) {
+						pendingArtist = info.left(dash).trimmed();
+						pendingTitle = info.mid(dash + 3).trimmed();
+					} else {
+						pendingTitle = info;
+						pendingArtist.clear();
+					}
+				}
+				continue;
+			}
+			if (line.startsWith('#')) continue;
+			++idx;
+			MusicTrack t;
+			const QString resolved = QFileInfo(line).isAbsolute() ? line : QDir(baseDir).filePath(line);
+			if (QFileInfo::exists(resolved)) {
+				t = ProbeAudioTrack(resolved);
+			} else {
+				t.id = u"m3u_%1_%2"_q.arg(QDateTime::currentMSecsSinceEpoch()).arg(idx);
+				t.title = pendingTitle.isEmpty() ? QFileInfo(line).completeBaseName() : pendingTitle;
+				t.artist = pendingArtist.isEmpty() ? u"Unknown Artist"_q : pendingArtist;
+				t.durationSec = pendingDur;
+				if (line.startsWith(u"http"_q, Qt::CaseInsensitive)) t.externalUrl = line;
+				t.source = TrackSource::WebLink;
+			}
+			if (!pendingTitle.isEmpty()) t.title = pendingTitle;
+			if (!pendingArtist.isEmpty()) t.artist = pendingArtist;
+			pl.tracks.push_back(std::move(t));
+			pendingTitle.clear(); pendingArtist.clear(); pendingDur = 0;
+		}
+	} else {
+		// Plain .txt tracklist ("Artist - Title" per line)
+		int idx = 0;
+		while (!ts.atEnd()) {
+			const QString line = ts.readLine().trimmed();
+			if (line.isEmpty() || line.startsWith('#')) continue;
+			++idx;
+			MusicTrack t;
+			t.id = u"txt_%1_%2"_q.arg(QDateTime::currentMSecsSinceEpoch()).arg(idx);
+			int sep = line.indexOf(u" — "_q);
+			int sepLen = 3;
+			if (sep < 0) { sep = line.indexOf(u" - "_q); sepLen = 3; }
+			if (sep < 0) { sep = line.indexOf(u" – "_q); sepLen = 3; }
+			if (sep > 0) {
+				t.artist = line.left(sep).trimmed();
+				t.title = line.mid(sep + sepLen).trimmed();
+			} else {
+				t.artist = u"Unknown Artist"_q;
+				t.title = line;
+			}
+			t.source = TrackSource::WebLink;
+			pl.tracks.push_back(std::move(t));
+		}
+	}
+
+	if (pl.tracks.empty()) {
+		if (err) *err = u"No tracks found in file."_q;
+		return false;
+	}
+	Current().playlists.push_back(pl);
+	Save();
+	if (out) *out = std::move(pl);
+	return true;
 }
 
 } // namespace Xogram::Music

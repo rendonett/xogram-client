@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/audio/media_audio_ffmpeg_loader.h"
 #include "media/audio/media_child_ffmpeg_loader.h"
 #include "media/media_common.h"
+#include "xogram/music/music_engine.h"
 
 namespace Media {
 namespace Player {
@@ -284,6 +285,12 @@ void Loaders::loadData(AudioMsgId audio, crl::time positionMs) {
 		}
 		track->waitingForBuffer = false;
 
+		if (type == AudioMsgId::Type::Song) {
+			Xogram::Music::ProcessLiveSongPcm16(
+				accumulated,
+				(track->format == AL_FORMAT_STEREO16),
+				track->state.frequency);
+		}
 		track->withSpeed.buffered[bufferIndex] = accumulated;
 		track->withSpeed.samples[bufferIndex] = accumulatedCount;
 		track->withSpeed.bufferedLength += accumulatedCount;

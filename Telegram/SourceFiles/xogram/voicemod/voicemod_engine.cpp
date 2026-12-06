@@ -158,6 +158,12 @@ constexpr double kPi = 3.14159265358979323846;
 	return m;
 }
 
+struct VoiceTimelineSeg {
+	qint64 startMs = 0;
+	bool enabled = false;
+	VoicePreset preset;
+};
+
 struct State {
 	VoiceModSettings settings;
 	bool loaded = false;
@@ -165,6 +171,8 @@ struct State {
 	double faceCx = 0.5;
 	double faceCy = 0.44;
 	double faceScale = 1.0;
+	std::mutex timelineMutex;
+	std::vector<VoiceTimelineSeg> timeline;
 };
 
 State &S() {
@@ -185,6 +193,7 @@ void EnsureLoaded() {
 	if (!doc.isObject()) return;
 	const auto o = doc.object();
 	st.settings.voiceEnabled = o[u"voiceEnabled"_q].toBool(false);
+	st.settings.liveSegmentToggle = o[u"liveSegmentToggle"_q].toBool(true);
 	st.settings.activeVoicePresetId = o[u"activeVoicePresetId"_q].toString(u"off"_q);
 	if (o.contains(u"activeVoice"_q)) {
 		st.settings.activeVoice = DeserializeVoice(o[u"activeVoice"_q].toObject());
@@ -899,6 +908,7 @@ void Save() {
 	const auto &s = S().settings;
 	QJsonObject o;
 	o[u"voiceEnabled"_q] = s.voiceEnabled;
+	o[u"liveSegmentToggle"_q] = s.liveSegmentToggle;
 	o[u"activeVoicePresetId"_q] = s.activeVoicePresetId;
 	o[u"activeVoice"_q] = SerializeVoice(s.activeVoice);
 	QJsonArray cv;
@@ -1318,6 +1328,116 @@ ProcessedVoice ProcessVoiceOgg(const QByteArray &inOgg, const VoicePreset &prese
 		const size_t end = std::min(pcm.size(), start + step);
 		float peak = 0.0f;
 		for (size_t i = start; i < end; ++i) peak = std::max(peak, std::abs(pcm[i]));
+		bars[b] = peak;
+		globalMax = std::max(globalMax, peak);
+	}
+	for (int b = 0; b < 100; ++b) {
+		res.waveform[b] = char(std::clamp(int(std::lround((bars[b] / globalMax) * 31.0f)), 0, 31));
+	}
+	res.ok = true;
+	return res;
+}
+
+void BeginVoiceTimeline() {
+	auto &st = S();
+	EnsureLoaded();
+	std::lock_guard<std::mutex> lock(st.timelineMutex);
+	st.timeline.clear();
+	st.timeline.push_back({ 0, HasActiveVoiceFx(), st.settings.activeVoice });
+}
+
+void MarkVoiceTimelineToggle(qint64 elapsedMs) {
+	auto &st = S();
+	EnsureLoaded();
+	std::lock_guard<std::mutex> lock(st.timelineMutex);
+	const qint64 t = std::max<qint64>(0, elapsedMs);
+	if (st.timeline.empty()) {
+		st.timeline.push_back({ 0, false, VoicePreset{} });
+	}
+	if (!st.timeline.empty() && std::abs(st.timeline.back().startMs - t) < 30) {
+		st.timeline.back().enabled = HasActiveVoiceFx();
+		st.timeline.back().preset = st.settings.activeVoice;
+	} else {
+		st.timeline.push_back({ t, HasActiveVoiceFx(), st.settings.activeVoice });
+	}
+}
+
+bool ShouldProcessRecordedVoice() {
+	const auto &s = Current();
+	if (!s.liveSegmentToggle) {
+		return HasActiveVoiceFx();
+	}
+	auto &st = S();
+	std::lock_guard<std::mutex> lock(st.timelineMutex);
+	if (st.timeline.empty()) {
+		return HasActiveVoiceFx();
+	}
+	for (const auto &seg : st.timeline) {
+		if (seg.enabled) return true;
+	}
+	return false;
+}
+
+ProcessedVoice ProcessRecordedVoiceOgg(const QByteArray &inOgg) {
+	const auto &s = Current();
+	std::vector<VoiceTimelineSeg> segs;
+	if (s.liveSegmentToggle) {
+		auto &st = S();
+		std::lock_guard<std::mutex> lock(st.timelineMutex);
+		segs = st.timeline;
+	}
+	if (!s.liveSegmentToggle || segs.size() <= 1) {
+		if (segs.size() == 1 && !segs[0].enabled) {
+			return {};
+		}
+		const auto preset = (segs.size() == 1 && segs[0].enabled) ? segs[0].preset : s.activeVoice;
+		return ProcessVoiceOgg(inOgg, preset);
+	}
+
+	ProcessedVoice res;
+	std::vector<float> pcm;
+	if (!DecodeBytesToMonoRate(inOgg, 48000, pcm) || pcm.empty()) {
+		return res;
+	}
+	const size_t total = pcm.size();
+	std::vector<float> out = pcm; // OFF segments remain 100% untouched original voice!
+	constexpr size_t kFadeSamples = 720; // 15 ms smooth boundary crossfade @ 48kHz
+
+	for (size_t i = 0; i < segs.size(); ++i) {
+		if (!segs[i].enabled) continue;
+		const size_t s0 = std::min(total, size_t(std::max<qint64>(0, segs[i].startMs)) * 48);
+		const size_t s1 = (i + 1 < segs.size())
+			? std::min(total, size_t(std::max<qint64>(0, segs[i + 1].startMs)) * 48)
+			: total;
+		if (s1 <= s0 + 64) continue;
+
+		std::vector<float> chunk(pcm.begin() + s0, pcm.begin() + s1);
+		ApplyVoiceDsp(chunk, 48000, segs[i].preset);
+		const size_t n = std::min(chunk.size(), s1 - s0);
+		for (size_t k = 0; k < n; ++k) {
+			float w = 1.0f;
+			if (s0 > 0 && k < kFadeSamples) {
+				w = std::min(w, float(k) / float(kFadeSamples));
+			}
+			if (s1 < total && (n - 1 - k) < kFadeSamples) {
+				w = std::min(w, float(n - 1 - k) / float(kFadeSamples));
+			}
+			out[s0 + k] = out[s0 + k] * (1.0f - w) + chunk[k] * w;
+		}
+	}
+
+	res.oggBytes = EncodeMono48kToOggOpus(out);
+	if (res.oggBytes.isEmpty()) return res;
+
+	res.waveform.resize(100);
+	const size_t step = std::max<size_t>(1, out.size() / 100);
+	float globalMax = 1e-4f;
+	std::vector<float> bars(100, 0.0f);
+	for (int b = 0; b < 100; ++b) {
+		const size_t start = size_t(b) * step;
+		const size_t end = std::min(out.size(), start + step);
+		float peak = 0.0f;
+		for (size_t j = start; j < end; ++j) peak = std::max(peak, std::abs(out[j]));
 		bars[b] = peak;
 		globalMax = std::max(globalMax, peak);
 	}

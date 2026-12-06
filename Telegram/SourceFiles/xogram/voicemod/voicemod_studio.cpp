@@ -335,6 +335,14 @@ private:
 		_sampleLbl = new QLabel(audCard);
 		_sampleLbl->setObjectName(u"Muted"_q);
 		al->addWidget(_sampleLbl);
+
+		_liveSegCheck = new QCheckBox(u"Live FX segments (toggle mid-recording affects only ON parts)"_q, audCard);
+		connect(_liveSegCheck, &QCheckBox::toggled, this, [=](bool on) {
+			if (_updating) return;
+			Current().liveSegmentToggle = on;
+			Save();
+		});
+		al->addWidget(_liveSegCheck);
 		lay->addWidget(audCard);
 
 		// 2. Preset Chip Grid (21 built-in + custom presets)
@@ -834,6 +842,7 @@ private:
 		_updating = true;
 		const auto &s = Current();
 		_voiceEnableCheck->setChecked(s.voiceEnabled);
+		if (_liveSegCheck) _liveSegCheck->setChecked(s.liveSegmentToggle);
 		syncSampleLabel();
 		rebuildVoiceChips();
 
@@ -883,6 +892,7 @@ private:
 
 	// Voice tab
 	QCheckBox *_voiceEnableCheck = nullptr;
+	QCheckBox *_liveSegCheck = nullptr;
 	QPushButton *_recBtn = nullptr;
 	QLabel *_sampleLbl = nullptr;
 	QWidget *_voiceChipHost = nullptr;

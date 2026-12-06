@@ -230,6 +230,7 @@ private:
 	rpl::variable<bool> _inField = false;
 	rpl::variable<bool> _lockShowing = false;
 	int _recordingSamples = 0;
+	crl::time _voiceRecStartTime = 0;
 	float64 _redCircleProgress = 0.;
 
 	rpl::event_stream<> _recordingTipRequests;
