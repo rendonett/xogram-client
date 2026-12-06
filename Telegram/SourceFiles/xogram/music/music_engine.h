@@ -24,6 +24,7 @@ enum class TrackSource : int {
 	YandexMusic = 5,
 	WebLink = 6,
 	YouTube = 7,
+	Audius = 8,
 };
 
 [[nodiscard]] QString SourceBadge(TrackSource s);

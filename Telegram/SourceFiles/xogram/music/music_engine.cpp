@@ -73,7 +73,7 @@ constexpr std::array<double, 10> kBandFreqs = {
 	t.artist = o[u"artist"_q].toString(u"Unknown Artist"_q);
 	t.album = o[u"album"_q].toString();
 	t.durationSec = std::max(0, o[u"durationSec"_q].toInt(0));
-	t.source = TrackSource(std::clamp(o[u"source"_q].toInt(0), 0, 7));
+	t.source = TrackSource(std::clamp(o[u"source"_q].toInt(0), 0, 8));
 	t.localPath = o[u"localPath"_q].toString();
 	t.externalUrl = o[u"externalUrl"_q].toString();
 	t.coverPath = o[u"coverPath"_q].toString();
@@ -245,6 +245,7 @@ QString SourceBadge(TrackSource s) {
 	case TrackSource::YandexMusic: return u"YM"_q;
 	case TrackSource::WebLink: return u"LINK"_q;
 	case TrackSource::YouTube: return u"YT"_q;
+	case TrackSource::Audius: return u"AUDIUS"_q;
 	}
 	return u"LOCAL"_q;
 }
@@ -259,6 +260,7 @@ QColor SourceColor(TrackSource s) {
 	case TrackSource::YandexMusic: return QColor(0xfc, 0x3f, 0x1d);
 	case TrackSource::WebLink: return QColor(0xa8, 0x55, 0xf7);
 	case TrackSource::YouTube: return QColor(0xff, 0x2a, 0x2a);
+	case TrackSource::Audius: return QColor(0xcc, 0x0f, 0xe0);
 	}
 	return QColor(0x4f, 0xa8, 0xff);
 }
