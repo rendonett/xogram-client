@@ -121,6 +121,7 @@ enum class ThemeElement {
 	DangerFg,
 	PopupBg,
 	Scrollbar,
+	VoiceMedia,
 	Divider,
 	NotesBg,
 	NotesAccent,
@@ -155,6 +156,7 @@ struct PaletteConfig {
 	QColor dangerFg = QColor(0xef, 0x5b, 0x5b);
 	QColor popupBg = QColor(0x18, 0x1e, 0x2a);
 	QColor scrollbar = QColor(0x7c, 0x96, 0xb8);
+	QColor voiceMedia = QColor(0x4f, 0xa8, 0xff);
 	QColor divider = QColor(0x28, 0x32, 0x44);
 	QColor notesBg = QColor(0x16, 0x1b, 0x24);
 	QColor notesAccent = QColor(0x4f, 0xa8, 0xff);

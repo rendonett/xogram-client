@@ -238,6 +238,7 @@ State &S() {
 	o[u"dangerFg"_q] = ColorToHex(p.dangerFg);
 	o[u"popupBg"_q] = ColorToHex(p.popupBg);
 	o[u"scrollbar"_q] = ColorToHex(p.scrollbar);
+	o[u"voiceMedia"_q] = ColorToHex(p.voiceMedia);
 	o[u"divider"_q] = ColorToHex(p.divider);
 	o[u"notesBg"_q] = ColorToHex(p.notesBg);
 	o[u"notesAccent"_q] = ColorToHex(p.notesAccent);
@@ -272,6 +273,7 @@ State &S() {
 	p.dangerFg = ColorFromHex(o[u"dangerFg"_q].toString(), p.dangerFg);
 	p.popupBg = ColorFromHex(o[u"popupBg"_q].toString(), p.windowBg);
 	p.scrollbar = ColorFromHex(o[u"scrollbar"_q].toString(), Mix(p.secondaryText, p.accent, 0.35));
+	p.voiceMedia = ColorFromHex(o[u"voiceMedia"_q].toString(), p.accent);
 	p.divider = ColorFromHex(o[u"divider"_q].toString(), p.divider);
 	p.notesBg = ColorFromHex(o[u"notesBg"_q].toString(), p.notesBg);
 	p.notesAccent = ColorFromHex(o[u"notesAccent"_q].toString(), p.notesAccent);
@@ -642,6 +644,7 @@ QColor PaletteConfig::colorOf(ThemeElement el) const {
 	case ThemeElement::DangerFg: return dangerFg;
 	case ThemeElement::PopupBg: return popupBg;
 	case ThemeElement::Scrollbar: return scrollbar;
+	case ThemeElement::VoiceMedia: return voiceMedia;
 	case ThemeElement::Divider: return divider;
 	case ThemeElement::NotesBg: return notesBg;
 	case ThemeElement::NotesAccent: return notesAccent;
@@ -675,6 +678,7 @@ void PaletteConfig::setColorOf(ThemeElement el, const QColor &c) {
 	case ThemeElement::DangerFg: dangerFg = c; break;
 	case ThemeElement::PopupBg: popupBg = c; break;
 	case ThemeElement::Scrollbar: scrollbar = c; break;
+	case ThemeElement::VoiceMedia: voiceMedia = c; break;
 	case ThemeElement::Divider: divider = c; break;
 	case ThemeElement::NotesBg: notesBg = c; break;
 	case ThemeElement::NotesAccent: notesAccent = c; break;
@@ -1295,6 +1299,11 @@ const std::vector<ThemePreset> &BuiltInPresets() {
 			list.push_back(std::move(p));
 		}
 
+		// Sync voice/media play & waveform accent to each preset's accent so no
+		// default green Telegram theme colors ever leak into voice messages.
+		for (auto &pr : list) {
+			pr.palette.voiceMedia = pr.palette.accent;
+		}
 		return list;
 	}();
 	return presets;
@@ -1541,12 +1550,81 @@ QByteArray CompilePaletteBytes(const PaletteConfig &p) {
 	set("msgOutServiceFg", dark ? Mix(p.accent, white, 0.35) : p.accent);
 	set("msgOutServiceFgSelected", dark ? Mix(p.accent, white, 0.35) : p.accent);
 	set("msgInReplyBarColor", p.accent);
+	set("msgInReplyBarSelColor", white);
 	set("msgOutReplyBarColor", dark ? Mix(p.accent, white, 0.35) : p.accent);
+	set("msgOutReplyBarSelColor", white);
+	set("msgInMonoFg", p.accent);
+	set("msgInMonoFgSelected", white);
+	set("msgOutMonoFg", dark ? Mix(p.accent, white, 0.40) : p.accent);
+	set("msgOutMonoFgSelected", white);
 	set("historyOutIconFg", p.accent);
-	set("historyOutIconFgSelected", p.accent);
+	set("historyOutIconFgSelected", white);
+	set("historySendingOutIconFg", Mix(p.outgoingText, p.accent, 0.45));
+	set("historySendingInIconFg", p.secondaryText);
+	set("historyCallArrowInFg", p.accent);
+	set("historyCallArrowOutFg", p.outgoingText);
 	set("msgServiceBg", WithAlpha(p.servicePillBg, 0xc8));
 	set("msgServiceBgSelected", WithAlpha(p.chatListSelected, 0xd8));
 	set("msgServiceFg", ContrastFg(p.servicePillBg));
+
+	// Voice messages, waveforms, file play/download circles & Telegram media player
+	// (overrides default green #5dc452 / #11bfab from base Telegram themes!)
+	const QColor vm = p.voiceMedia;
+	const QColor vmOver = Mix(vm, dark ? white : black, 0.14);
+	const QColor vmIcon = ContrastFg(vm);
+	const QColor vmWaveInactiveIn = Mix(p.secondaryText, vm, 0.25);
+	const QColor vmWaveInactiveOut = Mix(p.outgoingText, vm, 0.35);
+	set("msgFileInBg", vm);
+	set("msgFileInBgOver", vmOver);
+	set("msgFileInBgSelected", white);
+	set("msgFileOutBg", vm);
+	set("msgFileOutBgOver", vmOver);
+	set("msgFileOutBgSelected", white);
+	set("historyFileInIconFg", vmIcon);
+	set("historyFileInIconFgSelected", vm);
+	set("historyFileInRadialFg", vmIcon);
+	set("historyFileInRadialFgSelected", vm);
+	set("historyFileOutIconFg", vmIcon);
+	set("historyFileOutIconFgSelected", vm);
+	set("historyFileOutRadialFg", vmIcon);
+	set("historyFileOutRadialFgSelected", vm);
+	set("msgFileThumbLinkInFg", vm);
+	set("msgFileThumbLinkInFgSelected", white);
+	set("msgFileThumbLinkOutFg", dark ? Mix(vm, white, 0.30) : vm);
+	set("msgFileThumbLinkOutFgSelected", white);
+	set("msgWaveformInActive", vm);
+	set("msgWaveformInActiveSelected", white);
+	set("msgWaveformInInactive", WithAlpha(vmWaveInactiveIn, 0xa8));
+	set("msgWaveformInInactiveSelected", Mix(white, vm, 0.35));
+	set("msgWaveformOutActive", vm);
+	set("msgWaveformOutActiveSelected", white);
+	set("msgWaveformOutInactive", WithAlpha(vmWaveInactiveOut, 0x98));
+	set("msgWaveformOutInactiveSelected", Mix(white, vm, 0.35));
+	set("mediaInFg", Mix(p.incomingText, p.secondaryText, 0.55));
+	set("mediaInFgSelected", white);
+	set("mediaOutFg", Mix(p.outgoingText, p.secondaryText, 0.45));
+	set("mediaOutFgSelected", white);
+	set("historyFileNameInFg", p.incomingText);
+	set("historyFileNameOutFg", p.outgoingText);
+	set("mediaPlayerBg", p.topBarBg);
+	set("mediaPlayerActiveFg", vm);
+	set("mediaPlayerInactiveFg", p.divider);
+	set("mediaPlayerDisabledFg", WithAlpha(vm, 0x66));
+	set("dialogsSentIconFg", p.accent);
+	set("dialogsSentIconFgOver", accentHover);
+	set("dialogsSentIconFgActive", activeFg);
+	set("dialogsSendingIconFg", p.secondaryText);
+	set("dialogsOnlineBadgeFg", p.accent);
+	set("dialogsOnlineBadgeFgActive", activeFg);
+	set("dialogsUnreadBgOver", Mix(p.unreadBadgeBg, hoverMix, 0.12));
+	set("dialogsUnreadBgMutedOver", Mix(p.divider, p.secondaryText, 0.55));
+	set("dialogsUnreadBgMutedActive", Mix(activeFg, p.chatListSelected, 0.25));
+	set("contactsStatusFgOnline", p.accent);
+	set("historyUnreadBarBg", p.servicePillBg);
+	set("historyUnreadBarFg", p.accent);
+	set("msgStickerOverlay", WithAlpha(p.accent, 0x66));
+	set("profileVerifiedCheckBg", p.accent);
+	set("profileVerifiedCheckFg", ContrastFg(p.accent));
 
 	// Buttons, switches, sliders & controls
 	set("activeButtonBg", p.buttonBg);
@@ -1621,6 +1699,7 @@ QString ElementName(ThemeElement el) {
 	case ThemeElement::DangerFg: return u"Danger / Warnings"_q;
 	case ThemeElement::PopupBg: return u"Menus & Emoji Panel"_q;
 	case ThemeElement::Scrollbar: return u"Scrollbar / Slider"_q;
+	case ThemeElement::VoiceMedia: return u"Voice & Media Play"_q;
 	case ThemeElement::Divider: return u"Borders & Dividers"_q;
 	case ThemeElement::NotesBg: return u"Notes Surface"_q;
 	case ThemeElement::NotesAccent: return u"Notes Accent"_q;
