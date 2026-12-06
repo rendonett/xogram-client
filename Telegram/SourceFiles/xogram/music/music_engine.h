@@ -1,0 +1,127 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+#pragma once
+
+#include "base/bytes.h"
+
+#include <QtCore/QString>
+#include <QtGui/QColor>
+#include <QtGui/QImage>
+
+#include <array>
+#include <vector>
+
+namespace Xogram::Music {
+
+enum class TrackSource : int {
+	LocalFile = 0,
+	TelegramProfile = 1,
+	SoundCloud = 2,
+	Spotify = 3,
+	VkMusic = 4,
+	YandexMusic = 5,
+	WebLink = 6,
+};
+
+[[nodiscard]] QString SourceBadge(TrackSource s);
+[[nodiscard]] QColor SourceColor(TrackSource s);
+
+struct MusicTrack {
+	QString id;
+	QString title;
+	QString artist;
+	QString album;
+	int durationSec = 0;
+	TrackSource source = TrackSource::LocalFile;
+	QString localPath;
+	QString externalUrl;
+	QString coverPath;
+};
+
+struct MusicPlaylist {
+	QString id;
+	QString name;
+	QString description;
+	QString author = u"xogram user"_q;
+	QColor accentColor = QColor(0x4f, 0xa8, 0xff);
+	QString coverBase64;
+	std::vector<MusicTrack> tracks;
+};
+
+struct ServiceConnection {
+	QString id;          // "vk", "soundcloud", "spotify", "yandex", "telegram"
+	QString name;
+	QString authUrl;     // Official OAuth / account page
+	bool connected = false;
+	QString accountLabel;
+	QString token;       // User's own official OAuth token (optional)
+};
+
+enum class VisualizerStyle : int {
+	NeonBars = 0,
+	MirrorSpectrum = 1,
+	WaveRibbon = 2,
+	CircularPulse = 3,
+	Off = 4,
+};
+
+struct EqualizerConfig {
+	bool enabled = true;
+	QString presetName = u"Flat"_q;
+	// 10 bands: 32, 64, 125, 250, 500, 1k, 2k, 4k, 8k, 16k Hz (-12..+12 dB)
+	std::array<double, 10> gainsDb{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+	double speedRatio = 1.0; // 0.75..1.35 (Slowed / Nightcore)
+	int reverbMix = 0;       // 0..100
+	int bassBoost = 0;       // 0..100
+	bool spatial8D = false;
+	int volumePct = 85;      // 0..100
+	VisualizerStyle visualizer = VisualizerStyle::NeonBars;
+};
+
+struct MusicSettings {
+	std::vector<MusicTrack> library;
+	std::vector<MusicPlaylist> playlists;
+	std::vector<ServiceConnection> services;
+	EqualizerConfig eq;
+};
+
+void Init();
+[[nodiscard]] MusicSettings &Current();
+void Save();
+
+// Scans metadata (title, artist, album, duration) of a local audio file via libavformat.
+[[nodiscard]] MusicTrack ProbeAudioTrack(const QString &filePath);
+
+// EQ Presets
+[[nodiscard]] std::vector<QString> BuiltInEqPresetNames();
+void ApplyEqPreset(const QString &name);
+
+// Unique decentralized xogram shareable playlist format (.xgpl)
+[[nodiscard]] bool ExportPlaylistXgpl(
+	const MusicPlaylist &pl,
+	const QString &destPath,
+	QString *err = nullptr);
+[[nodiscard]] bool ImportPlaylistXgpl(
+	const QString &path,
+	MusicPlaylist *out = nullptr,
+	QString *err = nullptr);
+[[nodiscard]] QString FormatPlaylistCaption(const MusicPlaylist &pl);
+
+// Decodes a local track to 44.1kHz stereo float PCM, applies 10-band biquad EQ + DSP,
+// computes 24-band real spectrum frames (for live visualizer!), and produces WAV bytes
+// starting at `startSec` for playback via Media::Audio::Track.
+struct PreparedPlayback {
+	bytes::vector wavBytes;
+	double totalDurationSec = 0.0;
+	// Spectrum frames at 20 Hz (each frame has 24 normalized bars 0..1)
+	std::vector<std::array<float, 24>> spectrum;
+	bool ok = false;
+};
+[[nodiscard]] PreparedPlayback RenderTrackForPlayback(
+	const QString &localPath,
+	const EqualizerConfig &eq,
+	double startSec = 0.0);
+
+} // namespace Xogram::Music

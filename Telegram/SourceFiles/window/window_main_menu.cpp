@@ -96,6 +96,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "xogram/appearance/appearance_customizer.h"
 #include "xogram/media/sticker_pack_box.h"
 #include "xogram/media/video_editor.h"
+#include "xogram/music/music_window.h"
 #include "xogram/voicemod/voicemod_studio.h"
 #include "xogram/net/ws_bridge_box.h"
 #include "xogram/tour.h"
@@ -923,6 +924,12 @@ void MainMenu::setupMenu() {
 		{ &st::menuIconEdit }
 	)->setClickedCallback([=] {
 		Xogram::VideoEditor::OpenEditor(controller->uiShow());
+	});
+	addAction(
+		rpl::single(u"xogram Music (Player & EQ)"_q),
+		{ &st::menuIconSoundOn }
+	)->setClickedCallback([=] {
+		Xogram::Music::OpenPlayer(controller->uiShow(), 0);
 	});
 	addAction(
 		rpl::single(u"VoiceMod & Round Masks"_q),

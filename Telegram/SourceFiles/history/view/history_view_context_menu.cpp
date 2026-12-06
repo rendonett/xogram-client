@@ -131,6 +131,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "xogram/ai/chat_ai.h"
 #include "xogram/media/converter.h"
 #include "xogram/media/link_download.h"
+#include "xogram/music/music_window.h"
 #include "xogram/studio/studio_entry.h"
 #include "xogram/notes/notes_backup.h"
 #include "xogram/notes/notes_clip.h"
@@ -2047,6 +2048,7 @@ base::unique_qptr<Ui::PopupMenu> FillContextMenu(
 			list->controller());
 		Xogram::ChatAi::FillMessageMenu(result.get(), item, list->controller());
 		Xogram::Studio::FillMessageMenu(result.get(), item);
+		Xogram::Music::FillMessageMenu(result.get(), item);
 		Xogram::Convert::FillMessageMenu(
 			result.get(),
 			item,

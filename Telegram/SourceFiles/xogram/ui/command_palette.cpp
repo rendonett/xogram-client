@@ -24,6 +24,7 @@
 #include "xogram/notes/notes_settings.h"
 #include "xogram/plugins/xogram_plugins.h"
 #include "xogram/plugins/xogram_plugins_internal.h"
+#include "xogram/music/music_window.h"
 #include "xogram/studio/studio_window.h"
 #include "xogram/voicemod/voicemod_studio.h"
 #include "xogram/tour.h"
@@ -287,6 +288,12 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 			u"Layers, brushes, Crop, Layer Styles (fx), Histogram, Rulers, Cut BG & Overdrive FX"_q,
 			colTool, u"photo draw studio canvas photocraft image edit"_q,
 			[] { Xogram::Studio::OpenStudio({}); },
+		});
+		commands->push_back({
+			u"MUSIC"_q, u"xogram Music — Player, 10-Band EQ & .xgpl Playlists"_q,
+			u"Custom player, 10-band EQ, 24-band visualizer, TG Profile Music, .xgpl playlists & services"_q,
+			colTool, u"music player eq equalizer playlist xgpl vk soundcloud spotify yandex profile"_q,
+			[=] { if (const auto c = weak.get()) Xogram::Music::OpenPlayer(c->uiShow(), 0); },
 		});
 		commands->push_back({
 			u"VOICE"_q, u"VoiceMod Studio — Voice FX & Presets"_q,

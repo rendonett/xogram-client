@@ -1,0 +1,628 @@
+// This file is part of xogram, a fork of AyuGram Desktop.
+//
+// For license and copyright information please follow this link:
+// https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
+#include "xogram/music/music_engine.h"
+
+#include "core/application.h"
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/dict.h>
+#include <libswresample/swresample.h>
+}
+
+#include <QtCore/QDateTime>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
+#include <QtCore/QSaveFile>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace Xogram::Music {
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr std::array<double, 10> kBandFreqs = {
+	32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0
+};
+
+[[nodiscard]] QString MusicDir() {
+	const auto dir = cWorkingDir() + u"xogram/music"_q;
+	QDir().mkpath(dir);
+	return dir;
+}
+
+[[nodiscard]] QString ConfigPath() {
+	return MusicDir() + u"/library.json"_q;
+}
+
+[[nodiscard]] QJsonObject SerializeTrack(const MusicTrack &t) {
+	QJsonObject o;
+	o[u"id"_q] = t.id;
+	o[u"title"_q] = t.title;
+	o[u"artist"_q] = t.artist;
+	o[u"album"_q] = t.album;
+	o[u"durationSec"_q] = t.durationSec;
+	o[u"source"_q] = int(t.source);
+	o[u"localPath"_q] = t.localPath;
+	o[u"externalUrl"_q] = t.externalUrl;
+	o[u"coverPath"_q] = t.coverPath;
+	return o;
+}
+
+[[nodiscard]] MusicTrack DeserializeTrack(const QJsonObject &o) {
+	MusicTrack t;
+	t.id = o[u"id"_q].toString();
+	if (t.id.isEmpty()) t.id = u"trk_%1"_q.arg(QDateTime::currentMSecsSinceEpoch());
+	t.title = o[u"title"_q].toString(u"Untitled Track"_q);
+	t.artist = o[u"artist"_q].toString(u"Unknown Artist"_q);
+	t.album = o[u"album"_q].toString();
+	t.durationSec = std::max(0, o[u"durationSec"_q].toInt(0));
+	t.source = TrackSource(std::clamp(o[u"source"_q].toInt(0), 0, 6));
+	t.localPath = o[u"localPath"_q].toString();
+	t.externalUrl = o[u"externalUrl"_q].toString();
+	t.coverPath = o[u"coverPath"_q].toString();
+	return t;
+}
+
+[[nodiscard]] QJsonObject SerializePlaylist(const MusicPlaylist &pl, bool portable) {
+	QJsonObject o;
+	o[u"id"_q] = pl.id;
+	o[u"name"_q] = pl.name;
+	o[u"description"_q] = pl.description;
+	o[u"author"_q] = pl.author;
+	o[u"accentColor"_q] = pl.accentColor.name();
+	if (!pl.coverBase64.isEmpty()) o[u"coverBase64"_q] = pl.coverBase64;
+	QJsonArray arr;
+	for (const auto &t : pl.tracks) {
+		auto to = SerializeTrack(t);
+		if (portable) {
+			// Keep portable fields without leaking local machine paths when sharing
+			to.remove(u"localPath"_q);
+			to.remove(u"coverPath"_q);
+		}
+		arr.push_back(to);
+	}
+	o[u"tracks"_q] = arr;
+	return o;
+}
+
+[[nodiscard]] MusicPlaylist DeserializePlaylist(const QJsonObject &o) {
+	MusicPlaylist pl;
+	pl.id = o[u"id"_q].toString();
+	if (pl.id.isEmpty()) pl.id = u"pl_%1"_q.arg(QDateTime::currentMSecsSinceEpoch());
+	pl.name = o[u"name"_q].toString(u"xogram Playlist"_q);
+	pl.description = o[u"description"_q].toString();
+	pl.author = o[u"author"_q].toString(u"xogram user"_q);
+	const QColor c(o[u"accentColor"_q].toString());
+	if (c.isValid()) pl.accentColor = c;
+	pl.coverBase64 = o[u"coverBase64"_q].toString();
+	for (const auto &v : o[u"tracks"_q].toArray()) {
+		pl.tracks.push_back(DeserializeTrack(v.toObject()));
+	}
+	return pl;
+}
+
+[[nodiscard]] std::vector<ServiceConnection> DefaultServices() {
+	return {
+		{ u"telegram"_q, u"Telegram Profile Music"_q, u"https://telegram.org"_q, true, u"Connected (Active Session)"_q, QString() },
+		{ u"vk"_q, u"VK Music (Official OAuth)"_q, u"https://id.vk.com/"_q, false, QString(), QString() },
+		{ u"soundcloud"_q, u"SoundCloud (Official API)"_q, u"https://soundcloud.com/connect"_q, false, QString(), QString() },
+		{ u"spotify"_q, u"Spotify (Official Web API)"_q, u"https://accounts.spotify.com/"_q, false, QString(), QString() },
+		{ u"yandex"_q, u"Yandex Music (Official OAuth)"_q, u"https://oauth.yandex.ru/"_q, false, QString(), QString() },
+	};
+}
+
+struct State {
+	MusicSettings settings;
+	bool loaded = false;
+};
+
+State &S() {
+	static State s;
+	return s;
+}
+
+void EnsureLoaded() {
+	auto &st = S();
+	if (st.loaded) return;
+	st.loaded = true;
+	st.settings.services = DefaultServices();
+
+	QFile f(ConfigPath());
+	if (!f.open(QIODevice::ReadOnly)) return;
+	const auto doc = QJsonDocument::fromJson(f.readAll());
+	if (!doc.isObject()) return;
+	const auto o = doc.object();
+
+	for (const auto &v : o[u"library"_q].toArray()) {
+		st.settings.library.push_back(DeserializeTrack(v.toObject()));
+	}
+	for (const auto &v : o[u"playlists"_q].toArray()) {
+		st.settings.playlists.push_back(DeserializePlaylist(v.toObject()));
+	}
+	if (o.contains(u"services"_q)) {
+		const auto arr = o[u"services"_q].toArray();
+		for (const auto &v : arr) {
+			const auto so = v.toObject();
+			const auto id = so[u"id"_q].toString();
+			for (auto &svc : st.settings.services) {
+				if (svc.id == id && id != u"telegram"_q) {
+					svc.connected = so[u"connected"_q].toBool(false);
+					svc.accountLabel = so[u"accountLabel"_q].toString();
+					svc.token = so[u"token"_q].toString();
+				}
+			}
+		}
+	}
+	if (o.contains(u"eq"_q)) {
+		const auto eo = o[u"eq"_q].toObject();
+		auto &eq = st.settings.eq;
+		eq.enabled = eo[u"enabled"_q].toBool(true);
+		eq.presetName = eo[u"presetName"_q].toString(u"Flat"_q);
+		const auto ga = eo[u"gainsDb"_q].toArray();
+		for (int i = 0; i < 10 && i < ga.size(); ++i) {
+			eq.gainsDb[i] = std::clamp(ga[i].toDouble(0.0), -12.0, 12.0);
+		}
+		eq.speedRatio = std::clamp(eo[u"speedRatio"_q].toDouble(1.0), 0.75, 1.35);
+		eq.reverbMix = std::clamp(eo[u"reverbMix"_q].toInt(0), 0, 100);
+		eq.bassBoost = std::clamp(eo[u"bassBoost"_q].toInt(0), 0, 100);
+		eq.spatial8D = eo[u"spatial8D"_q].toBool(false);
+		eq.volumePct = std::clamp(eo[u"volumePct"_q].toInt(85), 0, 100);
+		eq.visualizer = VisualizerStyle(std::clamp(eo[u"visualizer"_q].toInt(0), 0, 4));
+	}
+}
+
+// ============================================================================
+// 10-Band Peaking Biquad Equalizer (RBJ Audio EQ Cookbook)
+// ============================================================================
+struct Biquad {
+	double b0 = 1.0, b1 = 0.0, b2 = 0.0;
+	double a1 = 0.0, a2 = 0.0;
+	double z1L = 0.0, z2L = 0.0;
+	double z1R = 0.0, z2R = 0.0;
+
+	void setPeaking(double freq, double sampleRate, double q, double gainDb) {
+		if (std::abs(gainDb) < 0.05) {
+			b0 = 1.0; b1 = b2 = a1 = a2 = 0.0;
+			return;
+		}
+		const double A = std::pow(10.0, gainDb / 40.0);
+		const double w0 = 2.0 * kPi * std::min(freq, sampleRate * 0.45) / sampleRate;
+		const double cs = std::cos(w0);
+		const double sn = std::sin(w0);
+		const double alpha = sn / (2.0 * q);
+		const double a0 = 1.0 + alpha / A;
+		b0 = (1.0 + alpha * A) / a0;
+		b1 = (-2.0 * cs) / a0;
+		b2 = (1.0 - alpha * A) / a0;
+		a1 = (-2.0 * cs) / a0;
+		a2 = (1.0 - alpha / A) / a0;
+	}
+
+	void processStereo(float &l, float &r) {
+		const double outL = b0 * l + z1L;
+		z1L = b1 * l - a1 * outL + z2L;
+		z2L = b2 * l - a2 * outL;
+		l = float(outL);
+
+		const double outR = b0 * r + z1R;
+		z1R = b1 * r - a1 * outR + z2R;
+		z2R = b2 * r - a2 * outR;
+		r = float(outR);
+	}
+};
+
+} // namespace
+
+QString SourceBadge(TrackSource s) {
+	switch (s) {
+	case TrackSource::LocalFile: return u"LOCAL"_q;
+	case TrackSource::TelegramProfile: return u"TG"_q;
+	case TrackSource::SoundCloud: return u"SC"_q;
+	case TrackSource::Spotify: return u"SPOTIFY"_q;
+	case TrackSource::VkMusic: return u"VK"_q;
+	case TrackSource::YandexMusic: return u"YM"_q;
+	case TrackSource::WebLink: return u"LINK"_q;
+	}
+	return u"LOCAL"_q;
+}
+
+QColor SourceColor(TrackSource s) {
+	switch (s) {
+	case TrackSource::LocalFile: return QColor(0x4f, 0xa8, 0xff);
+	case TrackSource::TelegramProfile: return QColor(0x2a, 0xab, 0xee);
+	case TrackSource::SoundCloud: return QColor(0xff, 0x55, 0x00);
+	case TrackSource::Spotify: return QColor(0x1d, 0xb9, 0x54);
+	case TrackSource::VkMusic: return QColor(0x00, 0x77, 0xff);
+	case TrackSource::YandexMusic: return QColor(0xfc, 0x3f, 0x1d);
+	case TrackSource::WebLink: return QColor(0xa8, 0x55, 0xf7);
+	}
+	return QColor(0x4f, 0xa8, 0xff);
+}
+
+void Init() {
+	EnsureLoaded();
+}
+
+MusicSettings &Current() {
+	EnsureLoaded();
+	return S().settings;
+}
+
+void Save() {
+	EnsureLoaded();
+	const auto &s = S().settings;
+	QJsonObject root;
+	QJsonArray lib;
+	for (const auto &t : s.library) lib.push_back(SerializeTrack(t));
+	root[u"library"_q] = lib;
+
+	QJsonArray pls;
+	for (const auto &p : s.playlists) pls.push_back(SerializePlaylist(p, false));
+	root[u"playlists"_q] = pls;
+
+	QJsonArray svcs;
+	for (const auto &sc : s.services) {
+		QJsonObject so;
+		so[u"id"_q] = sc.id;
+		so[u"connected"_q] = sc.connected;
+		so[u"accountLabel"_q] = sc.accountLabel;
+		so[u"token"_q] = sc.token;
+		svcs.push_back(so);
+	}
+	root[u"services"_q] = svcs;
+
+	QJsonObject eo;
+	eo[u"enabled"_q] = s.eq.enabled;
+	eo[u"presetName"_q] = s.eq.presetName;
+	QJsonArray ga;
+	for (double g : s.eq.gainsDb) ga.push_back(g);
+	eo[u"gainsDb"_q] = ga;
+	eo[u"speedRatio"_q] = s.eq.speedRatio;
+	eo[u"reverbMix"_q] = s.eq.reverbMix;
+	eo[u"bassBoost"_q] = s.eq.bassBoost;
+	eo[u"spatial8D"_q] = s.eq.spatial8D;
+	eo[u"volumePct"_q] = s.eq.volumePct;
+	eo[u"visualizer"_q] = int(s.eq.visualizer);
+	root[u"eq"_q] = eo;
+
+	QSaveFile f(ConfigPath());
+	if (f.open(QIODevice::WriteOnly)) {
+		f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+		f.commit();
+	}
+}
+
+MusicTrack ProbeAudioTrack(const QString &filePath) {
+	MusicTrack t;
+	t.id = u"loc_%1_%2"_q.arg(QDateTime::currentMSecsSinceEpoch()).arg(qHash(filePath));
+	t.localPath = filePath;
+	t.source = TrackSource::LocalFile;
+	t.title = QFileInfo(filePath).completeBaseName();
+	t.artist = u"Local File"_q;
+
+	AVFormatContext *fmt = nullptr;
+	const auto utf8 = filePath.toUtf8();
+	if (avformat_open_input(&fmt, utf8.constData(), nullptr, nullptr) == 0) {
+		if (avformat_find_stream_info(fmt, nullptr) >= 0) {
+			if (fmt->duration != AV_NOPTS_VALUE && fmt->duration > 0) {
+				t.durationSec = int(std::round(double(fmt->duration) / double(AV_TIME_BASE)));
+			}
+			auto tag = [&](const char *key) -> QString {
+				if (auto *e = av_dict_get(fmt->metadata, key, nullptr, AV_DICT_IGNORE_SUFFIX)) {
+					return QString::fromUtf8(e->value).trimmed();
+				}
+				return QString();
+			};
+			const auto ti = tag("title");
+			const auto ar = tag("artist");
+			const auto al = tag("album");
+			if (!ti.isEmpty()) t.title = ti;
+			if (!ar.isEmpty()) t.artist = ar;
+			if (!al.isEmpty()) t.album = al;
+		}
+		avformat_close_input(&fmt);
+	}
+	return t;
+}
+
+std::vector<QString> BuiltInEqPresetNames() {
+	return {
+		u"Flat"_q,
+		u"Bass Boost"_q,
+		u"Club / EDM"_q,
+		u"Vocal / Podcast"_q,
+		u"Rock"_q,
+		u"Lo-Fi Warm"_q,
+		u"Nightcore"_q,
+		u"Slowed + Reverb"_q,
+	};
+}
+
+void ApplyEqPreset(const QString &name) {
+	auto &eq = Current().eq;
+	eq.presetName = name;
+	eq.speedRatio = 1.0;
+	eq.reverbMix = 0;
+	eq.bassBoost = 0;
+	eq.spatial8D = false;
+
+	if (name == u"Bass Boost"_q) {
+		eq.gainsDb = { 7.5, 6.5, 4.5, 2.0, 0.0, 0.0, 0.5, 1.5, 2.0, 1.5 };
+		eq.bassBoost = 35;
+	} else if (name == u"Club / EDM"_q) {
+		eq.gainsDb = { 6.0, 5.5, 3.0, 0.0, -1.5, 1.0, 3.0, 4.5, 5.5, 4.0 };
+		eq.bassBoost = 25;
+	} else if (name == u"Vocal / Podcast"_q) {
+		eq.gainsDb = { -3.0, -2.0, -1.0, 1.5, 3.5, 4.5, 3.5, 2.0, 0.5, -1.0 };
+	} else if (name == u"Rock"_q) {
+		eq.gainsDb = { 4.5, 3.5, 1.5, -1.5, -2.0, 0.5, 2.5, 4.0, 5.0, 4.0 };
+	} else if (name == u"Lo-Fi Warm"_q) {
+		eq.gainsDb = { 4.0, 3.5, 2.5, 1.5, 0.0, -1.5, -3.0, -5.0, -7.0, -9.0 };
+		eq.reverbMix = 25;
+	} else if (name == u"Nightcore"_q) {
+		eq.gainsDb = { 2.5, 2.0, 0.5, 0.0, 1.0, 2.0, 3.0, 4.0, 4.5, 3.5 };
+		eq.speedRatio = 1.24;
+	} else if (name == u"Slowed + Reverb"_q) {
+		eq.gainsDb = { 5.0, 4.0, 2.0, 0.5, -0.5, -1.0, -1.5, -2.0, -2.5, -3.0 };
+		eq.speedRatio = 0.84;
+		eq.reverbMix = 48;
+		eq.bassBoost = 22;
+	} else {
+		eq.gainsDb = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+	}
+	Save();
+}
+
+bool ExportPlaylistXgpl(const MusicPlaylist &pl, const QString &destPath, QString *err) {
+	QJsonObject root = SerializePlaylist(pl, /*portable=*/true);
+	root[u"format"_q] = u"xogram-playlist-v1"_q;
+	root[u"exportedAt"_q] = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+	QSaveFile f(destPath);
+	if (!f.open(QIODevice::WriteOnly)) {
+		if (err) *err = u"Cannot write .xgpl playlist file."_q;
+		return false;
+	}
+	f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+	return f.commit();
+}
+
+bool ImportPlaylistXgpl(const QString &path, MusicPlaylist *out, QString *err) {
+	QFile f(path);
+	if (!f.open(QIODevice::ReadOnly)) {
+		if (err) *err = u"Cannot open .xgpl file."_q;
+		return false;
+	}
+	const auto doc = QJsonDocument::fromJson(f.readAll());
+	if (!doc.isObject()) {
+		if (err) *err = u"Invalid .xgpl playlist format."_q;
+		return false;
+	}
+	auto pl = DeserializePlaylist(doc.object());
+	pl.id = u"imp_%1"_q.arg(QDateTime::currentMSecsSinceEpoch());
+	Current().playlists.push_back(pl);
+	Save();
+	if (out) *out = pl;
+	return true;
+}
+
+QString FormatPlaylistCaption(const MusicPlaylist &pl) {
+	QString out = u"🎵 xogram Playlist: %1 (%2 tracks)\n"_q.arg(pl.name).arg(pl.tracks.size());
+	if (!pl.description.trimmed().isEmpty()) {
+		out += pl.description.trimmed() + u"\n"_q;
+	}
+	const int shown = std::min(8, int(pl.tracks.size()));
+	for (int i = 0; i < shown; ++i) {
+		const auto &t = pl.tracks[i];
+		out += u"%1. %2 — %3\n"_q.arg(i + 1).arg(t.artist, t.title);
+	}
+	if (int(pl.tracks.size()) > shown) {
+		out += u"… +%1 more\n"_q.arg(int(pl.tracks.size()) - shown);
+	}
+	out += u"\nOpen in xogram Music (#xgpl)"_q;
+	return out;
+}
+
+PreparedPlayback RenderTrackForPlayback(
+		const QString &localPath,
+		const EqualizerConfig &eq,
+		double startSec) {
+	PreparedPlayback res;
+	if (localPath.isEmpty() || !QFileInfo::exists(localPath)) return res;
+
+	AVFormatContext *fmt = nullptr;
+	const auto utf8 = localPath.toUtf8();
+	if (avformat_open_input(&fmt, utf8.constData(), nullptr, nullptr) != 0) return res;
+	if (avformat_find_stream_info(fmt, nullptr) < 0) { avformat_close_input(&fmt); return res; }
+	const AVCodec *codec = nullptr;
+	const int aIdx = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, &codec, 0);
+	if (aIdx < 0 || !codec) { avformat_close_input(&fmt); return res; }
+
+	if (fmt->duration != AV_NOPTS_VALUE && fmt->duration > 0) {
+		res.totalDurationSec = double(fmt->duration) / double(AV_TIME_BASE);
+	}
+
+	AVCodecContext *dec = avcodec_alloc_context3(codec);
+	if (!dec || avcodec_parameters_to_context(dec, fmt->streams[aIdx]->codecpar) < 0 || avcodec_open2(dec, codec, nullptr) < 0) {
+		if (dec) avcodec_free_context(&dec);
+		avformat_close_input(&fmt);
+		return res;
+	}
+
+	if (startSec > 0.05) {
+		const auto tb = fmt->streams[aIdx]->time_base;
+		const int64_t ts = av_rescale_q(int64_t(startSec * AV_TIME_BASE), AVRational{ 1, AV_TIME_BASE }, tb);
+		av_seek_frame(fmt, aIdx, std::max<int64_t>(0, ts), AVSEEK_FLAG_BACKWARD);
+		avcodec_flush_buffers(dec);
+	}
+
+	constexpr uint32_t kOutRate = 44100;
+	const double spd = std::clamp(eq.speedRatio, 0.75, 1.35);
+	const int effRate = std::clamp(int(std::lround(double(kOutRate) / spd)), 24000, 96000);
+
+	SwrContext *swr = nullptr;
+	AVChannelLayout outL, inL;
+	av_channel_layout_default(&outL, 2);
+	if (dec->ch_layout.nb_channels > 0) av_channel_layout_copy(&inL, &dec->ch_layout);
+	else av_channel_layout_default(&inL, 1);
+
+	std::vector<float> stereo;
+	// Cap single playback buffer to 12 minutes so RAM stays bounded even on huge FLAC DJ sets
+	constexpr size_t kMaxFrames = size_t(44100) * 60 * 12;
+
+	if (swr_alloc_set_opts2(&swr, &outL, AV_SAMPLE_FMT_FLT, effRate, &inL, dec->sample_fmt, std::max(8000, dec->sample_rate), 0, nullptr) == 0
+		&& swr && swr_init(swr) == 0) {
+		AVPacket *pkt = av_packet_alloc();
+		AVFrame *frame = av_frame_alloc();
+		while (av_read_frame(fmt, pkt) >= 0) {
+			if (pkt->stream_index == aIdx && avcodec_send_packet(dec, pkt) == 0) {
+				while (avcodec_receive_frame(dec, frame) == 0) {
+					const int maxOut = int(av_rescale_rnd(frame->nb_samples, effRate, std::max(8000, dec->sample_rate), AV_ROUND_UP)) + 16;
+					const size_t old = stereo.size();
+					stereo.resize(old + size_t(maxOut) * 2);
+					uint8_t *dst = reinterpret_cast<uint8_t*>(stereo.data() + old);
+					const int got = swr_convert(swr, &dst, maxOut, const_cast<const uint8_t**>(frame->extended_data), frame->nb_samples);
+					stereo.resize(old + size_t(std::max(0, got)) * 2);
+					if (stereo.size() / 2 >= kMaxFrames) break;
+				}
+			}
+			av_packet_unref(pkt);
+			if (stereo.size() / 2 >= kMaxFrames) break;
+		}
+		av_frame_free(&frame);
+		av_packet_free(&pkt);
+	}
+	av_channel_layout_uninit(&outL);
+	av_channel_layout_uninit(&inL);
+	if (swr) swr_free(&swr);
+	avcodec_free_context(&dec);
+	avformat_close_input(&fmt);
+
+	const size_t frames = stereo.size() / 2;
+	if (frames < 128) return res;
+	if (res.totalDurationSec <= 0.1) {
+		res.totalDurationSec = startSec + double(frames) / double(kOutRate);
+	}
+
+	// Apply 10-band Biquad EQ + Bass + Reverb + 8D + Volume
+	std::array<Biquad, 10> filters;
+	if (eq.enabled) {
+		for (int b = 0; b < 10; ++b) {
+			filters[b].setPeaking(kBandFreqs[b], double(kOutRate), 1.4, eq.gainsDb[b]);
+		}
+	}
+	const float vol = std::clamp(eq.volumePct / 100.0f, 0.0f, 1.0f);
+	const float bassAmt = eq.bassBoost / 100.0f;
+	const float revAmt = eq.reverbMix / 100.0f;
+	float lpL = 0.0f, lpR = 0.0f;
+	const size_t revCap = size_t(kOutRate / 2);
+	std::vector<float> revBuf(revAmt > 0.01f ? (revCap * 2) : 2, 0.0f);
+	size_t revPos = 0;
+
+	for (size_t i = 0; i < frames; ++i) {
+		float l = stereo[i * 2];
+		float r = stereo[i * 2 + 1];
+
+		if (eq.enabled) {
+			for (int b = 0; b < 10; ++b) {
+				if (std::abs(eq.gainsDb[b]) >= 0.05) {
+					filters[b].processStereo(l, r);
+				}
+			}
+		}
+		if (bassAmt > 0.01f) {
+			lpL = lpL * 0.965f + l * 0.035f;
+			lpR = lpR * 0.965f + r * 0.035f;
+			l += lpL * bassAmt * 1.9f;
+			r += lpR * bassAmt * 1.9f;
+		}
+		if (revAmt > 0.01f) {
+			const size_t tap1 = (revPos + revCap - 1400) % revCap;
+			const size_t tap2 = (revPos + revCap - 2700) % revCap;
+			const float wl = revBuf[tap1 * 2] * 0.6f + revBuf[tap2 * 2] * 0.4f;
+			const float wr = revBuf[tap1 * 2 + 1] * 0.6f + revBuf[tap2 * 2 + 1] * 0.4f;
+			revBuf[revPos * 2] = std::clamp(l + wl * 0.42f, -1.0f, 1.0f);
+			revBuf[revPos * 2 + 1] = std::clamp(r + wr * 0.42f, -1.0f, 1.0f);
+			revPos = (revPos + 1) % revCap;
+			l = l * (1.0f - 0.30f * revAmt) + wl * revAmt * 0.65f;
+			r = r * (1.0f - 0.30f * revAmt) + wr * revAmt * 0.65f;
+		}
+		if (eq.spatial8D) {
+			const float pan = 0.5f + 0.45f * std::sin(float(2.0 * kPi * 0.22 * i / double(kOutRate)));
+			l *= (1.15f - pan * 0.80f);
+			r *= (0.35f + pan * 0.80f);
+		}
+		stereo[i * 2] = std::clamp(std::tanh(l * vol), -0.96f, 0.96f);
+		stereo[i * 2 + 1] = std::clamp(std::tanh(r * vol), -0.96f, 0.96f);
+	}
+
+	// Compute real 24-band audio spectrum at 20 Hz (50ms hops) using fast Goertzel probes
+	constexpr int kHop = 44100 / 20; // 2205 samples = 50ms
+	constexpr int kWin = 256;
+	std::array<float, 24> coeffs{};
+	for (int b = 0; b < 24; ++b) {
+		const double f = 55.0 * std::pow(12000.0 / 55.0, double(b) / 23.0);
+		coeffs[b] = float(2.0 * std::cos(2.0 * kPi * f / double(kOutRate)));
+	}
+	const size_t specFrames = frames / size_t(kHop);
+	res.spectrum.resize(specFrames);
+	for (size_t sf = 0; sf < specFrames; ++sf) {
+		const size_t base = sf * size_t(kHop);
+		auto &bars = res.spectrum[sf];
+		for (int b = 0; b < 24; ++b) {
+			float s0 = 0.f, s1 = 0.f, s2 = 0.f;
+			const float c = coeffs[b];
+			for (int k = 0; k < kWin && (base + size_t(k)) < frames; ++k) {
+				const float m = 0.5f * (stereo[(base + k) * 2] + stereo[(base + k) * 2 + 1]);
+				s0 = m + c * s1 - s2;
+				s2 = s1;
+				s1 = s0;
+			}
+			const float power = std::max(0.0f, s1 * s1 + s2 * s2 - c * s1 * s2);
+			const float mag = std::sqrt(power) / (float(kWin) * 0.22f);
+			bars[b] = std::clamp(std::pow(mag, 0.65f), 0.02f, 1.0f);
+		}
+	}
+
+	// Pack 44-byte RIFF/WAVE header + 16-bit stereo PCM
+	const uint32_t dataBytes = uint32_t(frames * 2 * sizeof(int16_t));
+	res.wavBytes.resize(44 + dataBytes);
+	auto *out = reinterpret_cast<uint8_t*>(res.wavBytes.data());
+	auto putU32 = [&](size_t off, uint32_t v) {
+		out[off] = v & 0xFF; out[off + 1] = (v >> 8) & 0xFF;
+		out[off + 2] = (v >> 16) & 0xFF; out[off + 3] = (v >> 24) & 0xFF;
+	};
+	auto putU16 = [&](size_t off, uint16_t v) {
+		out[off] = v & 0xFF; out[off + 1] = (v >> 8) & 0xFF;
+	};
+	std::memcpy(out + 0, "RIFF", 4);
+	putU32(4, 36 + dataBytes);
+	std::memcpy(out + 8, "WAVEfmt ", 8);
+	putU32(16, 16);
+	putU16(20, 1);
+	putU16(22, 2);
+	putU32(24, kOutRate);
+	putU32(28, kOutRate * 4);
+	putU16(32, 4);
+	putU16(34, 16);
+	std::memcpy(out + 36, "data", 4);
+	putU32(40, dataBytes);
+	auto *pcm16 = reinterpret_cast<int16_t*>(out + 44);
+	for (size_t i = 0; i < frames * 2; ++i) {
+		pcm16[i] = int16_t(std::clamp(int(std::lround(stereo[i] * 32767.0f)), -32768, 32767));
+	}
+	res.ok = true;
+	return res;
+}
+
+} // namespace Xogram::Music
