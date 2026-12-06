@@ -2080,7 +2080,21 @@ void ShowCustomizerBox(
 			if (st->activeTab == u"voice"_q) {
 				auto &vcfg = Current().voiceUi;
 
-				Ui::AddSubsectionTitle(host, rpl::single(u"Offline Voice-to-Text Model (whisper.cpp)"_q));
+				Ui::AddSubsectionTitle(
+					host,
+					rpl::single(u"Offline Voice-to-Text (%1)"_q.arg(Xogram::LocalWhisper::BackendLabel())));
+				if (Xogram::LocalWhisper::HasVulkanSupport()) {
+					const auto gpuBtn = host->add(object_ptr<Ui::SettingsButton>(
+						host,
+						rpl::single(u"GPU Acceleration (Vulkan — fast Large-v3-Turbo)"_q),
+						st::settingsButtonNoIcon));
+					gpuBtn->toggleOn(rpl::single(vcfg.whisperUseGpu));
+					gpuBtn->toggledChanges() | rpl::on_next([=](bool on) {
+						Current().voiceUi.whisperUseGpu = on;
+						refreshAll(false);
+						st->rebuildBody();
+					}, gpuBtn->lifetime());
+				}
 				const auto tierLabel = [&](int t) {
 					const bool installed = Xogram::LocalWhisper::IsModelInstalledForTier(t);
 					return Xogram::LocalWhisper::ModelLabelForTier(t)
@@ -2136,10 +2150,10 @@ void ShowCustomizerBox(
 					},
 					false));
 
-				Ui::AddSubsectionTitle(host, rpl::single(u"Voice Pill & Transcribe Banner Style"_q));
+				Ui::AddSubsectionTitle(host, rpl::single(u"Voice Pill, Popups & Menus Style"_q));
 				const auto syncBtn = host->add(object_ptr<Ui::SettingsButton>(
 					host,
-					rpl::single(u"Sync pill & banner colors with active xogram theme"_q),
+					rpl::single(u"Sync pill & menu colors with active xogram theme"_q),
 					st::settingsButtonNoIcon));
 				syncBtn->toggleOn(rpl::single(vcfg.syncWithTheme));
 				syncBtn->toggledChanges() | rpl::on_next([=](bool on) {
@@ -2147,6 +2161,16 @@ void ShowCustomizerBox(
 					refreshAll(false);
 					st->rebuildBody();
 				}, syncBtn->lifetime());
+
+				const auto unifyBtn = host->add(object_ptr<Ui::SettingsButton>(
+					host,
+					rpl::single(u"Apply unified style to all xogram popups (Palette, Converter, Proxy, Aa)"_q),
+					st::settingsButtonNoIcon));
+				unifyBtn->toggleOn(rpl::single(vcfg.unifyAllMenus));
+				unifyBtn->toggledChanges() | rpl::on_next([=](bool on) {
+					Current().voiceUi.unifyAllMenus = on;
+					refreshAll(false);
+				}, unifyBtn->lifetime());
 
 				host->add(object_ptr<ChipStrip>(
 					host,

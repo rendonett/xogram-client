@@ -302,6 +302,8 @@ struct WhisperEngineState {
 	std::mutex mutex;
 	whisper_context *ctx = nullptr;
 	QString loadedModel;
+	bool loadedUseGpu = false;
+	bool actualGpuActive = false;
 };
 
 WhisperEngineState &Engine() {
@@ -360,6 +362,7 @@ void PreprocessSpeechPcm(std::vector<float> &pcm) {
 [[nodiscard]] QString RunWhisperOnPcm(
 		const QString &modelPath,
 		const QString &langCode,
+		bool wantGpu,
 		std::vector<float> pcm,
 		QString *errorOut) {
 	if (pcm.empty()) {
@@ -368,23 +371,42 @@ void PreprocessSpeechPcm(std::vector<float> &pcm) {
 	}
 	PreprocessSpeechPcm(pcm);
 
+#ifndef XOGRAM_WHISPER_VULKAN
+	wantGpu = false;
+#endif
+
 	auto &eng = Engine();
 	std::lock_guard<std::mutex> lock(eng.mutex);
 
-	if (!eng.ctx || eng.loadedModel != modelPath) {
+	if (!eng.ctx || eng.loadedModel != modelPath || eng.loadedUseGpu != wantGpu) {
 		if (eng.ctx) {
 			whisper_free(eng.ctx);
 			eng.ctx = nullptr;
 		}
-		auto cparams = whisper_context_default_params();
-		cparams.use_gpu = false;
 		const auto pathUtf8 = modelPath.toUtf8();
-		eng.ctx = whisper_init_from_file_with_params(pathUtf8.constData(), cparams);
+		bool usedGpu = false;
+		if (wantGpu) {
+			auto cparams = whisper_context_default_params();
+			cparams.use_gpu = true;
+			cparams.flash_attn = true;
+			eng.ctx = whisper_init_from_file_with_params(pathUtf8.constData(), cparams);
+			if (eng.ctx) {
+				usedGpu = true;
+			}
+		}
+		if (!eng.ctx) {
+			// Safe automatic CPU fallback if Vulkan device is unavailable or init failed.
+			auto cparams = whisper_context_default_params();
+			cparams.use_gpu = false;
+			eng.ctx = whisper_init_from_file_with_params(pathUtf8.constData(), cparams);
+		}
 		if (!eng.ctx) {
 			if (errorOut) *errorOut = u"Failed to load local Whisper model."_q;
 			return QString();
 		}
 		eng.loadedModel = modelPath;
+		eng.loadedUseGpu = wantGpu;
+		eng.actualGpuActive = usedGpu;
 	}
 
 	auto wparams = whisper_full_default_params(WHISPER_SAMPLING_BEAM_SEARCH);
@@ -508,6 +530,23 @@ QString ModelLabelForTier(int tier) {
 	return QString::fromLatin1(SpecForTier(tier).label);
 }
 
+bool HasVulkanSupport() {
+#ifdef XOGRAM_WHISPER_VULKAN
+	return true;
+#else
+	return false;
+#endif
+}
+
+QString BackendLabel() {
+#ifdef XOGRAM_WHISPER_VULKAN
+	if (Xogram::Appearance::Current().voiceUi.whisperUseGpu) {
+		return u"Vulkan GPU (auto CPU fallback)"_q;
+	}
+#endif
+	return u"CPU (AVX2 + FMA)"_q;
+}
+
 QString ModelPath() {
 	return ModelPathForTier(ActiveTier());
 }
@@ -537,21 +576,27 @@ void TranscribeBytes(
 		Fn<void(QString stageText, int progressPct)> onProgress,
 		Fn<void(QString text, QString error)> onDone) {
 	const int tier = ActiveTier();
-	const QString lang = Xogram::Appearance::Current().voiceUi.whisperLanguage;
+	const auto &vui = Xogram::Appearance::Current().voiceUi;
+	const QString lang = vui.whisperLanguage;
+	const bool wantGpu = vui.whisperUseGpu;
 	EnsureModelThenRun(tier, onProgress, [=](QString modelPath, QString err) {
 		if (!err.isEmpty()) {
 			if (onDone) onDone(QString(), err);
 			return;
 		}
 		if (onProgress) {
-			onProgress(u"Transcribing locally…"_q, -1);
+			onProgress(
+				wantGpu && HasVulkanSupport()
+					? u"Transcribing on GPU (Vulkan)…"_q
+					: u"Transcribing locally…"_q,
+				-1);
 		}
 		crl::async([=] {
 			std::vector<float> pcm;
 			QString decErr;
 			QString text;
 			if (DecodeBytesTo16kMono(audioBytes, pcm, &decErr)) {
-				text = RunWhisperOnPcm(modelPath, lang, std::move(pcm), &decErr);
+				text = RunWhisperOnPcm(modelPath, lang, wantGpu, std::move(pcm), &decErr);
 			}
 			crl::on_main([=] {
 				if (onDone) onDone(text, decErr);
@@ -565,21 +610,27 @@ void TranscribeFile(
 		Fn<void(QString stageText, int progressPct)> onProgress,
 		Fn<void(QString text, QString error)> onDone) {
 	const int tier = ActiveTier();
-	const QString lang = Xogram::Appearance::Current().voiceUi.whisperLanguage;
+	const auto &vui = Xogram::Appearance::Current().voiceUi;
+	const QString lang = vui.whisperLanguage;
+	const bool wantGpu = vui.whisperUseGpu;
 	EnsureModelThenRun(tier, onProgress, [=](QString modelPath, QString err) {
 		if (!err.isEmpty()) {
 			if (onDone) onDone(QString(), err);
 			return;
 		}
 		if (onProgress) {
-			onProgress(u"Transcribing locally…"_q, -1);
+			onProgress(
+				wantGpu && HasVulkanSupport()
+					? u"Transcribing on GPU (Vulkan)…"_q
+					: u"Transcribing locally…"_q,
+				-1);
 		}
 		crl::async([=] {
 			std::vector<float> pcm;
 			QString decErr;
 			QString text;
 			if (DecodeFileTo16kMono(filePath, pcm, &decErr)) {
-				text = RunWhisperOnPcm(modelPath, lang, std::move(pcm), &decErr);
+				text = RunWhisperOnPcm(modelPath, lang, wantGpu, std::move(pcm), &decErr);
 			}
 			crl::on_main([=] {
 				if (onDone) onDone(text, decErr);

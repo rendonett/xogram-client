@@ -5689,18 +5689,33 @@ void ComposeControls::initXogramControls() {
 
 			const auto active = _isActive && _isActive();
 			const auto over = isOver();
+			const auto theme = Xogram::Appearance::ResolveUiSurfaceTheme(
+				st::windowActiveTextFg->c,
+				st::windowBgOver->c,
+				st::windowFg->c,
+				st::windowSubTextFg->c);
 
 			if (over || active) {
-				auto bg = active ? st::windowActiveTextFg->c : st::historyComposeIconFg->c;
-				bg.setAlpha(active ? (over ? 44 : 30) : 22);
-				p.setPen(Qt::NoPen);
-				p.setBrush(bg);
-				const auto r = rect().adjusted(4, (height() - 30) / 2, -4, -(height() - 30) / 2);
-				p.drawRoundedRect(r, 9, 9);
+				const auto r = QRectF(rect()).adjusted(
+					3.5,
+					(height() - 30) / 2.0,
+					-3.5,
+					-(height() - 30) / 2.0);
+				Xogram::Appearance::PaintThemedSurface(
+					p,
+					r,
+					theme,
+					active,
+					over,
+					std::min(double(theme.radius), 12.0));
 			}
 
-			QColor fg = active
-				? st::windowActiveTextFg->c
+			const bool solidActive = active && theme.unified
+				&& (theme.style == Xogram::Appearance::VoicePillStyle::SolidAccent);
+			const QColor fg = solidActive
+				? QColor(Qt::white)
+				: active
+				? theme.accent
 				: (over ? st::historyComposeIconFgOver->c : st::historyComposeIconFg->c);
 			p.setPen(fg);
 			auto f = font();
@@ -5712,7 +5727,7 @@ void ComposeControls::initXogramControls() {
 			// Small glowing indicator dot when a text style is active
 			if (active) {
 				p.setPen(Qt::NoPen);
-				p.setBrush(st::windowActiveTextFg->c);
+				p.setBrush(solidActive ? QColor(Qt::white) : theme.accent);
 				p.drawEllipse(QPointF(width() - 8.5, height() / 2.0 - 9.0), 3.0, 3.0);
 			}
 		}

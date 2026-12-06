@@ -16,6 +16,8 @@ namespace Xogram::LocalWhisper {
 [[nodiscard]] QString ModelPath();
 [[nodiscard]] QString ModelPathForTier(int tier);
 [[nodiscard]] QString ModelLabelForTier(int tier);
+[[nodiscard]] QString BackendLabel();
+[[nodiscard]] bool HasVulkanSupport();
 [[nodiscard]] bool IsModelInstalled();
 [[nodiscard]] bool IsModelInstalledForTier(int tier);
 

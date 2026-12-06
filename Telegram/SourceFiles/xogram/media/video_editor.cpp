@@ -626,25 +626,6 @@ private:
 	return u"MP4 Video"_q;
 }
 
-[[nodiscard]] QString BuildMemeVoiceFilter(AudioPreset preset) {
-	switch (preset) {
-	case AudioPreset::Clean: return QString();
-	case AudioPreset::StudioVoice: return u"highpass=f=80,acompressor=threshold=-18dB:ratio=3:attack=5:release=60,alimiter=limit=0.95"_q;
-	case AudioPreset::BassBoost: return u"bass=g=14:f=95:w=0.6,acompressor=threshold=-14dB:ratio=4,alimiter=limit=0.92"_q;
-	case AudioPreset::SafeEarrape: return u"bass=g=20:f=110,volume=12dB,acrusher=bits=6:mode=log,alimiter=limit=0.88"_q;
-	case AudioPreset::Chipmunk: return u"asetrate=44100*1.45,aresample=44100,atempo=0.69,alimiter=limit=0.95"_q;
-	case AudioPreset::DemonDeep: return u"asetrate=44100*0.70,aresample=44100,atempo=1.42,bass=g=8:f=90,alimiter=limit=0.95"_q;
-	case AudioPreset::Robot: return u"afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)',aecho=0.8:0.88:12:0.5,alimiter=limit=0.92"_q;
-	case AudioPreset::Telephone: return u"highpass=f=350,lowpass=f=3100,acompressor=threshold=-20dB:ratio=5,alimiter=limit=0.92"_q;
-	case AudioPreset::CaveEcho: return u"aecho=0.8:0.88:180|360:0.45|0.25,lowpass=f=4500,alimiter=limit=0.95"_q;
-	case AudioPreset::SlowedReverb: return u"asetrate=44100*0.86,aresample=44100,aecho=0.8:0.85:90|180:0.35|0.2,alimiter=limit=0.95"_q;
-	case AudioPreset::Bitcrusher8Bit: return u"acrusher=bits=5:samples=6:mode=lin,alimiter=limit=0.92"_q;
-	case AudioPreset::Underwater: return u"lowpass=f=420,aecho=0.6:0.7:60:0.35,alimiter=limit=0.95"_q;
-	case AudioPreset::Megaphone: return u"highpass=f=500,lowpass=f=2800,volume=8dB,acrusher=bits=8:mode=log,alimiter=limit=0.90"_q;
-	}
-	return QString();
-}
-
 void ApplyLiveFxToImage(QImage &img, const Project &proj, int frameSeed) {
 	if (img.isNull()) return;
 	if (img.format() != QImage::Format_RGBA8888) {

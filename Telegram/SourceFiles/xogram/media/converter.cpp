@@ -22,6 +22,7 @@
 #include "ui/widgets/popup_menu.h"
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
+#include "xogram/appearance/appearance_settings.h"
 #include "xogram/media/video_editor.h"
 #include "xogram/studio/studio_window.h"
 #include "xogram/ui/xogram_cards.h"
@@ -1608,10 +1609,14 @@ protected:
 		QPainter p(this);
 		p.setRenderHint(QPainter::Antialiasing, true);
 
-		const auto fg = st::windowFg->c;
-		const auto sub = st::windowSubTextFg->c;
-		const auto accent = st::windowBgActive->c;
-		const auto baseBg = st::windowBgOver->c;
+		const auto theme = Xogram::Appearance::ResolveUiSurfaceTheme(
+			st::windowBgActive->c,
+			st::windowBgOver->c,
+			st::windowFg->c,
+			st::windowSubTextFg->c);
+		const auto fg = theme.text;
+		const auto sub = theme.subText;
+		const auto accent = theme.accent;
 
 		for (auto i = 0; i != int(_items.size()); ++i) {
 			const auto r = tileRect(i);
@@ -1619,26 +1624,13 @@ protected:
 			const auto selected = (it.option.kind == _selected);
 			const auto hovered = (i == _hoverIndex);
 
-			QColor fill = baseBg;
-			if (selected) {
-				fill = QColor(
-					(baseBg.red() * 5 + accent.red()) / 6,
-					(baseBg.green() * 5 + accent.green()) / 6,
-					(baseBg.blue() * 5 + accent.blue()) / 6,
-					255);
-			} else if (hovered) {
-				fill = QColor(
-					std::min(255, baseBg.red() + 10),
-					std::min(255, baseBg.green() + 10),
-					std::min(255, baseBg.blue() + 10),
-					255);
-			}
-
-			p.setBrush(fill);
-			p.setPen(selected
-				? QPen(accent, 1.8)
-				: QPen(QColor(fg.red(), fg.green(), fg.blue(), hovered ? 42 : 20), 1));
-			p.drawRoundedRect(r, 12, 12);
+			Xogram::Appearance::PaintThemedSurface(
+				p,
+				QRectF(r),
+				theme,
+				selected,
+				hovered,
+				std::min(double(theme.radius), 14.0));
 
 			// Colored format badge pill
 			const auto badgeRect = QRect(r.left() + 10, r.top() + 12, 46, 36);
@@ -1646,7 +1638,7 @@ protected:
 			badgeBg.setAlpha(42);
 			p.setPen(QPen(QColor(it.visual.color.red(), it.visual.color.green(), it.visual.color.blue(), 140), 1));
 			p.setBrush(badgeBg);
-			p.drawRoundedRect(badgeRect, 9, 9);
+			p.drawRoundedRect(badgeRect, std::min(theme.radius / 2, 10), std::min(theme.radius / 2, 10));
 
 			auto bf = font();
 			bf.setPointSize(8);

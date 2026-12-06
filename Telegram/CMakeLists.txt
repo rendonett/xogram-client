@@ -133,7 +133,7 @@ PRIVATE
     ayugram::lib_icu
 )
 
-# xogram built-in offline speech-to-text (statically linked whisper.cpp, zero external deps)
+# xogram built-in offline speech-to-text (statically linked whisper.cpp, optional Vulkan GPU + CPU fallback)
 set(XOGRAM_WHISPER_INSTALL "${CMAKE_SOURCE_DIR}/../deps/whisper-install")
 if (EXISTS "${XOGRAM_WHISPER_INSTALL}/lib/libwhisper.a")
     set_source_files_properties(
@@ -144,6 +144,18 @@ if (EXISTS "${XOGRAM_WHISPER_INSTALL}/lib/libwhisper.a")
         "${XOGRAM_WHISPER_INSTALL}/lib/libwhisper.a"
         "${XOGRAM_WHISPER_INSTALL}/lib/libggml.a"
         "${XOGRAM_WHISPER_INSTALL}/lib/libggml-cpu.a"
+    )
+    if (EXISTS "${XOGRAM_WHISPER_INSTALL}/lib/libggml-vulkan.a")
+        set_source_files_properties(
+            SourceFiles/xogram/ai/local_whisper.cpp
+            PROPERTIES COMPILE_DEFINITIONS "XOGRAM_WHISPER_VULKAN=1"
+        )
+        target_link_libraries(Telegram PRIVATE
+            "${XOGRAM_WHISPER_INSTALL}/lib/libggml-vulkan.a"
+            vulkan
+        )
+    endif()
+    target_link_libraries(Telegram PRIVATE
         "${XOGRAM_WHISPER_INSTALL}/lib/libggml-base.a"
     )
 endif()

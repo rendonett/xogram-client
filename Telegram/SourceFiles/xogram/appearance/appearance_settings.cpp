@@ -22,6 +22,9 @@
 #include <QtCore/QSaveFile>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTemporaryDir>
+#include <QtGui/QLinearGradient>
+#include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
 
 #include <algorithm>
 #include <cmath>
@@ -431,6 +434,7 @@ State &S() {
 [[nodiscard]] QJsonObject SerializeVoiceUi(const VoiceUiConfig &v) {
 	auto o = QJsonObject();
 	o[u"syncWithTheme"_q] = v.syncWithTheme;
+	o[u"unifyAllMenus"_q] = v.unifyAllMenus;
 	o[u"pillStyle"_q] = int(v.pillStyle);
 	o[u"bannerAnim"_q] = int(v.bannerAnim);
 	o[u"pillRadius"_q] = v.pillRadius;
@@ -438,6 +442,7 @@ State &S() {
 	o[u"customBg"_q] = ColorToHex(v.customBg);
 	o[u"whisperModel"_q] = int(v.whisperModel);
 	o[u"whisperLanguage"_q] = v.whisperLanguage;
+	o[u"whisperUseGpu"_q] = v.whisperUseGpu;
 	o[u"showPluginMessageMenu"_q] = v.showPluginMessageMenu;
 	return o;
 }
@@ -445,6 +450,7 @@ State &S() {
 [[nodiscard]] VoiceUiConfig DeserializeVoiceUi(const QJsonObject &o) {
 	auto v = VoiceUiConfig();
 	v.syncWithTheme = o[u"syncWithTheme"_q].toBool(true);
+	v.unifyAllMenus = o[u"unifyAllMenus"_q].toBool(true);
 	v.pillStyle = VoicePillStyle(std::clamp(o[u"pillStyle"_q].toInt(0), 0, 3));
 	v.bannerAnim = VoiceBannerAnim(std::clamp(o[u"bannerAnim"_q].toInt(0), 0, 4));
 	v.pillRadius = std::clamp(o[u"pillRadius"_q].toInt(17), 6, 22);
@@ -452,6 +458,7 @@ State &S() {
 	v.customBg = ColorFromHex(o[u"customBg"_q].toString(), v.customBg);
 	v.whisperModel = WhisperModelTier(std::clamp(o[u"whisperModel"_q].toInt(1), 0, 2));
 	v.whisperLanguage = o[u"whisperLanguage"_q].toString(u"auto"_q);
+	v.whisperUseGpu = o[u"whisperUseGpu"_q].toBool(true);
 	v.showPluginMessageMenu = o[u"showPluginMessageMenu"_q].toBool(false);
 	return v;
 }
@@ -2008,6 +2015,145 @@ bool IsStreamerPrivacyHidePreviews() {
 bool IsStreamerPrivacyHideAvatars() {
 	return AyuSettings::getInstance().streamerMode()
 		&& Current().automation.streamerHideAvatars;
+}
+
+UiSurfaceTheme ResolveUiSurfaceTheme(
+		const QColor &fallbackAccent,
+		const QColor &fallbackSurface,
+		const QColor &fallbackText,
+		const QColor &fallbackSub) {
+	const auto &cfg = Current();
+	const auto &v = cfg.voiceUi;
+	const auto &pal = cfg.palette;
+
+	UiSurfaceTheme out;
+	out.unified = v.unifyAllMenus;
+	out.style = v.pillStyle;
+	out.radius = std::clamp(v.pillRadius, 6, 22);
+
+	if (v.syncWithTheme && pal.enabled) {
+		out.accent = pal.accent;
+		out.surface = pal.popupBg;
+		out.text = pal.primaryText;
+		out.subText = pal.secondaryText;
+	} else if (v.syncWithTheme) {
+		out.accent = fallbackAccent;
+		out.surface = fallbackSurface;
+		out.text = fallbackText;
+		out.subText = fallbackSub;
+	} else {
+		out.accent = v.customAccent;
+		out.surface = v.customBg;
+		out.text = fallbackText;
+		out.subText = fallbackSub;
+	}
+	return out;
+}
+
+void PaintThemedSurface(
+		QPainter &p,
+		const QRectF &r,
+		const UiSurfaceTheme &t,
+		bool active,
+		bool hovered,
+		double customRadius) {
+	const double rad = std::clamp(
+		customRadius >= 0.0 ? customRadius : double(t.radius),
+		4.0,
+		std::min(r.width(), r.height()) * 0.5);
+
+	p.save();
+	p.setRenderHint(QPainter::Antialiasing, true);
+
+	if (!t.unified) {
+		QColor fill = t.surface;
+		if (active) {
+			fill = QColor(
+				(fill.red() * 5 + t.accent.red()) / 6,
+				(fill.green() * 5 + t.accent.green()) / 6,
+				(fill.blue() * 5 + t.accent.blue()) / 6,
+				255);
+		} else if (hovered) {
+			fill = fill.lighter(112);
+		}
+		p.setBrush(fill);
+		p.setPen(active
+			? QPen(t.accent, 1.5)
+			: QPen(QColor(t.text.red(), t.text.green(), t.text.blue(), hovered ? 42 : 22), 1.0));
+		p.drawRoundedRect(r, rad, rad);
+		p.restore();
+		return;
+	}
+
+	if (t.style == VoicePillStyle::SolidAccent) {
+		QColor fill = active
+			? (hovered ? t.accent.lighter(114) : t.accent)
+			: (hovered ? Mix(t.surface, t.accent, 0.22) : t.surface);
+		fill.setAlpha(active ? 240 : 232);
+		p.setBrush(fill);
+		p.setPen(QPen(active
+			? QColor(255, 255, 255, 130)
+			: QColor(t.accent.red(), t.accent.green(), t.accent.blue(), hovered ? 115 : 40), 1.1));
+		p.drawRoundedRect(r, rad, rad);
+	} else if (t.style == VoicePillStyle::MinimalOutline) {
+		QColor fill = t.surface;
+		fill.setAlpha(active ? 236 : (hovered ? 220 : 196));
+		p.setBrush(fill);
+		p.setPen(QPen(active
+			? t.accent
+			: QColor(t.accent.red(), t.accent.green(), t.accent.blue(), hovered ? 150 : 65),
+			active ? 1.6 : 1.1));
+		p.drawRoundedRect(r, rad, rad);
+	} else if (t.style == VoicePillStyle::NeonGlow) {
+		if (active || hovered) {
+			QColor glow = t.accent;
+			glow.setAlpha(active ? 68 : 34);
+			p.setPen(QPen(glow, 3.0));
+			p.setBrush(Qt::NoBrush);
+			p.drawRoundedRect(r.adjusted(-0.5, -0.5, 0.5, 0.5), rad, rad);
+		}
+		QColor fill = active ? Mix(t.surface.darker(118), t.accent, 0.22) : t.surface.darker(112);
+		fill.setAlpha(238);
+		p.setBrush(fill);
+		p.setPen(QPen(active
+			? t.accent.lighter(120)
+			: QColor(t.accent.red(), t.accent.green(), t.accent.blue(), hovered ? 170 : 75),
+			active ? 1.5 : 1.0));
+		p.drawRoundedRect(r, rad, rad);
+	} else {
+		// LiquidGlass (default): frosted subtle diagonal gradient + top specular hairline
+		QLinearGradient bg(r.topLeft(), r.bottomRight());
+		if (active) {
+			QColor a = Mix(t.surface, t.accent, hovered ? 0.42 : 0.30); a.setAlpha(242);
+			QColor b = Mix(t.surface, t.accent.darker(130), hovered ? 0.50 : 0.36); b.setAlpha(242);
+			bg.setColorAt(0.0, a);
+			bg.setColorAt(1.0, b);
+		} else {
+			QColor a = hovered ? t.surface.lighter(112) : t.surface; a.setAlpha(228);
+			QColor b = Mix(a, t.accent, hovered ? 0.14 : 0.06); b.setAlpha(228);
+			bg.setColorAt(0.0, a);
+			bg.setColorAt(1.0, b);
+		}
+		p.setBrush(bg);
+		p.setPen(QPen(active
+			? QColor(t.accent.red(), t.accent.green(), t.accent.blue(), 210)
+			: QColor(255, 255, 255, hovered ? 52 : 26),
+			active ? 1.4 : 1.0));
+		p.drawRoundedRect(r, rad, rad);
+
+		// Subtle glass top highlight
+		QPainterPath clip;
+		clip.addRoundedRect(r, rad, rad);
+		p.setClipPath(clip);
+		QLinearGradient spec(r.topLeft(), QPointF(r.left(), r.top() + std::min(16.0, r.height() * 0.45)));
+		spec.setColorAt(0.0, QColor(255, 255, 255, active ? 32 : 16));
+		spec.setColorAt(1.0, QColor(255, 255, 255, 0));
+		p.setPen(Qt::NoPen);
+		p.setBrush(spec);
+		p.drawRect(r);
+	}
+
+	p.restore();
 }
 
 } // namespace Xogram::Appearance

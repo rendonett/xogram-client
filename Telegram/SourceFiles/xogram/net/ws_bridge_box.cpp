@@ -4,6 +4,7 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/net/ws_bridge_box.h"
 
+#include "xogram/appearance/appearance_settings.h"
 #include "xogram/net/ws_bridge.h"
 #include "xogram/ui/xogram_cards.h"
 #include "settings/settings_common.h"
@@ -298,21 +299,29 @@ protected:
 		const auto active = opts.enabled && stats.running;
 		const auto starting = opts.enabled && !stats.running;
 
-		const auto accent = st::windowBgActive->c;
-		const auto cardBg = st::windowBgOver->c;
-		const auto fg = st::windowFg->c;
-		const auto sub = st::windowSubTextFg->c;
+		const auto theme = Xogram::Appearance::ResolveUiSurfaceTheme(
+			st::windowBgActive->c,
+			st::windowBgOver->c,
+			st::windowFg->c,
+			st::windowSubTextFg->c);
+		const auto accent = theme.accent;
+		const auto fg = theme.text;
+		const auto sub = theme.subText;
 		const auto statusColor = active
 			? QColor(46, 204, 113)
 			: starting
 			? QColor(243, 156, 18)
 			: sub;
 
-		// Outer card
+		// Outer card synced to unified xogram surface theme
 		const auto card = rect().adjusted(16, 8, -16, -8);
-		p.setPen(QPen(QColor(fg.red(), fg.green(), fg.blue(), 22), 1));
-		p.setBrush(cardBg);
-		p.drawRoundedRect(card, 16, 16);
+		Xogram::Appearance::PaintThemedSurface(
+			p,
+			QRectF(card),
+			theme,
+			active,
+			false,
+			double(theme.radius));
 
 		// Subtle radial glow behind power emblem
 		const auto badge = badgeRect();

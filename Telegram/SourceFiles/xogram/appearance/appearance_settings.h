@@ -5,9 +5,12 @@
 #pragma once
 
 #include <QtGui/QColor>
+#include <QtCore/QRectF>
 #include <QtCore/QString>
 #include <map>
 #include <vector>
+
+class QPainter;
 
 namespace Xogram::Appearance {
 
@@ -283,6 +286,7 @@ enum class WhisperModelTier : int {
 
 struct VoiceUiConfig {
 	bool syncWithTheme = true;
+	bool unifyAllMenus = true;           // Apply unified pill/card style to Command Palette, Converter, Proxy, Sticker Studio, Aa button
 	VoicePillStyle pillStyle = VoicePillStyle::LiquidGlass;
 	VoiceBannerAnim bannerAnim = VoiceBannerAnim::SoundwaveBars;
 	int pillRadius = 17; // 6..22 px
@@ -290,8 +294,33 @@ struct VoiceUiConfig {
 	QColor customBg = QColor(0x1f, 0x28, 0x3b);
 	WhisperModelTier whisperModel = WhisperModelTier::Small;
 	QString whisperLanguage = u"auto"_q; // "auto", "ru", "en", "uk"
+	bool whisperUseGpu = true;           // Vulkan GPU acceleration with automatic CPU fallback
 	bool showPluginMessageMenu = false;  // Hide plugin context-menu clutter by default
 };
+
+struct UiSurfaceTheme {
+	QColor accent;
+	QColor surface;
+	QColor text;
+	QColor subText;
+	int radius = 14;
+	VoicePillStyle style = VoicePillStyle::LiquidGlass;
+	bool unified = true;
+};
+
+[[nodiscard]] UiSurfaceTheme ResolveUiSurfaceTheme(
+	const QColor &fallbackAccent,
+	const QColor &fallbackSurface,
+	const QColor &fallbackText,
+	const QColor &fallbackSub);
+
+void PaintThemedSurface(
+	QPainter &p,
+	const QRectF &r,
+	const UiSurfaceTheme &t,
+	bool active,
+	bool hovered,
+	double customRadius = -1.0);
 
 struct Settings {
 	BackgroundConfig globalBackground;

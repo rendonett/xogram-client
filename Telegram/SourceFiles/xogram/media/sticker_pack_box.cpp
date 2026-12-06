@@ -17,6 +17,7 @@
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
 #include "xogram/appearance/appearance_background.h"
+#include "xogram/appearance/appearance_settings.h"
 #include "xogram/media/converter.h"
 #include "xogram/studio/studio_window.h"
 #include "xogram/ui/xogram_cards.h"
@@ -238,10 +239,19 @@ protected:
 		QPainter p(this);
 		p.setRenderHint(QPainter::Antialiasing, true);
 
+		const auto theme = Xogram::Appearance::ResolveUiSurfaceTheme(
+			st::windowBgActive->c,
+			st::windowBgOver->c,
+			st::windowFg->c,
+			st::windowSubTextFg->c);
 		const auto box = rect().adjusted(16, 4, -16, -4);
-		p.setPen(QPen(QColor(255, 255, 255, 28), 1));
-		p.setBrush(st::windowBgOver->c);
-		p.drawRoundedRect(box, 14, 14);
+		Xogram::Appearance::PaintThemedSurface(
+			p,
+			QRectF(box),
+			theme,
+			false,
+			false,
+			double(theme.radius));
 
 		// Transparency checkerboard in center square
 		const auto side = std::min(box.height() - 28, 176);
@@ -252,13 +262,13 @@ protected:
 			side);
 		p.save();
 		QPainterPath clip;
-		clip.addRoundedRect(sq, 10, 10);
+		clip.addRoundedRect(sq, std::min(theme.radius - 2, 12), std::min(theme.radius - 2, 12));
 		p.setClipPath(clip);
 		constexpr int cell = 12;
 		for (int y = sq.top(); y < sq.bottom(); y += cell) {
 			for (int x = sq.left(); x < sq.right(); x += cell) {
 				const auto dark = (((x - sq.left()) / cell + (y - sq.top()) / cell) % 2) == 0;
-				p.fillRect(x, y, cell, cell, dark ? QColor(42, 46, 56) : QColor(58, 63, 76));
+				p.fillRect(x, y, cell, cell, dark ? QColor(33, 34, 39) : QColor(42, 43, 49));
 			}
 		}
 		if (!_preview.isNull()) {

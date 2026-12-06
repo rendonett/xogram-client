@@ -158,9 +158,13 @@ protected:
 		QPainter p(this);
 		p.setRenderHint(QPainter::Antialiasing, true);
 
-		const auto fg = st::windowFg->c;
-		const auto sub = st::windowSubTextFg->c;
-		const auto accent = st::windowBgActive->c;
+		const auto theme = Xogram::Appearance::ResolveUiSurfaceTheme(
+			st::windowBgActive->c,
+			st::windowBgOver->c,
+			st::windowFg->c,
+			st::windowSubTextFg->c);
+		const auto fg = theme.text;
+		const auto sub = theme.subText;
 
 		if (_items.empty()) {
 			p.setPen(sub);
@@ -175,11 +179,13 @@ protected:
 			const auto active = (i == _selected);
 
 			if (active) {
-				auto fill = accent;
-				fill.setAlpha(46);
-				p.setBrush(fill);
-				p.setPen(QPen(accent, 1.4));
-				p.drawRoundedRect(r, 10, 10);
+				Xogram::Appearance::PaintThemedSurface(
+					p,
+					QRectF(r),
+					theme,
+					true,
+					true,
+					std::min(double(theme.radius), 14.0));
 			} else {
 				p.setPen(Qt::NoPen);
 				p.setBrush(Qt::NoBrush);
@@ -187,17 +193,19 @@ protected:
 
 			// Category pill on left
 			const auto badgeR = QRect(r.left() + 8, r.top() + 10, 74, 24);
-			auto bBg = it->badgeColor;
-			bBg.setAlpha(38);
+			const bool solidActive = active && theme.unified
+				&& (theme.style == Xogram::Appearance::VoicePillStyle::SolidAccent);
+			auto bBg = solidActive ? QColor(255, 255, 255, 48) : it->badgeColor;
+			if (!solidActive) bBg.setAlpha(38);
 			p.setPen(Qt::NoPen);
 			p.setBrush(bBg);
-			p.drawRoundedRect(badgeR, 7, 7);
+			p.drawRoundedRect(badgeR, std::min(theme.radius / 2, 8), std::min(theme.radius / 2, 8));
 
 			auto bf = font();
 			bf.setPointSize(7);
 			bf.setBold(true);
 			p.setFont(bf);
-			p.setPen(it->badgeColor.lighter(125));
+			p.setPen(solidActive ? QColor(Qt::white) : it->badgeColor.lighter(125));
 			p.drawText(badgeR, Qt::AlignCenter, it->category);
 
 			// Title + subtitle
@@ -208,7 +216,7 @@ protected:
 			tf.setPointSize(9);
 			tf.setBold(active);
 			p.setFont(tf);
-			p.setPen(fg);
+			p.setPen(solidActive ? QColor(Qt::white) : fg);
 			p.drawText(
 				QRect(tx, r.top() + 5, tw, 18),
 				Qt::AlignLeft | Qt::AlignVCenter,
@@ -217,7 +225,7 @@ protected:
 			auto sf = font();
 			sf.setPointSize(8);
 			p.setFont(sf);
-			p.setPen(sub);
+			p.setPen(solidActive ? QColor(240, 245, 255, 215) : sub);
 			p.drawText(
 				QRect(tx, r.top() + 23, tw, 16),
 				Qt::AlignLeft | Qt::AlignVCenter,
