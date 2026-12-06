@@ -136,13 +136,50 @@ struct OverlayItem {
 	QString path;
 	QString label;
 	QImage image;
+	bool isVideo = false;    // true = PiP video layer, false = PNG/meme/sticker
+	int trackIndex = 0;      // 0 = V2, 1 = V3, 2 = V4...
 	double startSec = 0.0;
 	double durationSec = 3.0;
+	double sourceDuration = 3.0;
+	double trimStart = 0.0;
+	double speed = 1.0;
 	double posX = 0.0;       // -100..+100 (% of canvas)
 	double posY = 0.0;       // -100..+100 (% of canvas)
-	double scalePct = 36.0;  // 5..250%
+	double scalePct = 38.0;  // 5..250%
 	double rotateDeg = 0.0;  // -180..+180
 	double opacityPct = 100.0;
+	QColor color = QColor(0x6d, 0x3e, 0xa8);
+};
+
+struct VideoTrackInfo {
+	QString name;
+	bool visible = true;
+};
+
+struct AudioTrackInfo {
+	QString name;
+	int volumePct = 100;
+	bool muted = false;
+	bool solo = false;
+};
+
+struct AudioClip {
+	QString path;
+	QString label;
+	int audioStreamIndex = -1; // exact libavformat stream index (multi-track OBS!)
+	int trackIndex = 0;        // 0 = A1, 1 = A2, 2 = A3...
+	double startSec = 0.0;
+	double sourceDuration = 5.0;
+	double trimStart = 0.0;
+	double trimEnd = 5.0;
+	double speed = 1.0;
+	int volumePct = 100;
+	QColor color = QColor(0x25, 0x6f, 0x5c);
+	std::vector<float> peaks;
+
+	[[nodiscard]] double outputDuration() const {
+		return std::max(0.15, (trimEnd - trimStart) / std::max(0.25, speed));
+	}
 };
 
 struct Marker {
@@ -165,12 +202,22 @@ enum class LookPreset {
 	Cinematic,
 	CyberNeon,
 	VhsSignal,
+	GlitchRgb,
+	CameraShake,
+	ZoomPulse,
+	FlashBeat,
+	Thermal,
+	Pixel8Bit,
 	PsxRetro,
 	DeepGlow,
-	Thermal,
+	Comic,
 	BwFilm,
 	VintageWarm,
+	ColdTeal,
 	HighContrast,
+	MirrorX,
+	MirrorQuad,
+	Invert,
 };
 
 enum class AudioPreset {
@@ -211,11 +258,19 @@ struct Project {
 	int exportCrf = 21;    // 16..32
 	int bgFillMode = 0;    // 0=Black, 1=Blurred BG, 2=Dark Slate
 
+	// Dynamic multi-track architecture (V1 + V2..Vn overlays/PiP + A1..An audio)
+	std::vector<VideoTrackInfo> extraVideoTracks = { { u"PiP / Memes"_q, true } };
+	std::vector<AudioTrackInfo> audioTracks = {
+		{ u"Audio 1"_q, 100, false, false },
+		{ u"Music / SFX"_q, 85, false, false },
+	};
 	std::vector<Clip> clips;
 	std::vector<OverlayItem> overlays;
+	std::vector<AudioClip> audioClips;
 	std::vector<Marker> markers;
 	int selectedClip = -1;
 	int selectedOverlay = -1;
+	int selectedAudioClip = -1;
 	double playhead = 0.0;
 
 	// Transitions & global transform
@@ -223,8 +278,9 @@ struct Project {
 	double transitionDur = 0.4;
 	int transformMode = 0; // 0=none, 1=flipH, 2=rot90, 3=rot180, 4=rot270
 
-	// Color & Overdrive FX + Posterize Time
+	// CapCut Visual Effects & Color Grading + Posterize Time
 	LookPreset look = LookPreset::None;
+	int lookIntensity = 85; // 0..100%
 	int posterizeFps = 0; // 0=sequence fps, 15, 12, 8, 6
 	int brightness = 0;   // -50..50
 	int contrast = 0;     // -50..50
@@ -251,7 +307,7 @@ struct Project {
 	// Export preset
 	ExportPreset exportPreset = ExportPreset::Mp4Standard;
 
-	[[nodiscard]] double totalDuration() const {
+	[[nodiscard]] double mainTrackDuration() const {
 		if (clips.empty()) return 0.0;
 		const bool xfade = (clips.size() > 1 && transition != TransitionKind::Cut);
 		double t = clips[0].outputDuration();
@@ -261,6 +317,17 @@ struct Project {
 				? std::min(transitionDur, std::min(t * 0.45, d * 0.45))
 				: 0.0;
 			t = std::max(0.0, t - overlap) + d;
+		}
+		return t;
+	}
+
+	[[nodiscard]] double totalDuration() const {
+		double t = mainTrackDuration();
+		for (const auto &ov : overlays) {
+			t = std::max(t, ov.startSec + ov.durationSec);
+		}
+		for (const auto &ac : audioClips) {
+			t = std::max(t, ac.startSec + ac.outputDuration());
 		}
 		return t;
 	}
@@ -462,8 +529,8 @@ private:
 	int _cachedMaxW = 0;
 };
 
-// Extract real normalized PCM audio peaks (0..1) in-process via libavcodec + libswresample!
-[[nodiscard]] std::vector<float> ExtractAudioPeaksNative(const QString &path, int buckets = 96) {
+// Extract real normalized PCM audio peaks (0..1) for a specific audio stream (or best audio stream).
+[[nodiscard]] std::vector<float> ExtractAudioPeaksNative(const QString &path, int buckets = 96, int forcedStreamIdx = -1) {
 	std::vector<float> peaks(buckets, 0.f);
 	AVFormatContext *fmt = nullptr;
 	const auto utf8 = path.toUtf8();
@@ -475,7 +542,14 @@ private:
 		return peaks;
 	}
 	const AVCodec *codec = nullptr;
-	const int aIdx = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, &codec, 0);
+	int aIdx = -1;
+	if (forcedStreamIdx >= 0 && forcedStreamIdx < int(fmt->nb_streams)
+		&& fmt->streams[forcedStreamIdx]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+		aIdx = forcedStreamIdx;
+		codec = avcodec_find_decoder(fmt->streams[aIdx]->codecpar->codec_id);
+	} else {
+		aIdx = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, &codec, 0);
+	}
 	if (aIdx < 0 || !codec) {
 		avformat_close_input(&fmt);
 		return peaks;
@@ -542,6 +616,47 @@ private:
 	return peaks;
 }
 
+struct ProbedAudioStream {
+	int streamIndex = -1;
+	QString label;
+};
+
+// Probes ALL audio tracks inside any video/audio container (e.g. OBS 3-track MKV/MP4!)
+[[nodiscard]] std::vector<ProbedAudioStream> ProbeAudioStreamsNative(const QString &path, double *outDuration = nullptr) {
+	std::vector<ProbedAudioStream> streams;
+	AVFormatContext *fmt = nullptr;
+	const auto utf8 = path.toUtf8();
+	if (avformat_open_input(&fmt, utf8.constData(), nullptr, nullptr) != 0) {
+		return streams;
+	}
+	if (avformat_find_stream_info(fmt, nullptr) < 0) {
+		avformat_close_input(&fmt);
+		return streams;
+	}
+	double dur = (fmt->duration != AV_NOPTS_VALUE) ? (double(fmt->duration) / AV_TIME_BASE) : 0.0;
+	int num = 0;
+	for (unsigned i = 0; i < fmt->nb_streams; ++i) {
+		const auto *st = fmt->streams[i];
+		if (st->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) continue;
+		++num;
+		if (dur <= 0.05 && st->duration != AV_NOPTS_VALUE) {
+			dur = st->duration * av_q2d(st->time_base);
+		}
+		QString lbl;
+		if (const auto *tag = av_dict_get(st->metadata, "title", nullptr, 0); tag && tag->value && *tag->value) {
+			lbl = QString::fromUtf8(tag->value).trimmed();
+		} else if (const auto *lang = av_dict_get(st->metadata, "language", nullptr, 0); lang && lang->value && *lang->value && QByteArray(lang->value) != "und") {
+			lbl = u"Track %1 (%2)"_q.arg(num).arg(QString::fromUtf8(lang->value));
+		} else {
+			lbl = u"Track %1"_q.arg(num);
+		}
+		streams.push_back({ int(i), lbl });
+	}
+	avformat_close_input(&fmt);
+	if (outDuration) *outDuration = (dur > 0.05) ? dur : 3.0;
+	return streams;
+}
+
 // 100% In-process media probe (ZERO ffprobe CLI!)
 [[nodiscard]] bool ProbeMediaNative(const QString &path, Clip &out) {
 	out.path = path;
@@ -597,18 +712,28 @@ private:
 
 [[nodiscard]] QString LookName(LookPreset p) {
 	switch (p) {
-	case LookPreset::None: return u"None (Original)"_q;
-	case LookPreset::Cinematic: return u"Cinematic Teal & Orange"_q;
-	case LookPreset::CyberNeon: return u"Cyber Neon Overdrive"_q;
-	case LookPreset::VhsSignal: return u"VHS / CRT Signal"_q;
-	case LookPreset::PsxRetro: return u"PSX Retro Lo-Fi"_q;
-	case LookPreset::DeepGlow: return u"Deep Glow Bloom"_q;
-	case LookPreset::Thermal: return u"Thermal Vision"_q;
-	case LookPreset::BwFilm: return u"B&W Noir Film"_q;
-	case LookPreset::VintageWarm: return u"Vintage Warm Sepia"_q;
-	case LookPreset::HighContrast: return u"Punchy High Contrast"_q;
+	case LookPreset::None: return u"Original"_q;
+	case LookPreset::Cinematic: return u"Cinema"_q;
+	case LookPreset::CyberNeon: return u"Cyber Neon"_q;
+	case LookPreset::VhsSignal: return u"VHS 90s"_q;
+	case LookPreset::GlitchRgb: return u"Glitch RGB"_q;
+	case LookPreset::CameraShake: return u"Shake"_q;
+	case LookPreset::ZoomPulse: return u"Zoom Pulse"_q;
+	case LookPreset::FlashBeat: return u"Flash Beat"_q;
+	case LookPreset::Thermal: return u"Thermal"_q;
+	case LookPreset::Pixel8Bit: return u"8-Bit Pixel"_q;
+	case LookPreset::PsxRetro: return u"PSX Lo-Fi"_q;
+	case LookPreset::DeepGlow: return u"Dream Glow"_q;
+	case LookPreset::Comic: return u"Comic"_q;
+	case LookPreset::BwFilm: return u"B&W Noir"_q;
+	case LookPreset::VintageWarm: return u"Warm Gold"_q;
+	case LookPreset::ColdTeal: return u"Cold Teal"_q;
+	case LookPreset::HighContrast: return u"Punchy"_q;
+	case LookPreset::MirrorX: return u"Mirror X"_q;
+	case LookPreset::MirrorQuad: return u"Mirror 4×"_q;
+	case LookPreset::Invert: return u"Negative"_q;
 	}
-	return u"None"_q;
+	return u"Original"_q;
 }
 
 [[nodiscard]] QString AudioPresetName(AudioPreset p) {
@@ -660,10 +785,58 @@ void ApplyLiveFxToImage(QImage &img, const Project &proj, int frameSeed) {
 	}
 	const int w = img.width();
 	const int h = img.height();
+	const float fxMix = std::clamp(proj.lookIntensity / 100.0f, 0.0f, 1.0f);
 
-	// PSX Retro pixelation first
-	if (proj.look == LookPreset::PsxRetro) {
-		const QImage tiny = img.scaled(std::max(160, w / 4), std::max(90, h / 4), Qt::IgnoreAspectRatio, Qt::FastTransformation);
+	// Spatial / CapCut motion FX first
+	if (proj.look == LookPreset::CameraShake && fxMix > 0.01f) {
+		const double amp = std::max(3.0, std::min(w, h) * 0.032) * fxMix;
+		const double dx = std::sin(frameSeed * 1.9) * amp;
+		const double dy = std::cos(frameSeed * 2.7) * amp * 0.85;
+		const double ang = std::sin(frameSeed * 1.3) * 2.2 * fxMix;
+		QImage dst(w, h, QImage::Format_RGBA8888);
+		dst.fill(Qt::black);
+		QPainter sp(&dst);
+		sp.setRenderHint(QPainter::SmoothPixmapTransform, true);
+		sp.translate(w * 0.5 + dx, h * 0.5 + dy);
+		sp.rotate(ang);
+		const double sc = 1.0 + 0.08 * fxMix;
+		sp.scale(sc, sc);
+		sp.drawImage(QRectF(-w * 0.5, -h * 0.5, w, h), img);
+		img = std::move(dst);
+	} else if (proj.look == LookPreset::ZoomPulse && fxMix > 0.01f) {
+		const double beat = std::pow(0.5 + 0.5 * std::sin(frameSeed * 0.42), 2.0);
+		const double sc = 1.0 + (0.24 * beat) * fxMix;
+		QImage dst(w, h, QImage::Format_RGBA8888);
+		dst.fill(Qt::black);
+		QPainter sp(&dst);
+		sp.setRenderHint(QPainter::SmoothPixmapTransform, true);
+		sp.translate(w * 0.5, h * 0.5);
+		sp.scale(sc, sc);
+		sp.drawImage(QRectF(-w * 0.5, -h * 0.5, w, h), img);
+		img = std::move(dst);
+	} else if (proj.look == LookPreset::MirrorX) {
+		for (int y = 0; y < h; ++y) {
+			uint8_t *row = img.scanLine(y);
+			for (int x = w / 2; x < w; ++x) {
+				const int sx = (w - 1 - x) * 4;
+				std::memcpy(row + x * 4, row + sx, 4);
+			}
+		}
+	} else if (proj.look == LookPreset::MirrorQuad) {
+		const QImage half = img.scaled(std::max(2, w / 2), std::max(2, h / 2), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+		const QImage flipH = half.mirrored(true, false);
+		const QImage flipV = half.mirrored(false, true);
+		const QImage flipHV = half.mirrored(true, true);
+		QPainter mp(&img);
+		mp.drawImage(0, 0, half);
+		mp.drawImage(w / 2, 0, flipH);
+		mp.drawImage(0, h / 2, flipV);
+		mp.drawImage(w / 2, h / 2, flipHV);
+	} else if (proj.look == LookPreset::PsxRetro || proj.look == LookPreset::Pixel8Bit) {
+		const int div = (proj.look == LookPreset::Pixel8Bit)
+			? std::max(4, int(std::round(4.0 + 12.0 * fxMix)))
+			: std::max(2, int(std::round(2.0 + 3.0 * fxMix)));
+		const QImage tiny = img.scaled(std::max(32, w / div), std::max(24, h / div), Qt::IgnoreAspectRatio, Qt::FastTransformation);
 		img = tiny.scaled(w, h, Qt::IgnoreAspectRatio, Qt::FastTransformation).convertToFormat(QImage::Format_RGBA8888);
 	}
 
@@ -679,12 +852,15 @@ void ApplyLiveFxToImage(QImage &img, const Project &proj, int frameSeed) {
 		const float cy = h * 0.5f;
 		const float invMaxR2 = 1.0f / std::max(1.0f, cx * cx + cy * cy);
 		const bool doGrain = proj.filmGrain || proj.look == LookPreset::VhsSignal || proj.look == LookPreset::BwFilm;
+		const float flashAmt = (proj.look == LookPreset::FlashBeat)
+			? (std::pow(std::max(0.0f, float(std::sin(frameSeed * 0.52))), 4.0f) * 140.0f * fxMix)
+			: 0.0f;
 		uint32_t rng = uint32_t(frameSeed * 2654435761u + 1337u);
 
 		for (int y = 0; y < h; ++y) {
 			uint8_t *row = img.scanLine(y);
 			const float dy = y - cy;
-			const bool scanline = (proj.look == LookPreset::VhsSignal) && (y % 3 == 0);
+			const bool scanline = (proj.look == LookPreset::VhsSignal || proj.look == LookPreset::GlitchRgb) && (y % 3 == 0);
 			for (int x = 0; x < w; ++x) {
 				uint8_t *px = row + x * 4;
 				float r = px[0], g = px[1], b = px[2];
@@ -699,8 +875,9 @@ void ApplyLiveFxToImage(QImage &img, const Project &proj, int frameSeed) {
 					g = luma + (g - luma) * sat;
 					b = luma + (b - luma) * sat;
 				}
+				const float origR = r, origG = g, origB = b;
 
-				// Overdrive Looks
+				// 20 CapCut Visual Looks & Effects
 				switch (proj.look) {
 				case LookPreset::Cinematic: {
 					const float l = (r + g + b) / 765.f;
@@ -712,6 +889,11 @@ void ApplyLiveFxToImage(QImage &img, const Project &proj, int frameSeed) {
 					r = (r - 128.f) * 1.24f + 138.f;
 					g = (g - 128.f) * 1.14f + 122.f;
 					b = (b - 128.f) * 1.28f + 150.f;
+					break;
+				case LookPreset::ColdTeal:
+					r = r * 0.86f - 6.f;
+					g = g * 1.04f + 4.f;
+					b = b * 1.22f + 16.f;
 					break;
 				case LookPreset::BwFilm: {
 					const float l = (0.299f * r + 0.587f * g + 0.114f * b - 128.f) * 1.28f + 122.f;
@@ -729,20 +911,40 @@ void ApplyLiveFxToImage(QImage &img, const Project &proj, int frameSeed) {
 					g = std::min(255.f, std::abs(l - 0.5f) * 510.f);
 					b = std::min(255.f, (1.f - l) * 410.f);
 				} break;
+				case LookPreset::Comic: {
+					r = std::floor(r / 52.f) * 52.f + 16.f;
+					g = std::floor(g / 52.f) * 52.f + 16.f;
+					b = std::floor(b / 52.f) * 52.f + 16.f;
+				} break;
 				case LookPreset::HighContrast:
 					r = (r - 128.f) * 1.38f + 128.f;
 					g = (g - 128.f) * 1.38f + 128.f;
 					b = (b - 128.f) * 1.38f + 128.f;
 					break;
-				case LookPreset::DeepGlow:
-					r = r * 1.12f + 10.f;
-					g = g * 1.12f + 10.f;
-					b = b * 1.15f + 14.f;
+				case LookPreset::DeepGlow: {
+					const float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+					const float bloom = (lum > 150.f) ? ((lum - 150.f) * 0.55f) : 0.f;
+					r = r * 1.08f + bloom + 8.f;
+					g = g * 1.08f + bloom + 8.f;
+					b = b * 1.14f + bloom + 14.f;
+				} break;
+				case LookPreset::FlashBeat:
+					r += flashAmt; g += flashAmt; b += flashAmt;
+					break;
+				case LookPreset::Invert:
+					r = 255.f - r; g = 255.f - g; b = 255.f - b;
 					break;
 				case LookPreset::VhsSignal:
-					if (scanline) { r *= 0.76f; g *= 0.76f; b *= 0.76f; }
+				case LookPreset::GlitchRgb:
+					if (scanline) { r *= 0.80f; g *= 0.80f; b *= 0.80f; }
 					break;
 				default: break;
+				}
+
+				if (proj.look != LookPreset::None && fxMix < 0.99f) {
+					r = origR + (r - origR) * fxMix;
+					g = origG + (g - origG) * fxMix;
+					b = origB + (b - origB) * fxMix;
 				}
 
 				if (doGrain) {
@@ -763,16 +965,19 @@ void ApplyLiveFxToImage(QImage &img, const Project &proj, int frameSeed) {
 		}
 	}
 
-	// RGB Chromatic Split (fast row channel shift)
-	if (proj.chromaticSplit || proj.look == LookPreset::VhsSignal) {
-		const int shift = std::max(2, w / 160);
+	// RGB Chromatic Split / Glitch wave
+	if (proj.chromaticSplit || proj.look == LookPreset::VhsSignal || proj.look == LookPreset::GlitchRgb) {
+		const int baseShift = std::max(2, int(std::round((w / (proj.look == LookPreset::GlitchRgb ? 65.0 : 150.0)) * fxMix)));
 		QImage copy = img.copy();
 		for (int y = 0; y < h; ++y) {
 			const uint8_t *src = copy.constScanLine(y);
 			uint8_t *dst = img.scanLine(y);
+			const int rowShift = (proj.look == LookPreset::GlitchRgb)
+				? int(std::round(baseShift * (0.6 + 0.9 * std::sin(frameSeed * 0.85 + y * 0.045))))
+				: baseShift;
 			for (int x = 0; x < w; ++x) {
-				const int lx = std::max(0, x - shift) * 4;
-				const int rx = std::min(w - 1, x + shift) * 4;
+				const int lx = std::clamp(x - rowShift, 0, w - 1) * 4;
+				const int rx = std::clamp(x + rowShift, 0, w - 1) * 4;
 				dst[x * 4 + 0] = src[lx + 0];
 				dst[x * 4 + 2] = src[rx + 2];
 			}
@@ -988,26 +1193,42 @@ void DrawClipIntoCanvas(
 	// Apply live Color Grading + Overdrive FX
 	ApplyLiveFxToImage(canvas, proj, int(timelineSec * 30.0));
 
-	// Draw V2 Image / Sticker / Meme Overlays on top
+	// Draw V2..Vn Overlays (Images, Memes, Stickers AND Picture-in-Picture Videos!) in bottom-to-top track order
 	if (!proj.overlays.empty()) {
 		QPainter op(&canvas);
 		op.setRenderHint(QPainter::Antialiasing, true);
 		op.setRenderHint(QPainter::SmoothPixmapTransform, true);
-		for (const auto &ov : proj.overlays) {
-			if (ov.image.isNull()) continue;
-			if (timelineSec < ov.startSec || timelineSec > ov.startSec + ov.durationSec) continue;
-			const double alpha = std::clamp(ov.opacityPct / 100.0, 0.0, 1.0);
-			if (alpha <= 0.005) continue;
-			op.save();
-			op.setOpacity(alpha);
-			op.translate(
-				outW * 0.5 + (ov.posX / 100.0) * outW,
-				outH * 0.5 + (ov.posY / 100.0) * outH);
-			op.rotate(ov.rotateDeg);
-			const double targetSide = std::min(outW, outH) * (std::clamp(ov.scalePct, 5.0, 250.0) / 100.0);
-			const QSizeF sz = QSizeF(ov.image.size()).scaled(QSizeF(targetSide, targetSide), Qt::KeepAspectRatio);
-			op.drawImage(QRectF(-sz.width() * 0.5, -sz.height() * 0.5, sz.width(), sz.height()), ov.image);
-			op.restore();
+		const int numVTracks = std::max(1, int(proj.extraVideoTracks.size()));
+		for (int ti = 0; ti < numVTracks; ++ti) {
+			if (ti < int(proj.extraVideoTracks.size()) && !proj.extraVideoTracks[ti].visible) {
+				continue;
+			}
+			for (const auto &ov : proj.overlays) {
+				if (std::clamp(ov.trackIndex, 0, numVTracks - 1) != ti) continue;
+				if (timelineSec < ov.startSec || timelineSec > ov.startSec + ov.durationSec) continue;
+				QImage srcImg = ov.image;
+				if (ov.isVideo && !ov.path.isEmpty()) {
+					const double localT = std::clamp(
+						ov.trimStart + (timelineSec - ov.startSec) * std::max(0.25, ov.speed),
+						0.0,
+						std::max(0.05, ov.sourceDuration));
+					const QImage frame = getDec(ov.path)->decodeAt(localT, std::max(outW, outH));
+					if (!frame.isNull()) srcImg = frame;
+				}
+				if (srcImg.isNull()) continue;
+				const double alpha = std::clamp(ov.opacityPct / 100.0, 0.0, 1.0);
+				if (alpha <= 0.005) continue;
+				op.save();
+				op.setOpacity(alpha);
+				op.translate(
+					outW * 0.5 + (ov.posX / 100.0) * outW,
+					outH * 0.5 + (ov.posY / 100.0) * outH);
+				op.rotate(ov.rotateDeg);
+				const double targetSide = std::min(outW, outH) * (std::clamp(ov.scalePct, 5.0, 250.0) / 100.0);
+				const QSizeF sz = QSizeF(srcImg.size()).scaled(QSizeF(targetSide, targetSide), Qt::KeepAspectRatio);
+				op.drawImage(QRectF(-sz.width() * 0.5, -sz.height() * 0.5, sz.width(), sz.height()), srcImg);
+				op.restore();
+			}
 		}
 	}
 
@@ -1044,14 +1265,22 @@ void DrawClipIntoCanvas(
 		double startSec,
 		double endSec,
 		double speed,
-		float gain) {
+		float gain,
+		int forcedStreamIdx = -1) {
 	std::vector<float> out;
 	AVFormatContext *fmt = nullptr;
 	const auto utf8 = path.toUtf8();
 	if (avformat_open_input(&fmt, utf8.constData(), nullptr, nullptr) != 0) return out;
 	if (avformat_find_stream_info(fmt, nullptr) < 0) { avformat_close_input(&fmt); return out; }
 	const AVCodec *codec = nullptr;
-	const int aIdx = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, &codec, 0);
+	int aIdx = -1;
+	if (forcedStreamIdx >= 0 && forcedStreamIdx < int(fmt->nb_streams)
+		&& fmt->streams[forcedStreamIdx]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+		aIdx = forcedStreamIdx;
+		codec = avcodec_find_decoder(fmt->streams[aIdx]->codecpar->codec_id);
+	} else {
+		aIdx = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, &codec, 0);
+	}
 	if (aIdx < 0 || !codec) { avformat_close_input(&fmt); return out; }
 	AVCodecContext *dec = avcodec_alloc_context3(codec);
 	if (!dec || avcodec_parameters_to_context(dec, fmt->streams[aIdx]->codecpar) < 0 || avcodec_open2(dec, codec, nullptr) < 0) {
@@ -1181,64 +1410,113 @@ void ApplyInProcessAudioFx(std::vector<float> &interleavedStereo, AudioPreset pr
 	}
 }
 
-// Mixes active A1 + A2 BGM + Meme Voice DSP from `startPlayhead` into an
-// in-memory 44.1 kHz stereo 16-bit WAV buffer for live OpenAL playback via
-// Media::Audio::Track (100% zero external dependencies).
+// Shared Multi-Track Audio Mixer (A1..An independent clips + OBS multi-stream tracks + Mute/Solo + FX!)
+void MixAllProjectAudioStereo44k(
+		const Project &proj,
+		double windowStartSec,
+		double windowDurSec,
+		std::vector<float> &mix) {
+	constexpr uint32_t kRate = 44100;
+	const double windowEndSec = windowStartSec + windowDurSec;
+	bool anySolo = false;
+	for (const auto &tr : proj.audioTracks) {
+		if (tr.solo) { anySolo = true; break; }
+	}
+	auto isTrackAudible = [&](int ti) -> float {
+		if (ti < 0 || ti >= int(proj.audioTracks.size())) return 1.0f;
+		const auto &tr = proj.audioTracks[ti];
+		if (tr.muted) return 0.0f;
+		if (anySolo && !tr.solo) return 0.0f;
+		return float(tr.volumePct) / 100.0f;
+	};
+
+	if (!proj.audioClips.empty()) {
+		const float masterGain = proj.muteClipAudio ? 0.0f : (float(proj.origVolumePct) / 100.0f);
+		if (masterGain > 0.001f) {
+			for (const auto &ac : proj.audioClips) {
+				const float trGain = isTrackAudible(ac.trackIndex);
+				const float gain = masterGain * trGain * (float(ac.volumePct) / 100.0f);
+				if (gain <= 0.001f) continue;
+				const double st = ac.startSec;
+				const double en = st + ac.outputDuration();
+				if (en <= windowStartSec || st >= windowEndSec) continue;
+				const double visStart = std::max(st, windowStartSec);
+				const double visEnd = std::min(en, windowEndSec);
+				const double srcStart = ac.trimStart + (visStart - st) * ac.speed;
+				const double srcEnd = ac.trimStart + (visEnd - st) * ac.speed;
+				auto slice = DecodeAudioSliceStereo44k(ac.path, srcStart, srcEnd, ac.speed, gain, ac.audioStreamIndex);
+				const size_t dstOff = size_t(std::max(0.0, (visStart - windowStartSec) * double(kRate))) * 2;
+				const size_t n = std::min(slice.size(), (dstOff < mix.size()) ? (mix.size() - dstOff) : 0);
+				for (size_t k = 0; k < n; ++k) {
+					mix[dstOff + k] += slice[k];
+				}
+			}
+		}
+	} else if (!proj.muteClipAudio && proj.origVolumePct > 0) {
+		// Fallback for single-stream clips without explicit audioClips
+		const float vol = float(proj.origVolumePct) / 100.0f;
+		const bool useTrans = (proj.clips.size() > 1 && proj.transition != TransitionKind::Cut);
+		double acc = 0.0;
+		for (int i = 0; i < int(proj.clips.size()); ++i) {
+			const auto &c = proj.clips[i];
+			const double d = c.outputDuration();
+			const double overlap = (i > 0 && useTrans) ? std::min(proj.transitionDur, std::min(acc * 0.45, d * 0.45)) : 0.0;
+			const double st = std::max(0.0, acc - overlap);
+			const double en = st + d;
+			acc = en;
+			if (!c.hasAudio || en <= windowStartSec || st >= windowEndSec) continue;
+			const double visStart = std::max(st, windowStartSec);
+			const double visEnd = std::min(en, windowEndSec);
+			const double srcStart = c.trimStart + (visStart - st) * c.speed;
+			const double srcEnd = c.trimStart + (visEnd - st) * c.speed;
+			auto slice = DecodeAudioSliceStereo44k(c.path, srcStart, srcEnd, c.speed, vol);
+			const size_t dstOff = size_t(std::max(0.0, (visStart - windowStartSec) * double(kRate))) * 2;
+			const size_t n = std::min(slice.size(), (dstOff < mix.size()) ? (mix.size() - dstOff) : 0);
+			for (size_t k = 0; k < n; ++k) {
+				mix[dstOff + k] += slice[k];
+			}
+		}
+	}
+
+	if (proj.audioPreset != AudioPreset::Clean) {
+		ApplyInProcessAudioFx(mix, proj.audioPreset);
+	}
+
+	if (!proj.muteBgm && !proj.bgmPath.isEmpty() && proj.bgmVolumePct > 0 && QFileInfo::exists(proj.bgmPath)) {
+		const float vol = float(proj.bgmVolumePct) / 100.0f;
+		auto bgm = DecodeAudioSliceStereo44k(proj.bgmPath, windowStartSec, windowEndSec + 0.5, 1.0, vol);
+		if (!bgm.empty()) {
+			const size_t bgmN = bgm.size();
+			for (size_t k = 0; k < mix.size(); ++k) {
+				mix[k] = std::clamp(mix[k] + bgm[k % bgmN], -0.95f, 0.95f);
+			}
+		}
+	}
+
+	// Soft clip master mix
+	for (auto &s : mix) {
+		s = std::clamp(std::tanh(s * 1.02f), -0.95f, 0.95f);
+	}
+}
+
+// Mixes active multi-track audio from `startPlayhead` into an in-memory 44.1kHz stereo WAV buffer
+// for live OpenAL playback via Media::Audio::Track.
 [[nodiscard]] bytes::vector BuildPreviewWavBytes(const Project &proj, double startPlayhead) {
 	const double totalDur = proj.totalDuration();
 	const double remDur = std::min(45.0, std::max(0.0, totalDur - startPlayhead));
 	if (remDur < 0.05) {
 		return {};
 	}
-	const bool wantClip = !proj.muteClipAudio && proj.origVolumePct > 0;
-	const bool wantBgm = !proj.muteBgm && !proj.bgmPath.isEmpty() && proj.bgmVolumePct > 0;
-	if (!wantClip && !wantBgm) {
+	const bool hasAudio = !proj.audioClips.empty()
+		|| (!proj.muteClipAudio && proj.origVolumePct > 0)
+		|| (!proj.muteBgm && !proj.bgmPath.isEmpty() && proj.bgmVolumePct > 0);
+	if (!hasAudio) {
 		return {};
 	}
 	constexpr uint32_t kRate = 44100;
 	const size_t totalSamples = size_t(std::ceil(remDur * double(kRate)));
 	std::vector<float> mix(totalSamples * 2, 0.0f);
-
-	if (wantClip) {
-		const float vol = float(proj.origVolumePct) / 100.0f;
-		const bool useTrans = (proj.transition != TransitionKind::Cut);
-		double acc = 0.0;
-		for (int i = 0; i < int(proj.clips.size()); ++i) {
-			const auto &c = proj.clips[i];
-			const double d = c.outputDuration();
-			const double overlap = (i > 0 && useTrans) ? std::min(proj.transitionDur, d * 0.45) : 0.0;
-			const double st = std::max(0.0, acc - overlap);
-			const double en = st + d;
-			acc = en;
-			if (!c.hasAudio || en <= startPlayhead || st >= startPlayhead + remDur) {
-				continue;
-			}
-			const double clipVisStart = std::max(st, startPlayhead);
-			const double clipVisEnd = std::min(en, startPlayhead + remDur);
-			const double srcStart = c.trimStart + (clipVisStart - st) * c.speed;
-			const double srcEnd = c.trimStart + (clipVisEnd - st) * c.speed;
-			auto slice = DecodeAudioSliceStereo44k(c.path, srcStart, srcEnd, c.speed, vol);
-			const size_t dstOff = size_t(std::max(0.0, (clipVisStart - startPlayhead) * double(kRate))) * 2;
-			const size_t n = std::min(slice.size(), (dstOff < mix.size()) ? (mix.size() - dstOff) : 0);
-			for (size_t k = 0; k < n; ++k) {
-				mix[dstOff + k] += slice[k];
-			}
-		}
-		if (proj.audioPreset != AudioPreset::Clean) {
-			ApplyInProcessAudioFx(mix, proj.audioPreset);
-		}
-	}
-
-	if (wantBgm) {
-		const float vol = float(proj.bgmVolumePct) / 100.0f;
-		auto bgm = DecodeAudioSliceStereo44k(proj.bgmPath, startPlayhead, startPlayhead + remDur, 1.0, vol);
-		if (!bgm.empty()) {
-			const size_t bgmN = bgm.size();
-			for (size_t k = 0; k < mix.size(); ++k) {
-				mix[k] = std::clamp(mix[k] + bgm[k % bgmN], -0.96f, 0.96f);
-			}
-		}
-	}
+	MixAllProjectAudioStereo44k(proj, startPlayhead, remDur, mix);
 
 	const uint32_t dataBytes = uint32_t(totalSamples * 2 * sizeof(int16_t));
 	bytes::vector wav(44 + dataBytes);
@@ -1488,44 +1766,11 @@ void SendExportedFileToFriend(
 	avcodec_send_frame(vEnc, nullptr);
 	flushEncoder(vEnc, vStream);
 
-	// Mix & Encode Audio in-process (A1 clips + A2 BGM + Meme Voice DSP!)
+	// Mix & Encode ALL Multi-Track Audio in-process (A1..An + OBS multi-stream + SFX + DSP!)
 	if (!cancelled && aEnc && aStream) {
 		const size_t totalSamples = size_t(std::round(totalDur * 44100.0));
 		std::vector<float> mix(totalSamples * 2, 0.f);
-
-		if (!proj.muteClipAudio && proj.origVolumePct > 0) {
-			const float gain = proj.origVolumePct / 100.f;
-			double acc = 0.0;
-			const bool useTrans = (proj.clips.size() > 1 && proj.transition != TransitionKind::Cut);
-			for (size_t i = 0; i < proj.clips.size(); ++i) {
-				const auto &c = proj.clips[i];
-				const double d = c.outputDuration();
-				const double overlap = (i > 0 && useTrans) ? std::min(proj.transitionDur, std::min(acc * 0.45, d * 0.45)) : 0.0;
-				const double st = std::max(0.0, acc - overlap);
-				acc = st + d;
-				if (!c.hasAudio) continue;
-				const auto pcm = DecodeAudioSliceStereo44k(c.path, c.trimStart, c.trimEnd, c.speed, gain);
-				const size_t dstStart = size_t(std::round(st * 44100.0));
-				const size_t maxFrames = std::min(pcm.size() / 2, size_t(std::round(d * 44100.0)));
-				for (size_t s = 0; s < maxFrames && (dstStart + s) < totalSamples; ++s) {
-					mix[(dstStart + s) * 2] += pcm[s * 2];
-					mix[(dstStart + s) * 2 + 1] += pcm[s * 2 + 1];
-				}
-			}
-			ApplyInProcessAudioFx(mix, proj.audioPreset);
-		}
-
-		if (!proj.muteBgm && !proj.bgmPath.isEmpty() && QFileInfo::exists(proj.bgmPath)) {
-			const auto bgm = DecodeAudioSliceStereo44k(proj.bgmPath, 0.0, totalDur + 1.0, 1.0, proj.bgmVolumePct / 100.f);
-			if (!bgm.empty()) {
-				const size_t bgmFrames = bgm.size() / 2;
-				for (size_t s = 0; s < totalSamples; ++s) {
-					const size_t bi = s % bgmFrames;
-					mix[s * 2] = std::clamp(mix[s * 2] + bgm[bi * 2], -0.95f, 0.95f);
-					mix[s * 2 + 1] = std::clamp(mix[s * 2 + 1] + bgm[bi * 2 + 1], -0.95f, 0.95f);
-				}
-			}
-		}
+		MixAllProjectAudioStereo44k(proj, 0.0, totalDur, mix);
 
 		const int frameSz = aEnc->frame_size > 0 ? aEnc->frame_size : 1024;
 		AVFrame *aFrame = av_frame_alloc();
@@ -1752,14 +1997,44 @@ public:
 		update();
 	}
 
+	void refreshHeight() {
+		const int numV = std::max(1, int(_proj->extraVideoTracks.size()));
+		const int numA = std::max(1, int(_proj->audioTracks.size()));
+		const int totalH = kRulerH + numV * kVExtraH + kV1H + kT1H + numA * kAudioH + 16;
+		setMinimumHeight(std::max(210, totalH));
+		updateGeometry();
+		update();
+	}
+
 protected:
-	static constexpr int kHeaderW = 156;
+	static constexpr int kHeaderW = 166;
 	static constexpr int kRulerH = 26;
-	static constexpr int kV2H = 30;
+	static constexpr int kVExtraH = 34;
 	static constexpr int kV1H = 54;
-	static constexpr int kT1H = 28;
-	static constexpr int kA1H = 42;
-	static constexpr int kA2H = 38;
+	static constexpr int kT1H = 26;
+	static constexpr int kAudioH = 42;
+
+	[[nodiscard]] int numExtraV() const {
+		return std::max(1, int(_proj->extraVideoTracks.size()));
+	}
+	[[nodiscard]] int numAudioT() const {
+		return std::max(1, int(_proj->audioTracks.size()));
+	}
+	// Top-down layout: V(n)...V2, V1, T1, A1...A(m)
+	[[nodiscard]] int yForExtraV(int trackIndex) const {
+		const int n = numExtraV();
+		const int row = std::clamp(n - 1 - trackIndex, 0, n - 1);
+		return kRulerH + row * kVExtraH;
+	}
+	[[nodiscard]] int yV1() const {
+		return kRulerH + numExtraV() * kVExtraH;
+	}
+	[[nodiscard]] int yT1() const {
+		return yV1() + kV1H;
+	}
+	[[nodiscard]] int yForAudio(int trackIndex) const {
+		return yT1() + kT1H + std::max(0, trackIndex) * kAudioH;
+	}
 
 	[[nodiscard]] double xToTime(int x) const {
 		return std::max(0.0, _scrollSec + double(x - kHeaderW) / _pxPerSec);
@@ -1769,7 +2044,7 @@ protected:
 		return kHeaderW + int(std::round((t - _scrollSec) * _pxPerSec));
 	}
 
-	// Magnetic snap to playhead, clip boundaries, overlay edges, and markers.
+	// Magnetic snap to playhead, clip boundaries, overlay edges, audio clips, and markers.
 	[[nodiscard]] double snapTime(double rawSec, bool altHeld, bool includePlayhead) {
 		_snapGuideTime = -1.0;
 		if (!_snapEnabled || altHeld) {
@@ -1807,6 +2082,10 @@ protected:
 			tryTarget(o.startSec);
 			tryTarget(o.startSec + o.durationSec);
 		}
+		for (const auto &ac : _proj->audioClips) {
+			tryTarget(ac.startSec);
+			tryTarget(ac.startSec + ac.outputDuration());
+		}
 		return std::max(0.0, best);
 	}
 
@@ -1817,15 +2096,41 @@ protected:
 
 	[[nodiscard]] HitOverlay hitTestOverlay(QPoint pt) const {
 		HitOverlay h;
-		if (pt.x() < kHeaderW || pt.y() < kRulerH || pt.y() > kRulerH + kV2H) return h;
+		if (pt.x() < kHeaderW || pt.y() < kRulerH || pt.y() >= yV1()) return h;
 		for (int i = int(_proj->overlays.size()) - 1; i >= 0; --i) {
 			const auto &ov = _proj->overlays[i];
+			const int y = yForExtraV(ov.trackIndex);
 			const int x0 = timeToX(ov.startSec);
 			const int x1 = timeToX(ov.startSec + ov.durationSec);
-			const QRect r(x0, kRulerH + 3, std::max(14, x1 - x0), kV2H - 6);
+			const QRect r(x0, y + 3, std::max(14, x1 - x0), kVExtraH - 6);
 			if (r.contains(pt)) {
 				h.index = i;
 				h.nearRight = (r.right() - pt.x() <= 7) && r.width() >= 20;
+				return h;
+			}
+		}
+		return h;
+	}
+
+	struct HitAudio {
+		int index = -1;
+		bool nearLeft = false;
+		bool nearRight = false;
+	};
+
+	[[nodiscard]] HitAudio hitTestAudio(QPoint pt) const {
+		HitAudio h;
+		if (pt.x() < kHeaderW || pt.y() < yForAudio(0)) return h;
+		for (int i = int(_proj->audioClips.size()) - 1; i >= 0; --i) {
+			const auto &ac = _proj->audioClips[i];
+			const int y = yForAudio(ac.trackIndex);
+			const int x0 = timeToX(ac.startSec);
+			const int x1 = timeToX(ac.startSec + ac.outputDuration());
+			const QRect r(x0, y + 4, std::max(14, x1 - x0 - 1), kAudioH - 8);
+			if (r.contains(pt)) {
+				h.index = i;
+				h.nearLeft = (pt.x() - r.left() <= 7) && r.width() >= 22;
+				h.nearRight = (r.right() - pt.x() <= 7) && r.width() >= 22;
 				return h;
 			}
 		}
@@ -1843,8 +2148,8 @@ protected:
 
 	[[nodiscard]] HitClip hitTestClip(QPoint pt) const {
 		HitClip h;
-		const int yV1 = kRulerH + kV2H;
-		if (pt.x() < kHeaderW || pt.y() < yV1 || pt.y() > yV1 + kV1H) return h;
+		const int y1 = yV1();
+		if (pt.x() < kHeaderW || pt.y() < y1 || pt.y() > y1 + kV1H) return h;
 		const bool useTrans = (_proj->clips.size() > 1 && _proj->transition != TransitionKind::Cut);
 		double acc = 0.0;
 		for (int i = 0; i < int(_proj->clips.size()); ++i) {
@@ -1853,7 +2158,7 @@ protected:
 			const double st = std::max(0.0, acc - overlap);
 			const int x0 = timeToX(st);
 			const int x1 = timeToX(st + d);
-			const QRect r(x0, yV1 + 4, std::max(8, x1 - x0 - 2), kV1H - 8);
+			const QRect r(x0, y1 + 4, std::max(8, x1 - x0 - 2), kV1H - 8);
 			if (r.contains(pt)) {
 				h.index = i;
 				h.clipStart = st;
@@ -1873,21 +2178,32 @@ protected:
 		p.setRenderHint(QPainter::Antialiasing, true);
 		p.fillRect(rect(), QColor(0x16, 0x16, 0x19));
 
-		const int yV2 = kRulerH;
-		const int yV1 = yV2 + kV2H;
-		const int yT1 = yV1 + kV1H;
-		const int yA1 = yT1 + kT1H;
-		const int yA2 = yA1 + kA1H;
+		const int nV = numExtraV();
+		const int nA = numAudioT();
+		const int y1 = yV1();
+		const int yt = yT1();
 		const int trackAreaW = std::max(0, width() - kHeaderW);
 
-		p.fillRect(kHeaderW, yV2, trackAreaW, kV2H, QColor(0x17, 0x17, 0x1c));
-		p.fillRect(kHeaderW, yV1, trackAreaW, kV1H, QColor(0x1a, 0x1a, 0x1e));
-		p.fillRect(kHeaderW, yT1, trackAreaW, kT1H, QColor(0x17, 0x17, 0x1b));
-		p.fillRect(kHeaderW, yA1, trackAreaW, kA1H, QColor(0x1a, 0x1a, 0x1e));
-		p.fillRect(kHeaderW, yA2, trackAreaW, kA2H, QColor(0x17, 0x17, 0x1b));
-
+		// Track backgrounds + lane separators
+		for (int ti = 0; ti < nV; ++ti) {
+			const int y = yForExtraV(ti);
+			p.fillRect(kHeaderW, y, trackAreaW, kVExtraH, (ti % 2 == 0) ? QColor(0x17, 0x17, 0x1c) : QColor(0x1a, 0x19, 0x20));
+			p.setPen(QColor(0x28, 0x28, 0x30));
+			p.drawLine(0, y, width(), y);
+		}
+		p.fillRect(kHeaderW, y1, trackAreaW, kV1H, QColor(0x1b, 0x1b, 0x20));
+		p.fillRect(kHeaderW, yt, trackAreaW, kT1H, QColor(0x17, 0x17, 0x1b));
 		p.setPen(QColor(0x28, 0x28, 0x30));
-		for (int y : { yV2, yV1, yT1, yA1, yA2, yA2 + kA2H }) p.drawLine(0, y, width(), y);
+		p.drawLine(0, y1, width(), y1);
+		p.drawLine(0, yt, width(), yt);
+
+		for (int ai = 0; ai < nA; ++ai) {
+			const int y = yForAudio(ai);
+			p.fillRect(kHeaderW, y, trackAreaW, kAudioH, (ai % 2 == 0) ? QColor(0x1a, 0x1a, 0x1e) : QColor(0x17, 0x17, 0x1b));
+			p.setPen(QColor(0x28, 0x28, 0x30));
+			p.drawLine(0, y, width(), y);
+		}
+		p.drawLine(0, yForAudio(nA), width(), yForAudio(nA));
 
 		// Ruler
 		p.fillRect(0, 0, width(), kRulerH, QColor(0x22, 0x22, 0x27));
@@ -1908,7 +2224,7 @@ protected:
 			p.drawText(x + 4, 13, FormatShortTime(t));
 		}
 
-		// Timeline Markers on Ruler
+		// Timeline Markers
 		for (const auto &m : _proj->markers) {
 			const int mx = timeToX(m.time);
 			if (mx < kHeaderW || mx > width()) continue;
@@ -1921,30 +2237,36 @@ protected:
 			p.drawLine(mx, 16, mx, height());
 		}
 
-		// Clips on V1 + Real PCM Waveforms on A1 + V2 Overlays
+		// Clipped tracks content
 		p.save();
 		p.setClipRect(kHeaderW, kRulerH, trackAreaW, height() - kRulerH);
 
-		// V2 Image / Sticker Overlays
+		// V2..Vn Overlays & PiP Videos
 		for (int i = 0; i < int(_proj->overlays.size()); ++i) {
 			const auto &ov = _proj->overlays[i];
+			const int ti = std::clamp(ov.trackIndex, 0, nV - 1);
+			const int y = yForExtraV(ti);
 			const int ox0 = timeToX(ov.startSec);
 			const int ox1 = timeToX(ov.startSec + ov.durationSec);
-			const QRect orRect(ox0, yV2 + 3, std::max(14, ox1 - ox0 - 1), kV2H - 6);
+			const QRect orRect(ox0, y + 3, std::max(14, ox1 - ox0 - 1), kVExtraH - 6);
 			const bool selOv = (i == _proj->selectedOverlay);
-			p.setPen(QPen(selOv ? QColor(0xc0, 0x84, 0xfc) : QColor(0x6d, 0x3e, 0xa8), selOv ? 1.8 : 1.0));
-			p.setBrush(selOv ? QColor(0x6c, 0x3b, 0xb8) : QColor(0x4b, 0x2c, 0x7c));
+			const bool hidden = (ti < int(_proj->extraVideoTracks.size()) && !_proj->extraVideoTracks[ti].visible);
+			const QColor base = hidden ? QColor(0x32, 0x32, 0x3b) : (ov.isVideo ? QColor(0x2f, 0x5c, 0x9c) : QColor(0x55, 0x32, 0x8a));
+			p.setPen(QPen(selOv ? QColor(0xd0, 0x9c, 0xff) : base.lighter(130), selOv ? 1.8 : 1.0));
+			p.setBrush(selOv ? base.lighter(120) : base);
 			p.drawRoundedRect(orRect, 4, 4);
-			if (!ov.image.isNull() && orRect.width() > 28) {
+			if (!ov.image.isNull() && orRect.width() > 30) {
 				const QRect thumbR(orRect.left() + 3, orRect.top() + 2, orRect.height() - 4, orRect.height() - 4);
 				p.drawImage(thumbR, ov.image);
 			}
 			p.setPen(Qt::white);
 			auto of = font(); of.setPixelSize(10); of.setBold(selOv); p.setFont(of);
-			p.drawText(orRect.adjusted(orRect.width() > 28 ? (orRect.height() + 4) : 4, 0, -5, 0),
+			p.drawText(orRect.adjusted(orRect.width() > 30 ? (orRect.height() + 4) : 4, 0, -5, 0),
 				Qt::AlignVCenter | Qt::AlignLeft,
-				QFontMetrics(of).elidedText(u"✦ "_q + ov.label, Qt::ElideRight, std::max(8, orRect.width() - 28)));
+				QFontMetrics(of).elidedText((ov.isVideo ? u"🎬 "_q : u"✦ "_q) + ov.label, Qt::ElideRight, std::max(8, orRect.width() - 28)));
 		}
+
+		// V1 Main Video Track
 		const bool useTrans = (_proj->clips.size() > 1 && _proj->transition != TransitionKind::Cut);
 		double acc = 0.0;
 		for (int i = 0; i < int(_proj->clips.size()); ++i) {
@@ -1957,11 +2279,10 @@ protected:
 			const int cw = std::max(8, x1 - x0 - 2);
 			const bool sel = (i == _proj->selectedClip);
 
-			const QRect vr(x0, yV1 + 4, cw, kV1H - 8);
+			const QRect vr(x0, y1 + 4, cw, kV1H - 8);
 			p.setPen(QPen(sel ? QColor(0x52, 0xa8, 0xff) : QColor(0x28, 0x3a, 0x58), sel ? 2.0 : 1.0));
 			p.setBrush(sel ? c.color.lighter(118) : c.color);
 			p.drawRoundedRect(vr, 4, 4);
-			// Filmstrip thumbnails inside V1 clip bar (DaVinci / Premiere style)
 			if (!c.thumbs.empty() && vr.width() > 36) {
 				QPainterPath clipPath;
 				clipPath.addRoundedRect(vr.adjusted(1, 5, -1, -1), 3, 3);
@@ -1974,7 +2295,6 @@ protected:
 					const int ti = std::clamp(int(u * c.thumbs.size()), 0, int(c.thumbs.size()) - 1);
 					p.drawImage(QRect(tx, vr.top() + 5, tw, th), c.thumbs[ti]);
 				}
-				// Dark readability gradient over filmstrip
 				QLinearGradient scrim(vr.topLeft(), vr.bottomLeft());
 				scrim.setColorAt(0.0, QColor(10, 14, 22, 175));
 				scrim.setColorAt(0.55, QColor(10, 14, 22, 70));
@@ -1983,22 +2303,16 @@ protected:
 				p.restore();
 			}
 			p.fillRect(vr.left() + 1, vr.top() + 1, vr.width() - 2, 4, sel ? QColor(0x7c, 0xc2, 0xff) : c.color.lighter(140));
-
 			if (sel && vr.width() > 24) {
 				p.fillRect(vr.left() + 2, vr.top() + 12, 3, vr.height() - 20, QColor(255, 255, 255, 195));
 				p.fillRect(vr.right() - 4, vr.top() + 12, 3, vr.height() - 20, QColor(255, 255, 255, 195));
 			}
 
 			p.setPen(Qt::white);
-			auto lf = font();
-			lf.setPixelSize(11);
-			lf.setBold(true);
-			p.setFont(lf);
+			auto lf = font(); lf.setPixelSize(11); lf.setBold(true); p.setFont(lf);
 			p.drawText(vr.adjusted(8, 6, -6, -18), Qt::AlignLeft | Qt::AlignVCenter,
 				QFontMetrics(lf).elidedText(c.label, Qt::ElideRight, std::max(10, vr.width() - 14)));
-			lf.setBold(false);
-			lf.setPixelSize(10);
-			p.setFont(lf);
+			lf.setBold(false); lf.setPixelSize(10); p.setFont(lf);
 			p.setPen(QColor(225, 236, 255, 215));
 			const auto meta = (std::abs(c.speed - 1.0) > 0.02)
 				? u"%1s · %2x"_q.arg(d, 0, 'f', 1).arg(c.speed, 0, 'f', 2)
@@ -2008,32 +2322,11 @@ protected:
 			if (i > 0 && useTrans) {
 				QPolygonF dia;
 				const int mx = x0 - 1;
-				const int my = yV1 + kV1H / 2;
+				const int my = y1 + kV1H / 2;
 				dia << QPointF(mx, my - 7) << QPointF(mx + 7, my) << QPointF(mx, my + 7) << QPointF(mx - 7, my);
 				p.setPen(QPen(QColor(0x16, 0x16, 0x19), 1.5));
 				p.setBrush(QColor(0xf5, 0xa6, 0x23));
 				p.drawPolygon(dia);
-			}
-
-			// A1 Real Audio Waveform Block
-			const QRect ar(x0, yA1 + 4, cw, kA1H - 8);
-			const QColor aCol = (_proj->muteClipAudio || !c.hasAudio) ? QColor(0x32, 0x35, 0x3c) : QColor(0x25, 0x5c, 0x4d);
-			p.setPen(QPen(sel ? QColor(0x52, 0xd1, 0xa8) : QColor(0x1d, 0x42, 0x38), 1.0));
-			p.setBrush(aCol);
-			p.drawRoundedRect(ar, 3, 3);
-			if (c.hasAudio && !_proj->muteClipAudio && !c.peaks.empty() && ar.width() > 10) {
-				p.setPen(Qt::NoPen);
-				p.setBrush(QColor(0x58, 0xd6, 0xb0, 195));
-				const int midY = ar.center().y();
-				const double frac0 = c.trimStart / std::max(0.1, c.sourceDuration);
-				const double frac1 = c.trimEnd / std::max(0.1, c.sourceDuration);
-				for (int wx = ar.left() + 3; wx < ar.right() - 3; wx += 3) {
-					const double u = double(wx - ar.left()) / std::max(1, ar.width());
-					const double f = frac0 + u * (frac1 - frac0);
-					const int pi = std::clamp(int(f * c.peaks.size()), 0, int(c.peaks.size()) - 1);
-					const int bh = std::max(2, int(c.peaks[pi] * (ar.height() - 8)));
-					p.drawRect(wx, midY - bh / 2, 2, bh);
-				}
 			}
 			acc = st + d;
 		}
@@ -2043,70 +2336,110 @@ protected:
 		if (total > 0.05 && (!_proj->titleText.trimmed().isEmpty() || _proj->look != LookPreset::None || _proj->posterizeFps > 0)) {
 			const int tx0 = timeToX(0.0);
 			const int tx1 = timeToX(total);
-			const QRect tr(tx0, yT1 + 4, std::max(14, tx1 - tx0 - 2), kT1H - 8);
+			const QRect tr(tx0, yt + 3, std::max(14, tx1 - tx0 - 2), kT1H - 6);
 			p.setPen(QPen(QColor(0xc4, 0x62, 0x6c), 1));
 			p.setBrush(QColor(0x88, 0x3e, 0x47));
 			p.drawRoundedRect(tr, 3, 3);
 			QStringList tags;
 			if (!_proj->titleText.trimmed().isEmpty() && _proj->titlePosition > 0) tags << u"T: \"%1\""_q.arg(_proj->titleText.trimmed());
-			if (_proj->look != LookPreset::None) tags << u"FX: %1"_q.arg(LookName(_proj->look));
+			if (_proj->look != LookPreset::None) tags << u"FX: %1 (%2%)"_q.arg(LookName(_proj->look)).arg(_proj->lookIntensity);
 			if (_proj->posterizeFps > 0) tags << u"%1 FPS"_q.arg(_proj->posterizeFps);
 			p.setPen(QColor(0xff, 0xe8, 0xea));
 			p.drawText(tr.adjusted(8, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft, tags.join(u"  ·  "_q));
 		}
 
-		// A2 BGM / SFX Real Waveform
-		if (!_proj->bgmPath.isEmpty() && total > 0.05) {
-			const int bx0 = timeToX(0.0);
-			const int bx1 = timeToX(total);
-			const QRect br(bx0, yA2 + 4, std::max(14, bx1 - bx0 - 2), kA2H - 8);
-			p.setPen(QPen(_proj->muteBgm ? QColor(0x44, 0x44, 0x50) : QColor(0x7c, 0x68, 0xc9), 1));
-			p.setBrush(_proj->muteBgm ? QColor(0x2d, 0x2d, 0x34) : QColor(0x46, 0x3b, 0x73));
-			p.drawRoundedRect(br, 3, 3);
-			if (!_proj->muteBgm && !_proj->bgmPeaks.empty() && br.width() > 14) {
+		// A1..An Dynamic Multi-Track Audio Clips (OBS multi-stream + Music + SFX!)
+		bool anySolo = false;
+		for (const auto &tr : _proj->audioTracks) if (tr.solo) { anySolo = true; break; }
+		for (int i = 0; i < int(_proj->audioClips.size()); ++i) {
+			const auto &ac = _proj->audioClips[i];
+			const int ti = std::clamp(ac.trackIndex, 0, nA - 1);
+			const int y = yForAudio(ti);
+			const int ax0 = timeToX(ac.startSec);
+			const int ax1 = timeToX(ac.startSec + ac.outputDuration());
+			const QRect ar(ax0, y + 4, std::max(12, ax1 - ax0 - 2), kAudioH - 8);
+			const bool selA = (i == _proj->selectedAudioClip);
+			const bool trMuted = _proj->muteClipAudio
+				|| (ti < int(_proj->audioTracks.size()) && (_proj->audioTracks[ti].muted || (anySolo && !_proj->audioTracks[ti].solo)));
+			const QColor base = trMuted ? QColor(0x30, 0x33, 0x3a) : ac.color;
+			p.setPen(QPen(selA ? QColor(0x66, 0xf0, 0xc2) : base.lighter(135), selA ? 1.8 : 1.0));
+			p.setBrush(selA ? base.lighter(115) : base);
+			p.drawRoundedRect(ar, 4, 4);
+			if (!trMuted && !ac.peaks.empty() && ar.width() > 12) {
 				p.setPen(Qt::NoPen);
-				p.setBrush(QColor(0xa6, 0x94, 0xf5, 155));
-				const int midY = br.center().y();
-				for (int wx = br.left() + 3; wx < br.right() - 3; wx += 3) {
-					const int pi = int((double(wx - br.left()) / std::max(1, br.width())) * _proj->bgmPeaks.size()) % int(_proj->bgmPeaks.size());
-					const int bh = std::max(2, int(_proj->bgmPeaks[pi] * (br.height() - 8)));
+				p.setBrush(QColor(255, 255, 255, 130));
+				const int midY = ar.center().y() + 4;
+				const double frac0 = ac.trimStart / std::max(0.1, ac.sourceDuration);
+				const double frac1 = ac.trimEnd / std::max(0.1, ac.sourceDuration);
+				for (int wx = ar.left() + 3; wx < ar.right() - 3; wx += 3) {
+					const double u = double(wx - ar.left()) / std::max(1, ar.width());
+					const double f = frac0 + u * (frac1 - frac0);
+					const int pi = std::clamp(int(f * ac.peaks.size()), 0, int(ac.peaks.size()) - 1);
+					const int bh = std::max(2, int(ac.peaks[pi] * (ar.height() - 14)));
 					p.drawRect(wx, midY - bh / 2, 2, bh);
 				}
 			}
-			p.setPen(Qt::white);
-			p.drawText(br.adjusted(8, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft,
-				u"♪ %1 (%2%)"_q.arg(QFileInfo(_proj->bgmPath).fileName()).arg(_proj->bgmVolumePct));
+			p.setPen(trMuted ? QColor(0x90, 0x92, 0x9c) : Qt::white);
+			auto af = font(); af.setPixelSize(10); af.setBold(selA); p.setFont(af);
+			p.drawText(ar.adjusted(6, 1, -4, -14), Qt::AlignLeft | Qt::AlignVCenter,
+				QFontMetrics(af).elidedText(u"♪ "_q + ac.label, Qt::ElideRight, std::max(8, ar.width() - 10)));
 		}
 
-		if (_tool == TimelineTool::Razor && _hoverPos.x() >= kHeaderW && _hoverPos.y() >= yV1 && _hoverPos.y() <= yV1 + kV1H) {
+		if (_tool == TimelineTool::Razor && _hoverPos.x() >= kHeaderW && _hoverPos.y() >= kRulerH) {
 			p.setPen(QPen(QColor(0xff, 0x47, 0x57), 1.5, Qt::DashLine));
-			p.drawLine(_hoverPos.x(), yV1, _hoverPos.x(), yA1 + kA1H);
+			p.drawLine(_hoverPos.x(), kRulerH, _hoverPos.x(), height());
 		}
 		p.restore();
 
-		// Left Track Headers
+		// Left Track Headers (with Eye for V2..Vn and Mute/Solo for A1..An!)
 		p.fillRect(0, kRulerH, kHeaderW, height() - kRulerH, QColor(0x1f, 0x1f, 0x24));
 		p.setPen(QColor(0x34, 0x34, 0x3e));
 		p.drawLine(kHeaderW - 1, 0, kHeaderW - 1, height());
 
-		auto drawHdr = [&](int y, int h, const QString &tag, const QString &title, QColor col, const QString &extra = QString(), bool muted = false) {
-			p.fillRect(4, y + 4, 24, h - 8, col);
+		auto drawTag = [&](int y, int h, const QString &tag, const QString &title, QColor col, bool dimmed = false) {
+			p.fillRect(4, y + 4, 24, h - 8, dimmed ? QColor(0x38, 0x38, 0x42) : col);
 			auto bf = font(); bf.setPixelSize(10); bf.setBold(true); p.setFont(bf);
 			p.setPen(Qt::white);
 			p.drawText(QRect(4, y + 4, 24, h - 8), Qt::AlignCenter, tag);
-			p.setPen(muted ? QColor(0x70, 0x70, 0x7c) : QColor(0xd8, 0xd8, 0xe2));
+			p.setPen(dimmed ? QColor(0x70, 0x70, 0x7c) : QColor(0xd8, 0xd8, 0xe2));
 			bf.setBold(false); p.setFont(bf);
-			p.drawText(QRect(34, y, kHeaderW - 66, h), Qt::AlignVCenter | Qt::AlignLeft, title);
-			if (!extra.isEmpty()) {
-				p.setPen(muted ? QColor(0xff, 0x6b, 0x6b) : QColor(0x8c, 0x8c, 0x9c));
-				p.drawText(QRect(kHeaderW - 34, y, 28, h), Qt::AlignCenter, extra);
-			}
+			p.drawText(QRect(33, y, kHeaderW - 82, h), Qt::AlignVCenter | Qt::AlignLeft,
+				QFontMetrics(bf).elidedText(title, Qt::ElideRight, kHeaderW - 84));
 		};
-		drawHdr(yV2, kV2H, u"V2"_q, u"Overlays / PiP"_q, QColor(0x6d, 0x3e, 0xa8));
-		drawHdr(yV1, kV1H, u"V1"_q, u"Video"_q, QColor(0x3a, 0x62, 0x9e), u"👁"_q);
-		drawHdr(yT1, kT1H, u"T1"_q, u"Titles / FX"_q, QColor(0x88, 0x3e, 0x47));
-		drawHdr(yA1, kA1H, u"A1"_q, u"Clip Audio"_q, QColor(0x25, 0x5c, 0x4d), _proj->muteClipAudio ? u"M"_q : u"🔊"_q, _proj->muteClipAudio);
-		drawHdr(yA2, kA2H, u"A2"_q, _proj->bgmPath.isEmpty() ? u"+ Music/SFX"_q : u"BGM / SFX"_q, QColor(0x4e, 0x3f, 0x82), _proj->muteBgm ? u"M"_q : u"+"_q, _proj->muteBgm);
+
+		for (int ti = 0; ti < nV; ++ti) {
+			const int y = yForExtraV(ti);
+			const auto &vt = _proj->extraVideoTracks[ti];
+			drawTag(y, kVExtraH, u"V%1"_q.arg(ti + 2), vt.name, QColor(0x6d, 0x3e, 0xa8), !vt.visible);
+			const QRect eyeR(kHeaderW - 28, y + 6, 22, kVExtraH - 12);
+			p.setPen(vt.visible ? QColor(0xc8, 0xd4, 0xe8) : QColor(0x66, 0x66, 0x72));
+			p.drawText(eyeR, Qt::AlignCenter, vt.visible ? u"👁"_q : u"–"_q);
+		}
+		drawTag(y1, kV1H, u"V1"_q, u"Main Video"_q, QColor(0x3a, 0x62, 0x9e));
+		drawTag(yt, kT1H, u"T1"_q, u"Text & FX"_q, QColor(0x88, 0x3e, 0x47));
+
+		static const std::array<QColor, 5> kAudioCols = {
+			QColor(0x25, 0x5c, 0x4d), QColor(0x4e, 0x3f, 0x82),
+			QColor(0x2b, 0x58, 0x76), QColor(0x6b, 0x4c, 0x35), QColor(0x3d, 0x6b, 0x40),
+		};
+		for (int ai = 0; ai < nA; ++ai) {
+			const int y = yForAudio(ai);
+			const auto &at = _proj->audioTracks[ai];
+			drawTag(y, kAudioH, u"A%1"_q.arg(ai + 1), at.name, kAudioCols[ai % kAudioCols.size()], at.muted);
+			// Mute (M) & Solo (S) mini pills
+			const QRect mRect(kHeaderW - 48, y + 9, 20, kAudioH - 18);
+			const QRect sRect(kHeaderW - 24, y + 9, 20, kAudioH - 18);
+			p.setPen(Qt::NoPen);
+			p.setBrush(at.muted ? QColor(0xd9, 0x38, 0x48) : QColor(0x2b, 0x2b, 0x33));
+			p.drawRoundedRect(mRect, 4, 4);
+			p.setBrush(at.solo ? QColor(0xe6, 0xa8, 0x24) : QColor(0x2b, 0x2b, 0x33));
+			p.drawRoundedRect(sRect, 4, 4);
+			auto pf = font(); pf.setPixelSize(9); pf.setBold(true); p.setFont(pf);
+			p.setPen(at.muted ? Qt::white : QColor(0x9a, 0x9a, 0xaa));
+			p.drawText(mRect, Qt::AlignCenter, u"M"_q);
+			p.setPen(at.solo ? QColor(0x14, 0x14, 0x18) : QColor(0x9a, 0x9a, 0xaa));
+			p.drawText(sRect, Qt::AlignCenter, u"S"_q);
+		}
 
 		// Magnetic Snap Vertical Guide Line
 		if (_snapGuideTime >= 0.0) {
@@ -2137,26 +2470,35 @@ protected:
 	void mousePressEvent(QMouseEvent *e) override {
 		if (e->button() != Qt::LeftButton) return;
 		const auto pt = e->pos();
-		const int yV2 = kRulerH;
-		const int yV1 = yV2 + kV2H;
-		const int yA1 = yV1 + kV1H + kT1H;
-		const int yA2 = yA1 + kA1H;
 		const bool altHeld = bool(e->modifiers() & Qt::AltModifier);
 
+		// Track Header clicks: Eye on V2..Vn, M/S on A1..An!
 		if (pt.x() < kHeaderW) {
-			if (pt.y() >= yA1 && pt.y() < yA2) {
-				if (_onBeforeMutate) _onBeforeMutate();
-				_proj->muteClipAudio = !_proj->muteClipAudio;
-				update();
-				if (_onClipChanged) _onClipChanged();
-			} else if (pt.y() >= yA2 && pt.y() < yA2 + kA2H) {
-				if (_proj->bgmPath.isEmpty() || pt.x() < kHeaderW - 34) {
-					if (_onAddBgm) _onAddBgm();
-				} else {
+			for (int ti = 0; ti < numExtraV(); ++ti) {
+				const int y = yForExtraV(ti);
+				if (pt.y() >= y && pt.y() < y + kVExtraH) {
 					if (_onBeforeMutate) _onBeforeMutate();
-					_proj->muteBgm = !_proj->muteBgm;
+					_proj->extraVideoTracks[ti].visible = !_proj->extraVideoTracks[ti].visible;
 					update();
 					if (_onClipChanged) _onClipChanged();
+					return;
+				}
+			}
+			for (int ai = 0; ai < numAudioT(); ++ai) {
+				const int y = yForAudio(ai);
+				if (pt.y() >= y && pt.y() < y + kAudioH) {
+					if (_onBeforeMutate) _onBeforeMutate();
+					if (pt.x() >= kHeaderW - 26) {
+						_proj->audioTracks[ai].solo = !_proj->audioTracks[ai].solo;
+					} else if (pt.x() >= kHeaderW - 50) {
+						_proj->audioTracks[ai].muted = !_proj->audioTracks[ai].muted;
+					} else {
+						if (_onAddBgm) _onAddBgm();
+						return;
+					}
+					update();
+					if (_onClipChanged) _onClipChanged();
+					return;
 				}
 			}
 			return;
@@ -2170,10 +2512,11 @@ protected:
 			return;
 		}
 
-		// Hit test V2 Overlay first
+		// Hit test V2..Vn Overlay / PiP first
 		const auto ovHit = hitTestOverlay(pt);
 		if (ovHit.index >= 0) {
 			_proj->selectedOverlay = ovHit.index;
+			_proj->selectedAudioClip = -1;
 			if (_onBeforeMutate) _onBeforeMutate();
 			_dragClipIdx = ovHit.index;
 			_dragStartX = pt.x();
@@ -2189,6 +2532,46 @@ protected:
 			return;
 		}
 
+		// Hit test A1..An independent Audio Clips
+		const auto audHit = hitTestAudio(pt);
+		if (audHit.index >= 0) {
+			_proj->selectedAudioClip = audHit.index;
+			_proj->selectedOverlay = -1;
+			if (_onBeforeMutate) _onBeforeMutate();
+			_dragClipIdx = audHit.index;
+			_dragStartX = pt.x();
+			auto &ac = _proj->audioClips[audHit.index];
+			if (_tool == TimelineTool::Razor) {
+				const double clickTime = snapTime(xToTime(pt.x()), altHeld, true);
+				const double splitSrc = ac.trimStart + (clickTime - ac.startSec) * ac.speed;
+				if (splitSrc > ac.trimStart + 0.15 && splitSrc < ac.trimEnd - 0.15) {
+					AudioClip right = ac;
+					right.trimStart = splitSrc;
+					right.startSec = clickTime;
+					ac.trimEnd = splitSrc;
+					_proj->audioClips.push_back(std::move(right));
+					update();
+					if (_onClipChanged) _onClipChanged();
+				}
+				return;
+			}
+			if (audHit.nearLeft) {
+				_dragMode = DragMode::TrimAudioLeft;
+				_dragOrigVal = ac.trimStart;
+				_dragSrcSpan = ac.startSec;
+			} else if (audHit.nearRight) {
+				_dragMode = DragMode::TrimAudioRight;
+				_dragOrigVal = ac.trimEnd;
+			} else {
+				_dragMode = DragMode::MoveAudio;
+				_dragOrigVal = ac.startSec;
+			}
+			update();
+			if (_onClipChanged) _onClipChanged();
+			return;
+		}
+
+		// Hit test V1 Main Video clips
 		const auto hit = hitTestClip(pt);
 		if (hit.index >= 0) {
 			if (_tool == TimelineTool::Razor) {
@@ -2200,6 +2583,8 @@ protected:
 				return;
 			}
 			_proj->selectedClip = hit.index;
+			_proj->selectedOverlay = -1;
+			_proj->selectedAudioClip = -1;
 			if (_tool == TimelineTool::RateStretch) {
 				if (_onBeforeMutate) _onBeforeMutate();
 				_dragMode = DragMode::RateStretch;
@@ -2250,9 +2635,37 @@ protected:
 			const double dt = double(e->pos().x() - _dragStartX) / _pxPerSec;
 			if (_dragMode == DragMode::MoveOverlay) {
 				ov.startSec = snapTime(std::max(0.0, _dragOrigVal + dt), altHeld, true);
+				// Allow vertical drag across V2..Vn tracks!
+				if (e->pos().y() >= kRulerH && e->pos().y() < yV1()) {
+					const int row = (e->pos().y() - kRulerH) / kVExtraH;
+					ov.trackIndex = std::clamp(numExtraV() - 1 - row, 0, numExtraV() - 1);
+				}
 			} else {
 				const double endT = snapTime(std::max(ov.startSec + 0.2, ov.startSec + _dragOrigVal + dt), altHeld, true);
 				ov.durationSec = std::max(0.2, endT - ov.startSec);
+			}
+			update();
+			if (_onClipChanged) _onClipChanged();
+			return;
+		}
+		if ((_dragMode == DragMode::MoveAudio || _dragMode == DragMode::TrimAudioLeft || _dragMode == DragMode::TrimAudioRight)
+			&& _dragClipIdx >= 0 && _dragClipIdx < int(_proj->audioClips.size())) {
+			auto &ac = _proj->audioClips[_dragClipIdx];
+			const double dt = double(e->pos().x() - _dragStartX) / _pxPerSec;
+			if (_dragMode == DragMode::MoveAudio) {
+				ac.startSec = snapTime(std::max(0.0, _dragOrigVal + dt), altHeld, true);
+				// Allow vertical drag across A1..An tracks!
+				if (e->pos().y() >= yForAudio(0)) {
+					const int ai = (e->pos().y() - yForAudio(0)) / kAudioH;
+					ac.trackIndex = std::clamp(ai, 0, numAudioT() - 1);
+				}
+			} else if (_dragMode == DragMode::TrimAudioLeft) {
+				const double newTrim = std::clamp(_dragOrigVal + dt * ac.speed, 0.0, ac.trimEnd - 0.15);
+				const double appliedDt = (newTrim - _dragOrigVal) / std::max(0.25, ac.speed);
+				ac.trimStart = newTrim;
+				ac.startSec = std::max(0.0, _dragSrcSpan + appliedDt);
+			} else {
+				ac.trimEnd = std::clamp(_dragOrigVal + dt * ac.speed, ac.trimStart + 0.15, ac.sourceDuration);
 			}
 			update();
 			if (_onClipChanged) _onClipChanged();
@@ -2287,8 +2700,11 @@ protected:
 			setCursor(Qt::SizeHorCursor);
 		} else {
 			const auto ovHit = hitTestOverlay(e->pos());
+			const auto audHit = hitTestAudio(e->pos());
 			if (ovHit.index >= 0) {
 				setCursor(ovHit.nearRight ? Qt::SizeHorCursor : Qt::OpenHandCursor);
+			} else if (audHit.index >= 0) {
+				setCursor((audHit.nearLeft || audHit.nearRight) ? Qt::SizeHorCursor : Qt::OpenHandCursor);
 			} else {
 				const auto hit = hitTestClip(e->pos());
 				setCursor((hit.nearLeft || hit.nearRight) ? Qt::SizeHorCursor : Qt::ArrowCursor);
@@ -2317,7 +2733,7 @@ protected:
 	}
 
 private:
-	enum class DragMode { None, Scrub, TrimLeft, TrimRight, RateStretch, MoveOverlay, ResizeOverlay };
+	enum class DragMode { None, Scrub, TrimLeft, TrimRight, RateStretch, MoveOverlay, ResizeOverlay, MoveAudio, TrimAudioLeft, TrimAudioRight };
 	Project *_proj = nullptr;
 	Fn<void()> _onBeforeMutate;
 	Fn<void()> _onPlayhead;
@@ -2392,35 +2808,20 @@ protected:
 		static const QStringList kAudioExts = { u"mp3"_q, u"wav"_q, u"ogg"_q, u"flac"_q, u"m4a"_q, u"opus"_q, u"aac"_q };
 		static const QStringList kImageExts = { u"png"_q, u"jpg"_q, u"jpeg"_q, u"webp"_q, u"bmp"_q };
 		bool handled = false;
+		const bool asPip = bool(e->modifiers() & Qt::ShiftModifier);
 		for (const QUrl &url : e->mimeData()->urls()) {
 			if (!url.isLocalFile()) continue;
 			const QString path = url.toLocalFile();
 			const QString ext = QFileInfo(path).suffix().toLower();
 			if (kAudioExts.contains(ext)) {
-				pushUndo();
-				_proj.bgmPath = path;
-				_proj.muteBgm = false;
-				_proj.bgmPeaks = ExtractAudioPeaksNative(path, 128);
-				syncInspector();
-				_timeline->update();
+				addAudioPath(path);
 				handled = true;
 			} else if (kImageExts.contains(ext)) {
-				QImage img(path);
-				if (!img.isNull()) {
-					pushUndo();
-					OverlayItem ov;
-					ov.path = path;
-					ov.label = QFileInfo(path).fileName();
-					ov.image = img.convertToFormat(QImage::Format_RGBA8888);
-					ov.startSec = _proj.playhead;
-					ov.durationSec = std::clamp(std::max(2.0, _proj.totalDuration() - _proj.playhead), 1.5, 6.0);
-					_proj.overlays.push_back(std::move(ov));
-					_proj.selectedOverlay = int(_proj.overlays.size()) - 1;
-					syncAllUi();
-					handled = true;
-				}
+				addOverlayImagePath(path);
+				handled = true;
 			} else {
-				addVideoPath(path);
+				if (asPip && !_proj.clips.empty()) addPipVideoPath(path);
+				else addVideoPath(path);
 				handled = true;
 			}
 		}
@@ -2506,9 +2907,10 @@ private:
 			connect(b, &QPushButton::clicked, this, [=] { cb(); });
 			tb->addWidget(b);
 		};
-		addTopBtn(u"+ Media"_q, u"Import video clips"_q, [=] { pickAndAddVideos(); });
-		addTopBtn(u"+ Overlay"_q, u"Add PNG / Sticker / Meme overlay on V2 track"_q, [=] { pickAndAddOverlay(); });
-		addTopBtn(u"+ Audio"_q, u"Import BGM / SFX track"_q, [=] { pickBgmAudio(); });
+		addTopBtn(u"+ Video"_q, u"Import video (auto-splits all OBS audio tracks)"_q, [=] { pickAndAddVideos(); });
+		addTopBtn(u"+ PiP"_q, u"Add Picture-in-Picture / meme video on V2+"_q, [=] { pickAndAddPipVideo(); });
+		addTopBtn(u"+ Sticker"_q, u"Add PNG / meme image overlay on V2+"_q, [=] { pickAndAddOverlay(); });
+		addTopBtn(u"+ Audio"_q, u"Add Music / SFX audio track"_q, [=] { pickBgmAudio(); });
 		addTopBtn(u"↶"_q, u"Undo (Ctrl+Z)"_q, [=] { undo(); });
 		addTopBtn(u"↷"_q, u"Redo (Ctrl+Shift+Z)"_q, [=] { redo(); });
 		addTopBtn(u"✂ Split"_q, u"Split at playhead (Ctrl+K / S)"_q, [=] { splitAtPlayhead(); });
@@ -2579,20 +2981,85 @@ private:
 		auto *fxPage = new QWidget();
 		auto *fxLay = new QVBoxLayout(fxPage);
 		fxLay->setContentsMargins(8, 8, 8, 8);
-		auto *l1 = new QLabel(u"OVERDRIVE LOOKS (LIVE WYSIWYG)"_q, fxPage); l1->setObjectName(u"PanelTitle"_q); fxLay->addWidget(l1);
-		auto *lookList = new QListWidget(fxPage);
-		for (int i = 0; i <= int(LookPreset::HighContrast); ++i) lookList->addItem(LookName(LookPreset(i)));
-		connect(lookList, &QListWidget::currentRowChanged, this, [=](int row) {
-			if (row >= 0) { pushUndo(); _proj.look = LookPreset(row); syncInspector(); refreshMonitorFrame(); _timeline->update(); }
+		fxLay->setSpacing(6);
+		auto *intRow = new QHBoxLayout();
+		auto *l1 = new QLabel(u"EFFECTS"_q, fxPage); l1->setObjectName(u"PanelTitle"_q);
+		intRow->addWidget(l1);
+		intRow->addStretch(1);
+		auto *fxIntVal = new QLabel(u"85%"_q, fxPage); fxIntVal->setObjectName(u"BlueReadout"_q);
+		intRow->addWidget(fxIntVal);
+		fxLay->addLayout(intRow);
+		auto *fxIntSl = new QSlider(Qt::Horizontal, fxPage);
+		fxIntSl->setRange(0, 100);
+		fxIntSl->setValue(_proj.lookIntensity);
+		connect(fxIntSl, &QSlider::valueChanged, this, [=](int v) {
+			_proj.lookIntensity = v;
+			fxIntVal->setText(u"%1%"_q.arg(v));
+			refreshMonitorFrame();
+			_timeline->update();
 		});
-		fxLay->addWidget(lookList, 2);
+		fxLay->addWidget(fxIntSl);
+
+		auto *fxScroll = new QScrollArea(fxPage);
+		fxScroll->setWidgetResizable(true);
+		auto *fxHost = new QWidget(fxScroll);
+		auto *fxGrid = new QGridLayout(fxHost);
+		fxGrid->setContentsMargins(0, 0, 4, 0);
+		fxGrid->setSpacing(5);
+		struct FxTileDef { LookPreset kind; const char *icon; const char *col; };
+		static constexpr FxTileDef kFxTiles[] = {
+			{ LookPreset::None, "○", "#484d5e" },
+			{ LookPreset::Cinematic, "🎬", "#d9822b" },
+			{ LookPreset::CyberNeon, "⚡", "#a855f7" },
+			{ LookPreset::VhsSignal, "📼", "#e05666" },
+			{ LookPreset::GlitchRgb, "📺", "#ec4899" },
+			{ LookPreset::CameraShake, "📳", "#f59e0b" },
+			{ LookPreset::ZoomPulse, "🔍", "#3b82f6" },
+			{ LookPreset::FlashBeat, "✨", "#facc15" },
+			{ LookPreset::Thermal, "🔥", "#ef4444" },
+			{ LookPreset::Pixel8Bit, "👾", "#22c55e" },
+			{ LookPreset::PsxRetro, "🕹", "#14b8a6" },
+			{ LookPreset::DeepGlow, "🌙", "#60a5fa" },
+			{ LookPreset::Comic, "💥", "#f97316" },
+			{ LookPreset::BwFilm, "🎞", "#94a3b8" },
+			{ LookPreset::VintageWarm, "🌅", "#d97706" },
+			{ LookPreset::ColdTeal, "❄", "#06b6d4" },
+			{ LookPreset::HighContrast, "◐", "#e2e8f0" },
+			{ LookPreset::MirrorX, "🪞", "#8b5cf6" },
+			{ LookPreset::MirrorQuad, "❖", "#6366f1" },
+			{ LookPreset::Invert, "◑", "#f43f5e" },
+		};
+		for (int i = 0; i < int(std::size(kFxTiles)); ++i) {
+			const auto &def = kFxTiles[i];
+			auto *btn = new QPushButton(QString::fromUtf8(def.icon) + u" "_q + LookName(def.kind), fxHost);
+			btn->setStyleSheet(u"QPushButton { text-align:left; padding:6px 8px; border-left: 3px solid %1; }"_q.arg(QString::fromLatin1(def.col)));
+			connect(btn, &QPushButton::clicked, this, [=, kind = def.kind] {
+				pushUndo();
+				_proj.look = kind;
+				syncInspector();
+				refreshMonitorFrame();
+				_timeline->update();
+			});
+			fxGrid->addWidget(btn, i / 2, i % 2);
+		}
+		fxScroll->setWidget(fxHost);
+		fxLay->addWidget(fxScroll, 3);
+
 		auto *l2 = new QLabel(u"TRANSITIONS"_q, fxPage); l2->setObjectName(u"PanelTitle"_q); fxLay->addWidget(l2);
-		auto *transList = new QListWidget(fxPage);
-		for (int i = 0; i <= int(TransitionKind::CircleOpen); ++i) transList->addItem(TransitionName(TransitionKind(i)));
-		connect(transList, &QListWidget::currentRowChanged, this, [=](int row) {
-			if (row >= 0) { pushUndo(); _proj.transition = TransitionKind(row); syncInspector(); refreshMonitorFrame(); _timeline->update(); }
-		});
-		fxLay->addWidget(transList, 1);
+		auto *trGrid = new QGridLayout();
+		trGrid->setSpacing(4);
+		for (int i = 0; i <= int(TransitionKind::CircleOpen); ++i) {
+			auto *tb2 = new QPushButton(TransitionName(TransitionKind(i)), fxPage);
+			connect(tb2, &QPushButton::clicked, this, [=] {
+				pushUndo();
+				_proj.transition = TransitionKind(i);
+				syncInspector();
+				refreshMonitorFrame();
+				_timeline->update();
+			});
+			trGrid->addWidget(tb2, i / 2, i % 2);
+		}
+		fxLay->addLayout(trGrid);
 		_leftTabs->addTab(fxPage, u"Effects"_q);
 
 		auto *audPage = new QWidget();
@@ -2729,6 +3196,16 @@ private:
 		mkTlBtn(u"▶"_q, [=] { reorderSelected(+1); });
 		mkTlBtn(u"Dup"_q, [=] { duplicateSelectedClip(); });
 		mkTlBtn(u"🗑"_q, [=] { deleteSelectedClip(); });
+		mkTlBtn(u"+ V"_q, [=] {
+			pushUndo();
+			_proj.extraVideoTracks.push_back({ u"Video %1"_q.arg(_proj.extraVideoTracks.size() + 2), true });
+			_timeline->refreshHeight();
+		});
+		mkTlBtn(u"+ A"_q, [=] {
+			pushUndo();
+			_proj.audioTracks.push_back({ u"Audio %1"_q.arg(_proj.audioTracks.size() + 1), 100, false, false });
+			_timeline->refreshHeight();
+		});
 
 		tbl->addStretch(1);
 		auto *zLbl = new QLabel(u"Zoom"_q, tlBar); zLbl->setObjectName(u"Muted"_q); tbl->addWidget(zLbl);
@@ -2742,15 +3219,19 @@ private:
 		});
 		tlLay->addWidget(tlBar);
 
+		auto *tlScroll = new QScrollArea(tlCard);
+		tlScroll->setWidgetResizable(true);
+		tlScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 		_timeline = new MotionTimeline(
-			tlCard,
+			tlScroll,
 			&_proj,
 			[=] { pushUndo(); },
 			[=] { refreshMonitorFrame(); updateTimecodes(); },
 			[=] { syncMediaList(); syncInspector(); refreshMonitorFrame(); updateTimecodes(); },
 			[=](int idx, double splitSrc) { sliceClipAtSourceTime(idx, splitSrc); },
 			[=] { pickBgmAudio(); });
-		tlLay->addWidget(_timeline, 1);
+		tlScroll->setWidget(_timeline);
+		tlLay->addWidget(tlScroll, 1);
 
 		mainSplit->setSizes({ 540, 265 });
 		root->addWidget(mainSplit, 1);
@@ -2938,9 +3419,9 @@ private:
 		auto *pg = new QWidget(); auto *lay = new QVBoxLayout(pg);
 		lay->setContentsMargins(10, 10, 10, 10); lay->setSpacing(7);
 
-		auto *h1 = new QLabel(u"OVERDRIVE LOOK & POSTERIZE TIME"_q, pg); h1->setObjectName(u"PanelTitle"_q); lay->addWidget(h1);
+		auto *h1 = new QLabel(u"EFFECTS & STYLE"_q, pg); h1->setObjectName(u"PanelTitle"_q); lay->addWidget(h1);
 		_lookCombo = new QComboBox(pg);
-		for (int i = 0; i <= int(LookPreset::HighContrast); ++i) _lookCombo->addItem(LookName(LookPreset(i)));
+		for (int i = 0; i <= int(LookPreset::Invert); ++i) _lookCombo->addItem(LookName(LookPreset(i)));
 		connect(_lookCombo, &QComboBox::currentIndexChanged, this, [=](int idx) {
 			if (!_updatingUi) { _proj.look = LookPreset(idx); refreshMonitorFrame(); _timeline->update(); }
 		});
@@ -3181,8 +3662,8 @@ private:
 		Clip c;
 		if (!ProbeMediaNative(path, c)) return;
 		pushUndo();
+		const double insertStart = _proj.mainTrackDuration();
 		c.color = ClipColorForIndex(int(_proj.clips.size()));
-		// Extract 5 crisp filmstrip thumbnails in-process for DaVinci/Premiere-style V1 clip view
 		{
 			NativeVideoDecoder thumbDec(path);
 			constexpr int kThumbs = 5;
@@ -3196,17 +3677,162 @@ private:
 			}
 		}
 		if (_proj.clips.empty()) {
-			// Auto-match initial sequence dimensions & FPS to first imported clip (capped to 1920px)!
 			const double s = (std::max(c.width, c.height) > 1920) ? (1920.0 / std::max(c.width, c.height)) : 1.0;
 			_proj.compWidth = std::max(64, int(std::lround(c.width * s)) & ~1);
 			_proj.compHeight = std::max(64, int(std::lround(c.height * s)) & ~1);
 			_proj.compFps = (c.sourceFps >= 50.0) ? 60 : (c.sourceFps <= 26.0 ? 24 : 30);
 		}
+		const double clipDur = c.sourceDuration;
+		const QString clipLabel = c.label;
 		_proj.clips.push_back(std::move(c));
 		_proj.selectedClip = int(_proj.clips.size()) - 1;
+
+		// Smart Multi-Stream Audio Auto-Allocation (e.g. OBS 3-track MKV/MP4 -> A1, A2, A3!)
+		const auto streams = ProbeAudioStreamsNative(path);
+		if (!streams.empty()) {
+			static const std::array<QColor, 5> kACols = {
+				QColor(0x25, 0x6b, 0x59), QColor(0x4a, 0x45, 0x86),
+				QColor(0x2d, 0x5c, 0x7d), QColor(0x73, 0x53, 0x38), QColor(0x3f, 0x70, 0x42),
+			};
+			while (_proj.audioTracks.size() < streams.size()) {
+				const int idx = int(_proj.audioTracks.size());
+				_proj.audioTracks.push_back({ streams[idx].label, 100, false, false });
+			}
+			for (int si = 0; si < int(streams.size()); ++si) {
+				if (_proj.audioClips.empty() && si < int(_proj.audioTracks.size())) {
+					_proj.audioTracks[si].name = streams[si].label;
+				}
+				AudioClip ac;
+				ac.path = path;
+				ac.label = (streams.size() > 1)
+					? u"%1 · %2"_q.arg(clipLabel, streams[si].label)
+					: clipLabel;
+				ac.audioStreamIndex = streams[si].streamIndex;
+				ac.trackIndex = si;
+				ac.startSec = insertStart;
+				ac.sourceDuration = clipDur;
+				ac.trimStart = 0.0;
+				ac.trimEnd = clipDur;
+				ac.color = kACols[si % kACols.size()];
+				ac.peaks = ExtractAudioPeaksNative(path, 96, streams[si].streamIndex);
+				_proj.audioClips.push_back(std::move(ac));
+			}
+		}
+
 		syncAllUi();
 		_timeline->fitToWindow();
 		_zoomSlider->blockSignals(true); _zoomSlider->setValue(int(_timeline->zoom())); _zoomSlider->blockSignals(false);
+	}
+
+	void addPipVideoPath(const QString &path) {
+		Clip probed;
+		if (!ProbeMediaNative(path, probed)) return;
+		pushUndo();
+		// Pick a free V2..Vn track at playhead (or allocate a new one!)
+		int targetV = -1;
+		for (int ti = 0; ti < int(_proj.extraVideoTracks.size()); ++ti) {
+			bool busy = false;
+			for (const auto &ov : _proj.overlays) {
+				if (ov.trackIndex == ti && _proj.playhead >= ov.startSec && _proj.playhead < ov.startSec + ov.durationSec) {
+					busy = true; break;
+				}
+			}
+			if (!busy) { targetV = ti; break; }
+		}
+		if (targetV < 0) {
+			targetV = int(_proj.extraVideoTracks.size());
+			_proj.extraVideoTracks.push_back({ u"PiP %1"_q.arg(targetV + 2), true });
+		}
+		OverlayItem ov;
+		ov.path = path;
+		ov.label = probed.label;
+		ov.isVideo = true;
+		ov.trackIndex = targetV;
+		ov.startSec = _proj.playhead;
+		ov.sourceDuration = probed.sourceDuration;
+		ov.durationSec = probed.sourceDuration;
+		ov.scalePct = 42.0;
+		{
+			NativeVideoDecoder dec(path);
+			ov.image = dec.decodeAt(probed.sourceDuration * 0.25, 160);
+		}
+		_proj.overlays.push_back(std::move(ov));
+		_proj.selectedOverlay = int(_proj.overlays.size()) - 1;
+		// Also extract PiP audio on a free audio track if present!
+		const auto streams = ProbeAudioStreamsNative(path);
+		if (!streams.empty()) {
+			addAudioPath(path, streams[0].streamIndex, probed.sourceDuration, probed.label);
+		}
+		syncAllUi();
+	}
+
+	void addOverlayImagePath(const QString &path) {
+		QImage img(path);
+		if (img.isNull()) return;
+		pushUndo();
+		int targetV = 0;
+		for (int ti = 0; ti < int(_proj.extraVideoTracks.size()); ++ti) {
+			bool busy = false;
+			for (const auto &ov : _proj.overlays) {
+				if (ov.trackIndex == ti && _proj.playhead >= ov.startSec && _proj.playhead < ov.startSec + ov.durationSec) {
+					busy = true; break;
+				}
+			}
+			if (!busy) { targetV = ti; break; }
+		}
+		OverlayItem ov;
+		ov.path = path;
+		ov.label = QFileInfo(path).fileName();
+		ov.image = img.convertToFormat(QImage::Format_RGBA8888);
+		ov.trackIndex = targetV;
+		ov.startSec = _proj.playhead;
+		ov.durationSec = std::clamp(std::max(2.0, _proj.totalDuration() - _proj.playhead), 1.5, 6.0);
+		_proj.overlays.push_back(std::move(ov));
+		_proj.selectedOverlay = int(_proj.overlays.size()) - 1;
+		syncAllUi();
+	}
+
+	void addAudioPath(const QString &path, int forcedStream = -1, double knownDur = 0.0, const QString &customLabel = QString()) {
+		double dur = knownDur;
+		int streamIdx = forcedStream;
+		if (streamIdx < 0 || dur <= 0.05) {
+			const auto streams = ProbeAudioStreamsNative(path, &dur);
+			if (streams.empty()) return;
+			streamIdx = streams[0].streamIndex;
+		}
+		pushUndo();
+		// Find first free audio track at playhead, preferring A2+ for music/SFX, or allocate a new track!
+		int targetA = -1;
+		const int startSearch = (_proj.audioTracks.size() >= 2 && !_proj.clips.empty()) ? 1 : 0;
+		for (int pass = 0; pass < 2 && targetA < 0; ++pass) {
+			for (int ai = (pass == 0 ? startSearch : 0); ai < int(_proj.audioTracks.size()); ++ai) {
+				bool busy = false;
+				for (const auto &ac : _proj.audioClips) {
+					if (ac.trackIndex == ai && _proj.playhead >= ac.startSec && _proj.playhead < ac.startSec + ac.outputDuration()) {
+						busy = true; break;
+					}
+				}
+				if (!busy) { targetA = ai; break; }
+			}
+		}
+		if (targetA < 0) {
+			targetA = int(_proj.audioTracks.size());
+			_proj.audioTracks.push_back({ u"SFX / Audio %1"_q.arg(targetA + 1), 100, false, false });
+		}
+		AudioClip ac;
+		ac.path = path;
+		ac.label = customLabel.isEmpty() ? QFileInfo(path).completeBaseName() : customLabel;
+		ac.audioStreamIndex = streamIdx;
+		ac.trackIndex = targetA;
+		ac.startSec = _proj.playhead;
+		ac.sourceDuration = dur;
+		ac.trimStart = 0.0;
+		ac.trimEnd = dur;
+		ac.color = QColor(0x52, 0x42, 0x8f);
+		ac.peaks = ExtractAudioPeaksNative(path, 128, streamIdx);
+		_proj.audioClips.push_back(std::move(ac));
+		_proj.selectedAudioClip = int(_proj.audioClips.size()) - 1;
+		syncAllUi();
 	}
 
 	void pickAndAddVideos() {
@@ -3215,38 +3841,22 @@ private:
 		for (const auto &f : files) addVideoPath(f);
 	}
 
+	void pickAndAddPipVideo() {
+		const auto f = QFileDialog::getOpenFileName(this, u"Add PiP / Meme Video (V2+)"_q, QString(),
+			u"Videos (*.mp4 *.mkv *.webm *.mov *.avi *.gif);;All Files (*)"_q);
+		if (!f.isEmpty()) addPipVideoPath(f);
+	}
+
 	void pickAndAddOverlay() {
-		const auto f = QFileDialog::getOpenFileName(this, u"Add Image / Sticker Overlay (V2)"_q, QString(),
+		const auto f = QFileDialog::getOpenFileName(this, u"Add Image / Sticker Overlay"_q, QString(),
 			u"Images (*.png *.webp *.jpg *.jpeg *.gif);;All Files (*)"_q);
-		if (f.isEmpty()) return;
-		QImage img(f);
-		if (img.isNull()) {
-			QMessageBox::warning(this, u"xogram Motion"_q, u"Could not load overlay image."_q);
-			return;
-		}
-		pushUndo();
-		OverlayItem ov;
-		ov.path = f;
-		ov.label = QFileInfo(f).fileName();
-		ov.image = img.convertToFormat(QImage::Format_RGBA8888);
-		ov.startSec = _proj.playhead;
-		ov.durationSec = std::clamp(std::max(2.0, _proj.totalDuration() - _proj.playhead), 1.5, 6.0);
-		_proj.overlays.push_back(std::move(ov));
-		_proj.selectedOverlay = int(_proj.overlays.size()) - 1;
-		syncAllUi();
+		if (!f.isEmpty()) addOverlayImagePath(f);
 	}
 
 	void pickBgmAudio() {
-		const auto f = QFileDialog::getOpenFileName(this, u"Import Audio / Music / SFX"_q, QString(),
+		const auto files = QFileDialog::getOpenFileNames(this, u"Import Music / SFX Audio"_q, QString(),
 			u"Audio (*.mp3 *.wav *.ogg *.flac *.m4a *.opus);;All Files (*)"_q);
-		if (!f.isEmpty()) {
-			pushUndo();
-			_proj.bgmPath = f;
-			_proj.muteBgm = false;
-			_proj.bgmPeaks = ExtractAudioPeaksNative(f, 128);
-			syncInspector();
-			_timeline->update();
-		}
+		for (const auto &f : files) addAudioPath(f);
 	}
 
 	void addMarkerAtPlayhead() {
@@ -3300,6 +3910,20 @@ private:
 	}
 
 	void deleteSelectedClip() {
+		if (_proj.selectedAudioClip >= 0 && _proj.selectedAudioClip < int(_proj.audioClips.size())) {
+			pushUndo();
+			_proj.audioClips.erase(_proj.audioClips.begin() + _proj.selectedAudioClip);
+			_proj.selectedAudioClip = -1;
+			syncAllUi();
+			return;
+		}
+		if (_proj.selectedOverlay >= 0 && _proj.selectedOverlay < int(_proj.overlays.size())) {
+			pushUndo();
+			_proj.overlays.erase(_proj.overlays.begin() + _proj.selectedOverlay);
+			_proj.selectedOverlay = -1;
+			syncAllUi();
+			return;
+		}
 		if (_proj.selectedClip < 0 || _proj.selectedClip >= int(_proj.clips.size())) return;
 		pushUndo();
 		_proj.clips.erase(_proj.clips.begin() + _proj.selectedClip);
@@ -3487,7 +4111,7 @@ private:
 		syncInspector();
 		updateTimecodes();
 		refreshMonitorFrame();
-		_timeline->update();
+		_timeline->refreshHeight();
 	}
 
 	void runExport(bool saveToFile) {

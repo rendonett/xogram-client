@@ -36,6 +36,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/shadow.h"
 #include "ui/wrap/fade_wrap.h"
 #include "window/window_session_controller.h"
+#include "xogram/music/music_window.h"
 
 #include "styles/style_media_player.h"
 
@@ -538,6 +539,8 @@ void Widget::mouseReleaseEvent(QMouseEvent *e) {
 					_showItemCallback(item);
 				}
 			}
+		} else if (_type == AudioMsgId::Type::Song) {
+			Xogram::Music::OpenPlayer(_controller->uiShow(), 0);
 		}
 	}
 }
@@ -557,6 +560,7 @@ void Widget::updateOverLabelsState(bool over) {
 	_labelsOver = over;
 	const auto pressShowsItem = _labelsOver
 		&& ((_type == AudioMsgId::Type::Voice)
+			|| (_type == AudioMsgId::Type::Song)
 			|| _lastSongFromAnotherSession);
 	setCursor(pressShowsItem ? style::cur_pointer : style::cur_default);
 	_togglePlaylistRequests.fire(over && (_type == AudioMsgId::Type::Song));

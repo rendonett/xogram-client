@@ -67,7 +67,7 @@ constexpr std::array<double, 10> kBandFreqs = {
 	t.artist = o[u"artist"_q].toString(u"Unknown Artist"_q);
 	t.album = o[u"album"_q].toString();
 	t.durationSec = std::max(0, o[u"durationSec"_q].toInt(0));
-	t.source = TrackSource(std::clamp(o[u"source"_q].toInt(0), 0, 6));
+	t.source = TrackSource(std::clamp(o[u"source"_q].toInt(0), 0, 7));
 	t.localPath = o[u"localPath"_q].toString();
 	t.externalUrl = o[u"externalUrl"_q].toString();
 	t.coverPath = o[u"coverPath"_q].toString();
@@ -114,11 +114,12 @@ constexpr std::array<double, 10> kBandFreqs = {
 
 [[nodiscard]] std::vector<ServiceConnection> DefaultServices() {
 	return {
-		{ u"telegram"_q, u"Telegram Profile Music"_q, u"https://telegram.org"_q, true, u"Connected (Active Session)"_q, QString() },
-		{ u"vk"_q, u"VK Music (Official OAuth)"_q, u"https://id.vk.com/"_q, false, QString(), QString() },
-		{ u"soundcloud"_q, u"SoundCloud (Official API)"_q, u"https://soundcloud.com/connect"_q, false, QString(), QString() },
+		{ u"telegram"_q, u"Telegram Music & Profile"_q, u"https://telegram.org"_q, true, u"Connected (Active Session)"_q, QString() },
 		{ u"spotify"_q, u"Spotify (Official Web API)"_q, u"https://accounts.spotify.com/"_q, false, QString(), QString() },
-		{ u"yandex"_q, u"Yandex Music (Official OAuth)"_q, u"https://oauth.yandex.ru/"_q, false, QString(), QString() },
+		{ u"vk"_q, u"VK Music (VK ID OAuth)"_q, u"https://id.vk.com/"_q, false, QString(), QString() },
+		{ u"yandex"_q, u"Yandex Music (Yandex OAuth)"_q, u"https://oauth.yandex.ru/"_q, false, QString(), QString() },
+		{ u"soundcloud"_q, u"SoundCloud (Official API)"_q, u"https://soundcloud.com/connect"_q, false, QString(), QString() },
+		{ u"youtube"_q, u"YouTube Music (Google OAuth)"_q, u"https://accounts.google.com/"_q, false, QString(), QString() },
 	};
 }
 
@@ -179,6 +180,7 @@ void EnsureLoaded() {
 		eq.spatial8D = eo[u"spatial8D"_q].toBool(false);
 		eq.volumePct = std::clamp(eo[u"volumePct"_q].toInt(85), 0, 100);
 		eq.visualizer = VisualizerStyle(std::clamp(eo[u"visualizer"_q].toInt(0), 0, 4));
+		eq.playerSkin = eo[u"playerSkin"_q].toString(u"Theme Sync"_q);
 	}
 }
 
@@ -233,6 +235,7 @@ QString SourceBadge(TrackSource s) {
 	case TrackSource::VkMusic: return u"VK"_q;
 	case TrackSource::YandexMusic: return u"YM"_q;
 	case TrackSource::WebLink: return u"LINK"_q;
+	case TrackSource::YouTube: return u"YT"_q;
 	}
 	return u"LOCAL"_q;
 }
@@ -246,6 +249,7 @@ QColor SourceColor(TrackSource s) {
 	case TrackSource::VkMusic: return QColor(0x00, 0x77, 0xff);
 	case TrackSource::YandexMusic: return QColor(0xfc, 0x3f, 0x1d);
 	case TrackSource::WebLink: return QColor(0xa8, 0x55, 0xf7);
+	case TrackSource::YouTube: return QColor(0xff, 0x2a, 0x2a);
 	}
 	return QColor(0x4f, 0xa8, 0xff);
 }
@@ -294,6 +298,7 @@ void Save() {
 	eo[u"spatial8D"_q] = s.eq.spatial8D;
 	eo[u"volumePct"_q] = s.eq.volumePct;
 	eo[u"visualizer"_q] = int(s.eq.visualizer);
+	eo[u"playerSkin"_q] = s.eq.playerSkin;
 	root[u"eq"_q] = eo;
 
 	QSaveFile f(ConfigPath());

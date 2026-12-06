@@ -23,6 +23,7 @@ enum class TrackSource : int {
 	VkMusic = 4,
 	YandexMusic = 5,
 	WebLink = 6,
+	YouTube = 7,
 };
 
 [[nodiscard]] QString SourceBadge(TrackSource s);
@@ -78,6 +79,7 @@ struct EqualizerConfig {
 	bool spatial8D = false;
 	int volumePct = 85;      // 0..100
 	VisualizerStyle visualizer = VisualizerStyle::NeonBars;
+	QString playerSkin = u"Theme Sync"_q; // Theme Sync, Spotify Dark, Liquid Glass, Apple Blur, Neon Cyber
 };
 
 struct MusicSettings {
