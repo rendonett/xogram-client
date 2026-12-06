@@ -25,6 +25,7 @@
 #include "xogram/plugins/xogram_plugins.h"
 #include "xogram/plugins/xogram_plugins_internal.h"
 #include "xogram/studio/studio_window.h"
+#include "xogram/voicemod/voicemod_studio.h"
 #include "xogram/tour.h"
 #include "styles/style_boxes.h"
 #include "styles/style_layers.h"
@@ -286,6 +287,18 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 			u"Layers, brushes, Crop, Layer Styles (fx), Histogram, Rulers, Cut BG & Overdrive FX"_q,
 			colTool, u"photo draw studio canvas photocraft image edit"_q,
 			[] { Xogram::Studio::OpenStudio({}); },
+		});
+		commands->push_back({
+			u"VOICE"_q, u"VoiceMod Studio — Voice FX & Presets"_q,
+			u"14+ offline voice effects (Pitch, Robot, Demon, Radio, Reverb, 8D), preview & .xgvoice share"_q,
+			colTool, u"voice mod voicemod pitch robot demon radio reverb megaphone preset"_q,
+			[=] { if (const auto c = weak.get()) Xogram::VoiceMod::OpenStudio(c->uiShow(), 0); },
+		});
+		commands->push_back({
+			u"MASKS"_q, u"Round Video FX & AR Masks Studio"_q,
+			u"Real-time TikTok-style masks, face tracking, 12 filters, custom PNG & .xgmask packs"_q,
+			colTool, u"round video mask tiktok filter neko cyber visor crown halo xgmask"_q,
+			[=] { if (const auto c = weak.get()) Xogram::VoiceMod::OpenStudio(c->uiShow(), 1); },
 		});
 		commands->push_back({
 			u"STICKER"_q, u"Sticker Pack Studio"_q,

@@ -171,6 +171,10 @@ set(xogram_files
         xogram/ai/chat_ai.h
         xogram/ai/local_whisper.cpp
         xogram/ai/local_whisper.h
+        xogram/voicemod/voicemod_engine.cpp
+        xogram/voicemod/voicemod_engine.h
+        xogram/voicemod/voicemod_studio.cpp
+        xogram/voicemod/voicemod_studio.h
         xogram/editor/animation.cpp
         xogram/editor/animation.h
         xogram/editor/brushes.cpp

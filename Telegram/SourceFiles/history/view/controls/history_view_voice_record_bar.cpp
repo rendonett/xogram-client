@@ -44,6 +44,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/fields/input_field.h" // ShouldSubmit.
 #include "ui/widgets/tooltip.h"
 #include "xogram/appearance/appearance_settings.h"
+#include "xogram/voicemod/voicemod_engine.h"
 #include "ui/dynamic_image.h"
 #include "ui/painter.h"
 #include "ui/rect.h"
@@ -3565,12 +3566,38 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 				this,
 				[=, this](Fn<void()> &&close)
 				{
-					_sendVoiceRequests.fire({
-						.bytes = _data.content,
-						.waveform = _data.waveform,
-						.duration = _data.duration,
-						.options = options,
-					});
+					if (Xogram::VoiceMod::HasActiveVoiceFx()) {
+						const auto rawBytes = _data.content;
+						const auto rawWf = _data.waveform;
+						const auto dur = _data.duration;
+						const auto preset = Xogram::VoiceMod::Current().activeVoice;
+						const auto guard = QPointer<VoiceRecordBar>(this);
+						crl::async([=] {
+							auto proc = Xogram::VoiceMod::ProcessVoiceOgg(rawBytes, preset);
+							crl::on_main([=, proc = std::move(proc)]() mutable {
+								if (!guard) return;
+								VoiceWaveform wf = rawWf;
+								if (proc.ok && proc.waveform.size() == 100) {
+									wf.clear();
+									wf.reserve(100);
+									for (char v : proc.waveform) wf.push_back(v);
+								}
+								guard->_sendVoiceRequests.fire({
+									.bytes = proc.ok ? std::move(proc.oggBytes) : rawBytes,
+									.waveform = std::move(wf),
+									.duration = dur,
+									.options = options,
+								});
+							});
+						});
+					} else {
+						_sendVoiceRequests.fire({
+							.bytes = _data.content,
+							.waveform = _data.waveform,
+							.duration = _data.duration,
+							.options = options,
+						});
+					}
 					close();
 				});
 
@@ -3670,14 +3697,43 @@ void VoiceRecordBar::requestToSendWithOptions(Api::SendOptions options) {
 			this,
 			[=, this](Fn<void()> &&close)
 			{
-				_sendVoiceRequests.fire({
-					.bytes = _data.content,
-					.waveform = _data.waveform,
-					.duration = _data.duration,
-					.options = options,
-					.video = video,
-					.videoSource = _data.videoSource,
-				});
+				if (!video && Xogram::VoiceMod::HasActiveVoiceFx()) {
+					const auto rawBytes = _data.content;
+					const auto rawWf = _data.waveform;
+					const auto dur = _data.duration;
+					const auto vSrc = _data.videoSource;
+					const auto preset = Xogram::VoiceMod::Current().activeVoice;
+					const auto guard = QPointer<VoiceRecordBar>(this);
+					crl::async([=] {
+						auto proc = Xogram::VoiceMod::ProcessVoiceOgg(rawBytes, preset);
+						crl::on_main([=, proc = std::move(proc)]() mutable {
+							if (!guard) return;
+							VoiceWaveform wf = rawWf;
+							if (proc.ok && proc.waveform.size() == 100) {
+								wf.clear();
+								wf.reserve(100);
+								for (char v : proc.waveform) wf.push_back(v);
+							}
+							guard->_sendVoiceRequests.fire({
+								.bytes = proc.ok ? std::move(proc.oggBytes) : rawBytes,
+								.waveform = std::move(wf),
+								.duration = dur,
+								.options = options,
+								.video = false,
+								.videoSource = vSrc,
+							});
+						});
+					});
+				} else {
+					_sendVoiceRequests.fire({
+						.bytes = _data.content,
+						.waveform = _data.waveform,
+						.duration = _data.duration,
+						.options = options,
+						.video = video,
+						.videoSource = _data.videoSource,
+					});
+				}
 				close();
 			});
 

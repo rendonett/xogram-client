@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/arc_angles.h"
 #include "ui/dynamic_image.h"
 #include "ui/painter.h"
+#include "xogram/voicemod/voicemod_engine.h"
 #include "ui/rp_widget.h"
 #include "webrtc/webrtc_video_track.h"
 
@@ -248,6 +249,7 @@ private:
 
 	// This is the first recorded frame timestamp in microseconds.
 	int64_t _videoFirstTimestamp = -1;
+	int _fxFrameIndex = 0;
 
 	// Audio-related members
 	AVStream *_audioStream = nullptr;
@@ -764,12 +766,22 @@ void RoundVideoRecorder::Private::encodeVideoFrame(
 		return;
 	}
 
-	const auto cdata = frame.constBits()
-		+ (frame.bytesPerLine() * fy)
-		+ (fx * frame.depth() / 8);
-
-	const uint8_t *srcSlice[1] = { cdata };
-	int srcStride[1] = { int(frame.bytesPerLine()) };
+	QImage fxFrame;
+	const uint8_t *srcSlice[1] = { nullptr };
+	int srcStride[1] = { 0 };
+	if (Xogram::VoiceMod::HasActiveRoundFx()) {
+		fxFrame = frame.copy(crop).mirrored(true, false);
+		Xogram::VoiceMod::ApplyActiveRoundFx(fxFrame, _fxFrameIndex++);
+		fxFrame = fxFrame.mirrored(true, false);
+		srcSlice[0] = fxFrame.constBits();
+		srcStride[0] = int(fxFrame.bytesPerLine());
+	} else {
+		const auto cdata = frame.constBits()
+			+ (frame.bytesPerLine() * fy)
+			+ (fx * frame.depth() / 8);
+		srcSlice[0] = cdata;
+		srcStride[0] = int(frame.bytesPerLine());
+	}
 
 	sws_scale(
 		_swsContext.get(),
@@ -1262,6 +1274,9 @@ void RoundVideoRecorder::prepareFrame(bool blurred) {
 			QSize(_side, _side) * ratio,
 			Qt::KeepAspectRatio,
 			Qt::SmoothTransformation).mirrored(true, false);
+		if (Xogram::VoiceMod::HasActiveRoundFx()) {
+			Xogram::VoiceMod::ApplyActiveRoundFx(scaled, _preparedIndex);
+		}
 		_framePrepared = Images::Circle(std::move(scaled));
 		_framePrepared.setDevicePixelRatio(ratio);
 	}
