@@ -651,10 +651,16 @@ public:
 		_posLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
 		_seekBar = new ClickSeekBar(bar, [=](double frac) {
-			if (_mode == Mode::TelegramLive) {
+			if (_mode == Mode::LocalEq) {
+				if (!_currentLocalTrack.localPath.isEmpty() && _totalDurSec > 0.5) {
+					const double targetSec = std::clamp(frac, 0.0, 0.995) * _totalDurSec;
+					_currentPosSec = targetSec;
+					_posLbl->setText(FormatSec(int(std::floor(targetSec))));
+					_seekBar->setProgress(frac);
+					startLocalTrack(_currentLocalTrack, targetSec);
+				}
+			} else if (_mode == Mode::TelegramLive) {
 				::Media::Player::instance()->finishSeeking(AudioMsgId::Type::Song, frac);
-			} else if (_totalDurSec > 0.5) {
-				startLocalTrack(_currentLocalTrack, frac * _totalDurSec);
 			}
 		});
 
@@ -935,6 +941,8 @@ private:
 		lay->addWidget(_topResultFrame);
 
 		_trackList = new QListWidget(page);
+		_trackList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+		_trackList->setTextElideMode(Qt::ElideRight);
 		connect(_trackList, &QListWidget::itemDoubleClicked, this, [=] { playSelectedRow(); });
 		lay->addWidget(_trackList, 1);
 
@@ -2415,6 +2423,13 @@ private:
 			}
 			return;
 		}
+		const bool tgActivelyPlaying = ::Media::Player::ShowPauseIcon(state.state);
+		if (_mode == Mode::LocalEq && !tgActivelyPlaying) {
+			// A non-Telegram track (Wave / SoundCloud / Yandex / Audius / Local / Preview)
+			// is active; ignore paused Telegram player updates so it never hijacks _mode or _seekBar!
+			_tgPlaying = false;
+			return;
+		}
 		_mode = Mode::TelegramLive;
 		_localAudio.reset();
 		_localPlaying = false;
@@ -2427,7 +2442,7 @@ private:
 		if (title.isEmpty()) title = doc->filename().isEmpty() ? u"Telegram Song"_q : doc->filename();
 		if (artist.isEmpty()) artist = u"Telegram Player"_q;
 
-		_tgPlaying = ::Media::Player::ShowPauseIcon(state.state);
+		_tgPlaying = tgActivelyPlaying;
 		_playBtn->setText(_tgPlaying ? u"⏸"_q : u"▶"_q);
 		_hero->setTrackMeta(title, artist, u"TG LIVE · EQ"_q, QColor(0x2a, 0xab, 0xee));
 
@@ -4012,11 +4027,15 @@ private:
 	}
 
 	void startLocalTrack(const MusicTrack &t, double startSec) {
+		// Switch mode BEFORE pausing Telegram player so Telegram's pause update never steals _mode back!
 		_mode = Mode::LocalEq;
+		_tgPlaying = false;
+		::Media::Player::instance()->pause(AudioMsgId::Type::Song);
 		_currentLocalTrack = t;
 		_localAudio.reset();
 		_localPlaying = false;
 		_startOffsetSec = std::max(0.0, startSec);
+		_currentPosSec = _startOffsetSec;
 		_hero->setTrackMeta(t.title, t.artist, SourceBadge(t.source), SourceColor(t.source));
 
 		++_playGen;
@@ -4043,7 +4062,11 @@ private:
 				weak->_playClock.restart();
 				weak->_localPlaying = true;
 				weak->_playBtn->setText(u"⏸"_q);
+				weak->_posLbl->setText(FormatSec(int(std::floor(weak->_startOffsetSec))));
 				weak->_durLbl->setText(FormatSec(int(std::round(weak->_totalDurSec))));
+				if (weak->_totalDurSec > 0.2) {
+					weak->_seekBar->setProgress(weak->_startOffsetSec / weak->_totalDurSec);
+				}
 			});
 		});
 	}
