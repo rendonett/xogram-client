@@ -2434,23 +2434,29 @@ private:
 				QString partPath;
 				QString destPath;
 				QFile outFile;
+				Fn<void(const QString &)> onReady;
+				Fn<void(const QString &)> onFail;
 				std::function<void()> next;
 			};
 			auto st = std::make_shared<HlsState>();
 			st->urls = std::move(segUrls);
 			st->destPath = destPath;
 			st->partPath = destPath + u".part"_q;
+			st->onReady = onReady;
+			st->onFail = onFail;
 			QDir().mkpath(QFileInfo(destPath).absolutePath());
 			st->outFile.setFileName(st->partPath);
 			if (!st->outFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-				if (onFail) onFail(u"Cannot write cache file."_q);
+				if (st->onFail) st->onFail(u"Cannot write cache file."_q);
 				return;
 			}
-			st->next = [weak, st, sGen, onReady, onFail]() {
+			st->next = [weak, st, sGen]() {
 				if (!weak || (sGen != 0 && weak->_streamGen != sGen)) {
 					st->outFile.close();
 					QFile::remove(st->partPath);
-					st->next = nullptr;
+					auto keepAlive = std::move(st->next);
+					st->onReady = nullptr;
+					st->onFail = nullptr;
 					return;
 				}
 				if (st->idx >= st->urls.size()) {
@@ -2459,9 +2465,11 @@ private:
 					QFile::remove(st->destPath);
 					const bool renamed = QFile::rename(st->partPath, st->destPath);
 					const QString finalPath = st->destPath;
-					st->next = nullptr;
-					if (renamed && onReady) onReady(finalPath);
-					else if (onFail) onFail(u"Failed to finalize HLS cache."_q);
+					auto readyCb = std::move(st->onReady);
+					auto failCb = std::move(st->onFail);
+					auto keepAlive = std::move(st->next);
+					if (renamed && readyCb) readyCb(finalPath);
+					else if (failCb) failCb(u"Failed to finalize HLS cache."_q);
 					return;
 				}
 				if (weak->_statusLbl) {
@@ -2469,19 +2477,23 @@ private:
 				}
 				const QUrl u = st->urls[st->idx++];
 				auto *segRep = weak->_net->get(makeMediaDownloadRequest(u));
-				connect(segRep, &QNetworkReply::finished, weak, [weak, st, segRep, sGen, onFail] {
+				connect(segRep, &QNetworkReply::finished, weak, [weak, st, segRep, sGen] {
 					segRep->deleteLater();
 					if (!weak || (sGen != 0 && weak->_streamGen != sGen)) {
 						st->outFile.close();
 						QFile::remove(st->partPath);
-						st->next = nullptr;
+						auto keepAlive = std::move(st->next);
+						st->onReady = nullptr;
+						st->onFail = nullptr;
 						return;
 					}
 					if (segRep->error() != QNetworkReply::NoError) {
 						st->outFile.close();
 						QFile::remove(st->partPath);
-						st->next = nullptr;
-						if (onFail) onFail(u"HLS segment download interrupted."_q);
+						auto failCb = std::move(st->onFail);
+						auto keepAlive = std::move(st->next);
+						st->onReady = nullptr;
+						if (failCb) failCb(u"HLS segment download interrupted."_q);
 						return;
 					}
 					st->outFile.write(segRep->readAll());
@@ -2583,20 +2595,25 @@ private:
 				std::vector<ScCand> cands;
 				int idx = 0;
 				int lastHttp = 0;
+				Fn<void(const QString &)> onReady;
 				std::function<void()> tryNext;
 			};
 			auto chain = std::make_shared<ResolveChain>();
 			chain->cands = std::move(cands);
-			chain->tryNext = [weak, chain, cid, trackAuth, cacheDir, safeId, sGen, onReady]() {
+			chain->onReady = onReady;
+			chain->tryNext = [weak, chain, cid, trackAuth, cacheDir, safeId, sGen]() {
 				if (!weak || (sGen != 0 && weak->_streamGen != sGen)) {
-					chain->tryNext = nullptr;
+					auto keepAlive = std::move(chain->tryNext);
+					chain->onReady = nullptr;
 					return;
 				}
 				if (chain->idx >= int(chain->cands.size())) {
+					const int httpErr = chain->lastHttp;
+					auto keepAlive = std::move(chain->tryNext);
+					chain->onReady = nullptr;
 					ShowToast(u"SoundCloud stream rejected (HTTP %1). Refresh client_id in Services if 401/403."_q
-						.arg(chain->lastHttp));
+						.arg(httpErr));
 					weak->updateSearchStatus();
-					chain->tryNext = nullptr;
 					return;
 				}
 				const auto cand = chain->cands[chain->idx++];
@@ -2612,7 +2629,8 @@ private:
 				connect(resRep, &QNetworkReply::finished, weak, [=] {
 					resRep->deleteLater();
 					if (!weak || (sGen != 0 && weak->_streamGen != sGen)) {
-						chain->tryNext = nullptr;
+						auto keepAlive = std::move(chain->tryNext);
+						chain->onReady = nullptr;
 						return;
 					}
 					const int httpCode = resRep->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -2629,9 +2647,10 @@ private:
 					}
 					const QString destPath = QDir(cacheDir).filePath(u"sc_%1%2"_q.arg(safeId, cand.ext));
 					if (cand.isHls) {
-						weak->downloadHlsToFile(QUrl(streamUrlStr), destPath, sGen, [chain, onReady](const QString &p) {
-							chain->tryNext = nullptr;
-							if (onReady) onReady(p);
+						weak->downloadHlsToFile(QUrl(streamUrlStr), destPath, sGen, [chain](const QString &p) {
+							auto readyCb = std::move(chain->onReady);
+							auto keepAlive = std::move(chain->tryNext);
+							if (readyCb) readyCb(p);
 						}, [chain](const QString &) {
 							if (chain->tryNext) chain->tryNext();
 						});
@@ -2642,7 +2661,8 @@ private:
 					connect(dlRep, &QNetworkReply::finished, weak, [=] {
 						dlRep->deleteLater();
 						if (!weak || (sGen != 0 && weak->_streamGen != sGen)) {
-							chain->tryNext = nullptr;
+							auto keepAlive = std::move(chain->tryNext);
+							chain->onReady = nullptr;
 							return;
 						}
 						if (dlRep->error() != QNetworkReply::NoError) {
@@ -2657,13 +2677,15 @@ private:
 							f.close();
 							QFile::remove(destPath);
 							if (QFile::rename(part, destPath)) {
-								chain->tryNext = nullptr;
-								if (onReady) onReady(destPath);
+								auto readyCb = std::move(chain->onReady);
+								auto keepAlive = std::move(chain->tryNext);
+								if (readyCb) readyCb(destPath);
 								return;
 							}
 						}
+						auto keepAlive = std::move(chain->tryNext);
+						chain->onReady = nullptr;
 						ShowToast(u"Failed to save SoundCloud cache file."_q);
-						chain->tryNext = nullptr;
 					});
 				});
 			};
