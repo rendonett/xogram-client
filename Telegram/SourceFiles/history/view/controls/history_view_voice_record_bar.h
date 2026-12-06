@@ -187,8 +187,10 @@ private:
 	const std::unique_ptr<CancelButton> _cancel;
 	std::unique_ptr<Ui::AbstractButton> _ttlButton;
 	std::unique_ptr<Ui::AbstractButton> _transcribeButton;
+	std::unique_ptr<Ui::AbstractButton> _fxButton;
 	Ui::Animations::Simple _transcribeShowAnimation;
 	bool _transcribeShown = false;
+	bool _fxShown = false;
 	std::unique_ptr<ListenWrap> _listen;
 
 	Ui::RoundVideoResult _data;

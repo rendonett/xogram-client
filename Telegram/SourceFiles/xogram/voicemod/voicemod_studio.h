@@ -12,8 +12,11 @@ class Show;
 
 namespace Xogram::VoiceMod {
 
-// Opens the standalone "xogram VoiceMod & Round Masks Studio" window
-// (tab 0 = VoiceMod DSP Studio, tab 1 = Round Video FX & TikTok-style Masks).
+// Shows the in-Telegram "VoiceMod & Round Masks" modal box
+// (tab 0 = VoiceMod, tab 1 = Round Video Masks).
+void ShowBox(std::shared_ptr<Ui::Show> show, int initialTab = 0);
+
+// Backward-compatible alias calling ShowBox().
 void OpenStudio(std::shared_ptr<Ui::Show> show = nullptr, int initialTab = 0);
 
 } // namespace Xogram::VoiceMod

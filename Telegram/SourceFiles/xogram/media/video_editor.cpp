@@ -20,6 +20,7 @@
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
 #include "xogram/studio/studio_window.h"
+#include "xogram/ui/in_window_peer_picker.h"
 #include "styles/style_boxes.h"
 
 extern "C" {
@@ -40,9 +41,13 @@ extern "C" {
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QMimeData>
 #include <QtCore/QPointer>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTimer>
+#include <QtCore/QUrl>
+#include <QtGui/QDragEnterEvent>
+#include <QtGui/QDropEvent>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QImage>
 #include <QtGui/QKeyEvent>
@@ -1264,55 +1269,58 @@ void ApplyInProcessAudioFx(std::vector<float> &interleavedStereo, AudioPreset pr
 	return wav;
 }
 
-void SendExportedFileToFriend(const QString &filePath, bool asRound, bool asSticker, double durationSec) {
-	const auto window = Core::App().activePrimaryWindow();
-	const auto controller = window ? window->sessionController() : nullptr;
-	if (!controller || filePath.isEmpty() || !QFileInfo::exists(filePath)) {
+void SendExportedFileToFriend(
+		QWidget *parentWindow,
+		const QString &filePath,
+		bool asRound,
+		bool asSticker,
+		double durationSec) {
+	if (filePath.isEmpty() || !QFileInfo::exists(filePath)) {
 		return;
 	}
-	window->widget()->activateWindow();
-	const auto weak = base::make_weak(controller);
-	Window::ShowChooseRecipientBox(controller, [=](not_null<Data::Thread*> thread) {
-		const auto strong = weak.get();
-		if (!strong) {
-			return false;
-		}
-		const auto session = &thread->session();
-		if (asRound) {
-			QFile f(filePath);
-			if (!f.open(QIODevice::ReadOnly)) {
-				strong->showToast(u"Could not read rendered round video."_q);
-				return true;
+	Xogram::UiTools::PickRecipientInWindow(
+		parentWindow,
+		asRound ? u"Send Round Video to Chat"_q : u"Send Video to Chat"_q,
+		[=](not_null<Data::Thread*> thread) {
+			const auto session = &thread->session();
+			if (asRound) {
+				QFile f(filePath);
+				if (!f.open(QIODevice::ReadOnly)) {
+					QMessageBox::warning(parentWindow, u"xogram Motion"_q, u"Could not read rendered round video."_q);
+					return;
+				}
+				const QByteArray bytes = f.readAll();
+				const crl::time durMs = crl::time(std::max(1000.0, std::round(durationSec * 1000.0)));
+				session->api().sendVoiceMessage(
+					bytes,
+					VoiceWaveform(),
+					durMs,
+					/*round=*/true,
+					nullptr,
+					Api::SendAction(thread, Api::SendOptions()));
+				if (const auto w = Core::App().activePrimaryWindow()) {
+					if (const auto c = w->sessionController()) c->showToast(u"Round video note sent!"_q);
+				}
+				return;
 			}
-			const QByteArray bytes = f.readAll();
-			const crl::time durMs = crl::time(std::max(1000.0, std::round(durationSec * 1000.0)));
-			session->api().sendVoiceMessage(
-				bytes,
-				VoiceWaveform(),
-				durMs,
-				/*round=*/true,
+			auto list = Storage::PrepareMediaList(
+				QStringList{ filePath },
+				st::sendMediaPreviewSize,
+				session->premium());
+			if (list.error != Ui::PreparedList::Error::None || list.files.empty()) {
+				QMessageBox::warning(parentWindow, u"xogram Motion"_q, u"Could not prepare video for sending."_q);
+				return;
+			}
+			const auto mediaType = asSticker ? SendMediaType::File : SendMediaType::Photo;
+			session->api().sendFiles(
+				std::move(list),
+				mediaType,
 				nullptr,
 				Api::SendAction(thread, Api::SendOptions()));
-			strong->showToast(u"Round video note sent!"_q);
-			return true;
-		}
-		auto list = Storage::PrepareMediaList(
-			QStringList{ filePath },
-			st::sendMediaPreviewSize,
-			session->premium());
-		if (list.error != Ui::PreparedList::Error::None || list.files.empty()) {
-			strong->showToast(u"Could not prepare video for sending."_q);
-			return true;
-		}
-		const auto mediaType = asSticker ? SendMediaType::File : SendMediaType::Photo;
-		session->api().sendFiles(
-			std::move(list),
-			mediaType,
-			nullptr,
-			Api::SendAction(thread, Api::SendOptions()));
-		strong->showToast(u"Video sent!"_q);
-		return true;
-	});
+			if (const auto w = Core::App().activePrimaryWindow()) {
+				if (const auto c = w->sessionController()) c->showToast(u"Video sent!"_q);
+			}
+		});
 }
 
 [[nodiscard]] QString RenderProjectNative(
@@ -2343,6 +2351,7 @@ public:
 	, _show(std::move(uiShow))
 	, _onExport(std::move(onExport)) {
 		setAttribute(Qt::WA_DeleteOnClose);
+		setAcceptDrops(true);
 		setWindowTitle(u"xogram Motion — Pro Video Editor"_q);
 		setMinimumSize(1060, 680);
 		setStyleSheet(MotionStyleSheet());
@@ -2367,6 +2376,61 @@ public:
 	}
 
 protected:
+	void dragEnterEvent(QDragEnterEvent *e) override {
+		if (e->mimeData()->hasUrls()) {
+			e->acceptProposedAction();
+			return;
+		}
+		QWidget::dragEnterEvent(e);
+	}
+
+	void dropEvent(QDropEvent *e) override {
+		if (!e->mimeData()->hasUrls()) {
+			QWidget::dropEvent(e);
+			return;
+		}
+		static const QStringList kAudioExts = { u"mp3"_q, u"wav"_q, u"ogg"_q, u"flac"_q, u"m4a"_q, u"opus"_q, u"aac"_q };
+		static const QStringList kImageExts = { u"png"_q, u"jpg"_q, u"jpeg"_q, u"webp"_q, u"bmp"_q };
+		bool handled = false;
+		for (const QUrl &url : e->mimeData()->urls()) {
+			if (!url.isLocalFile()) continue;
+			const QString path = url.toLocalFile();
+			const QString ext = QFileInfo(path).suffix().toLower();
+			if (kAudioExts.contains(ext)) {
+				pushUndo();
+				_proj.bgmPath = path;
+				_proj.muteBgm = false;
+				_proj.bgmPeaks = ExtractAudioPeaksNative(path, 128);
+				syncInspector();
+				_timeline->update();
+				handled = true;
+			} else if (kImageExts.contains(ext)) {
+				QImage img(path);
+				if (!img.isNull()) {
+					pushUndo();
+					OverlayItem ov;
+					ov.path = path;
+					ov.label = QFileInfo(path).fileName();
+					ov.image = img.convertToFormat(QImage::Format_RGBA8888);
+					ov.startSec = _proj.playhead;
+					ov.durationSec = std::clamp(std::max(2.0, _proj.totalDuration() - _proj.playhead), 1.5, 6.0);
+					_proj.overlays.push_back(std::move(ov));
+					_proj.selectedOverlay = int(_proj.overlays.size()) - 1;
+					syncAllUi();
+					handled = true;
+				}
+			} else {
+				addVideoPath(path);
+				handled = true;
+			}
+		}
+		if (handled) {
+			e->acceptProposedAction();
+			return;
+		}
+		QWidget::dropEvent(e);
+	}
+
 	void keyPressEvent(QKeyEvent *e) override {
 		if (qobject_cast<QLineEdit*>(focusWidget())) {
 			QWidget::keyPressEvent(e);
@@ -3481,7 +3545,7 @@ private:
 						weak->close();
 						cb(out, asRound, asSticker);
 					} else {
-						SendExportedFileToFriend(out, asRound, asSticker, snapshot.totalDuration());
+						SendExportedFileToFriend(weak, out, asRound, asSticker, snapshot.totalDuration());
 					}
 				} else {
 					QMessageBox::information(weak, u"Export complete"_q, u"Saved to:\n%1 (%2 KB)"_q.arg(out).arg(kb));

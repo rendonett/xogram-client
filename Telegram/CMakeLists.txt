@@ -229,6 +229,8 @@ set(xogram_files
         xogram/net/ws_bridge_box.h
         xogram/ui/command_palette.cpp
         xogram/ui/command_palette.h
+        xogram/ui/in_window_peer_picker.cpp
+        xogram/ui/in_window_peer_picker.h
         xogram/ui/xogram_cards.cpp
         xogram/ui/xogram_cards.h
         xogram/studio/studio_canvas.cpp

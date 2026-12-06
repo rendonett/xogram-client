@@ -925,17 +925,24 @@ const std::vector<VoicePreset> &BuiltInVoicePresets() {
 	static const std::vector<VoicePreset> list = [] {
 		std::vector<VoicePreset> v;
 		auto add = [&](VoicePreset p) { p.builtIn = true; v.push_back(std::move(p)); };
-		add({ .id = u"off"_q, .name = u"Original (Clean)"_q, .category = u"Clean"_q });
+		add({ .id = u"off"_q, .name = u"Original"_q, .category = u"Clean"_q });
 		add({ .id = u"studio"_q, .name = u"Studio Podcast"_q, .category = u"Pro"_q, .formantShift = 18, .driveDistortion = 12, .bassBoost = 38 });
+		add({ .id = u"broadcast"_q, .name = u"FM Broadcast"_q, .category = u"Pro"_q, .formantShift = 24, .driveDistortion = 20, .reverbMix = 8, .bassBoost = 52 });
 		add({ .id = u"demon"_q, .name = u"Deep Demon"_q, .category = u"Character"_q, .pitchSemitones = -5.5, .formantShift = -45, .driveDistortion = 35, .reverbMix = 48, .bassBoost = 55 });
-		add({ .id = u"chipmunk"_q, .name = u"Chipmunk / Helium"_q, .category = u"Character"_q, .pitchSemitones = 6.5, .formantShift = 40 });
-		add({ .id = u"anime_soft"_q, .name = u"Anime Soft High"_q, .category = u"Character"_q, .pitchSemitones = 3.2, .formantShift = 28, .reverbMix = 15 });
+		add({ .id = u"titan"_q, .name = u"Giant Titan"_q, .category = u"Character"_q, .pitchSemitones = -7.5, .formantShift = -60, .reverbMix = 52, .echoDelayMs = 95, .echoFeedback = 28, .bassBoost = 72 });
+		add({ .id = u"chipmunk"_q, .name = u"Chipmunk"_q, .category = u"Character"_q, .pitchSemitones = 6.5, .formantShift = 40 });
+		add({ .id = u"anime_soft"_q, .name = u"Anime Soft"_q, .category = u"Character"_q, .pitchSemitones = 3.2, .formantShift = 28, .reverbMix = 15 });
+		add({ .id = u"nightcore"_q, .name = u"Nightcore"_q, .category = u"Vibe"_q, .pitchSemitones = 4.4, .formantShift = 35, .reverbMix = 22, .bassBoost = 18 });
 		add({ .id = u"robot"_q, .name = u"Cyber Robot"_q, .category = u"Sci-Fi"_q, .ringModHz = 72, .driveDistortion = 22, .reverbMix = 22 });
+		add({ .id = u"droid"_q, .name = u"Droid Vocoder"_q, .category = u"Sci-Fi"_q, .pitchSemitones = 1.5, .ringModHz = 145, .radioBandpass = 45, .bitcrushBits = 7 });
+		add({ .id = u"alien"_q, .name = u"Alien Signal"_q, .category = u"Sci-Fi"_q, .pitchSemitones = 2.8, .ringModHz = 42, .reverbMix = 40, .vibratoDepth = 75, .spatial8D = true });
 		add({ .id = u"radio"_q, .name = u"Walkie-Talkie"_q, .category = u"FX"_q, .radioBandpass = 85, .driveDistortion = 32 });
+		add({ .id = u"dispatch"_q, .name = u"Police Radio"_q, .category = u"FX"_q, .formantShift = 25, .radioBandpass = 92, .driveDistortion = 52, .echoDelayMs = 35, .echoFeedback = 18 });
+		add({ .id = u"phone"_q, .name = u"Old Phone"_q, .category = u"Retro"_q, .formantShift = 10, .radioBandpass = 96, .driveDistortion = 16, .bitcrushBits = 9 });
 		add({ .id = u"megaphone"_q, .name = u"Megaphone"_q, .category = u"FX"_q, .radioBandpass = 72, .driveDistortion = 78, .echoDelayMs = 45, .echoFeedback = 22 });
-		add({ .id = u"cathedral"_q, .name = u"Cathedral Reverb"_q, .category = u"Space"_q, .reverbMix = 72, .echoDelayMs = 140, .echoFeedback = 38 });
+		add({ .id = u"cathedral"_q, .name = u"Cathedral"_q, .category = u"Space"_q, .reverbMix = 72, .echoDelayMs = 140, .echoFeedback = 38 });
 		add({ .id = u"cave"_q, .name = u"Cave Echo"_q, .category = u"Space"_q, .reverbMix = 42, .echoDelayMs = 260, .echoFeedback = 52 });
-		add({ .id = u"slowed_dream"_q, .name = u"Slowed + Dreamy"_q, .category = u"Vibe"_q, .pitchSemitones = -2.2, .reverbMix = 56, .bassBoost = 32, .spatial8D = true });
+		add({ .id = u"slowed_dream"_q, .name = u"Slowed 8D"_q, .category = u"Vibe"_q, .pitchSemitones = -2.2, .reverbMix = 56, .bassBoost = 32, .spatial8D = true });
 		add({ .id = u"bit8"_q, .name = u"8-Bit Arcade"_q, .category = u"Retro"_q, .driveDistortion = 18, .bitcrushBits = 5 });
 		add({ .id = u"underwater"_q, .name = u"Underwater"_q, .category = u"FX"_q, .formantShift = -75, .reverbMix = 40, .vibratoDepth = 48 });
 		add({ .id = u"ghost"_q, .name = u"Ghost Whisper"_q, .category = u"Space"_q, .pitchSemitones = -1.5, .ringModHz = 18, .reverbMix = 68, .vibratoDepth = 55, .spatial8D = true });
@@ -948,20 +955,22 @@ const std::vector<RoundMaskPreset> &BuiltInMaskPresets() {
 	static const std::vector<RoundMaskPreset> list = [] {
 		std::vector<RoundMaskPreset> v;
 		auto add = [&](RoundMaskPreset m) { m.builtIn = true; v.push_back(std::move(m)); };
-		add({ .id = u"none"_q, .name = u"No Mask / Clean"_q });
-		add({ .id = u"neko"_q, .name = u"Neko Cat Ears"_q, .filter = RoundFilterKind::AnimeGlow, .filterIntensity = 45, .overlay = RoundMaskOverlay::CatEars });
-		add({ .id = u"cyber"_q, .name = u"Cyberpunk Visor"_q, .filter = RoundFilterKind::CyberNeon, .filterIntensity = 75, .overlay = RoundMaskOverlay::CyberVisor });
-		add({ .id = u"mlg"_q, .name = u"Deal With It"_q, .filter = RoundFilterKind::None, .overlay = RoundMaskOverlay::DealGlasses });
-		add({ .id = u"crown"_q, .name = u"Golden Crown"_q, .filter = RoundFilterKind::VintageWarm, .filterIntensity = 35, .overlay = RoundMaskOverlay::GoldenCrown });
+		add({ .id = u"none"_q, .name = u"Clean"_q });
+		add({ .id = u"neko"_q, .name = u"Neko Ears"_q, .filter = RoundFilterKind::AnimeGlow, .filterIntensity = 45, .overlay = RoundMaskOverlay::CatEars });
+		add({ .id = u"cyber"_q, .name = u"Cyber Visor"_q, .filter = RoundFilterKind::CyberNeon, .filterIntensity = 75, .overlay = RoundMaskOverlay::CyberVisor });
+		add({ .id = u"mlg"_q, .name = u"Deal Glasses"_q, .filter = RoundFilterKind::None, .overlay = RoundMaskOverlay::DealGlasses });
+		add({ .id = u"crown"_q, .name = u"Gold Crown"_q, .filter = RoundFilterKind::VintageWarm, .filterIntensity = 35, .overlay = RoundMaskOverlay::GoldenCrown });
 		add({ .id = u"angel"_q, .name = u"Angel Halo"_q, .filter = RoundFilterKind::DreamyBokeh, .filterIntensity = 65, .overlay = RoundMaskOverlay::AngelHalo });
 		add({ .id = u"devil"_q, .name = u"Devil Horns"_q, .filter = RoundFilterKind::CyberNeon, .filterIntensity = 45, .overlay = RoundMaskOverlay::DevilHorns });
-		add({ .id = u"live_neon"_q, .name = u"Neon LIVE Frame"_q, .filter = RoundFilterKind::None, .overlay = RoundMaskOverlay::NeonLiveFrame, .trackFace = false });
+		add({ .id = u"live_neon"_q, .name = u"Neon LIVE"_q, .filter = RoundFilterKind::None, .overlay = RoundMaskOverlay::NeonLiveFrame, .trackFace = false });
 		add({ .id = u"hearts"_q, .name = u"Heart Aura"_q, .filter = RoundFilterKind::DreamyBokeh, .filterIntensity = 55, .overlay = RoundMaskOverlay::HeartAura });
-		add({ .id = u"anime_blush"_q, .name = u"Anime Blush + Stars"_q, .filter = RoundFilterKind::AnimeGlow, .filterIntensity = 60, .overlay = RoundMaskOverlay::AnimeBlush });
-		add({ .id = u"vhs_90s"_q, .name = u"VHS 90s Tape"_q, .filter = RoundFilterKind::VhsRetro, .filterIntensity = 90, .overlay = RoundMaskOverlay::None, .trackFace = false });
-		add({ .id = u"thermal"_q, .name = u"Thermal Vision"_q, .filter = RoundFilterKind::Thermal, .filterIntensity = 95, .overlay = RoundMaskOverlay::None, .trackFace = false });
+		add({ .id = u"anime_blush"_q, .name = u"Anime Blush"_q, .filter = RoundFilterKind::AnimeGlow, .filterIntensity = 60, .overlay = RoundMaskOverlay::AnimeBlush });
+		add({ .id = u"vhs_90s"_q, .name = u"VHS 90s"_q, .filter = RoundFilterKind::VhsRetro, .filterIntensity = 90, .overlay = RoundMaskOverlay::None, .trackFace = false });
+		add({ .id = u"thermal"_q, .name = u"Thermal"_q, .filter = RoundFilterKind::Thermal, .filterIntensity = 95, .overlay = RoundMaskOverlay::None, .trackFace = false });
 		add({ .id = u"glitch"_q, .name = u"RGB Glitch"_q, .filter = RoundFilterKind::GlitchRgb, .filterIntensity = 85, .overlay = RoundMaskOverlay::None, .trackFace = false });
-		add({ .id = u"matrix"_q, .name = u"Matrix Code"_q, .filter = RoundFilterKind::MatrixGreen, .filterIntensity = 90, .overlay = RoundMaskOverlay::None, .trackFace = false });
+		add({ .id = u"matrix"_q, .name = u"Matrix"_q, .filter = RoundFilterKind::MatrixGreen, .filterIntensity = 90, .overlay = RoundMaskOverlay::None, .trackFace = false });
+		add({ .id = u"comic"_q, .name = u"Comic Manga"_q, .filter = RoundFilterKind::ComicHalftone, .filterIntensity = 88, .overlay = RoundMaskOverlay::None, .trackFace = false });
+		add({ .id = u"noir"_q, .name = u"Film Noir"_q, .filter = RoundFilterKind::BwNoir, .filterIntensity = 92, .overlay = RoundMaskOverlay::None, .trackFace = false });
 		return v;
 	}();
 	return list;
@@ -1262,6 +1271,30 @@ bytes::vector BuildVoicePreviewWav(const VoicePreset &preset) {
 		pcm16[i * 2 + 1] = int16_t(std::clamp(int(std::lround(r * 32767.0f)), -32768, 32767));
 	}
 	return wav;
+}
+
+bool SaveRecordedVoiceSample(const QByteArray &oggBytes) {
+	if (oggBytes.isEmpty()) {
+		return false;
+	}
+	const QString dirPath = QFileInfo(ConfigPath()).absolutePath();
+	QDir().mkpath(dirPath);
+	const QString samplePath = dirPath + u"/my_voice_sample.ogg"_q;
+	QSaveFile f(samplePath);
+	if (!f.open(QIODevice::WriteOnly)) {
+		return false;
+	}
+	if (f.write(oggBytes) != oggBytes.size() || !f.commit()) {
+		return false;
+	}
+	Current().customSamplePath = samplePath;
+	Save();
+	return true;
+}
+
+void ClearRecordedVoiceSample() {
+	Current().customSamplePath.clear();
+	Save();
 }
 
 ProcessedVoice ProcessVoiceOgg(const QByteArray &inOgg, const VoicePreset &preset) {

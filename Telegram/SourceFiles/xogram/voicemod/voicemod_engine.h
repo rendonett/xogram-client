@@ -125,8 +125,13 @@ void DeleteCustomMaskPreset(const QString &id);
 void ApplyVoiceDsp(std::vector<float> &monoPcm, int sampleRate, const VoicePreset &p);
 
 // Builds an in-memory 44.1kHz stereo 16-bit WAV preview buffer of either the user's
-// custom sample or the built-in synthesized vocal demo phrase processed through `preset`.
+// recorded/custom sample or the built-in demo phrase processed through `preset`.
 [[nodiscard]] bytes::vector BuildVoicePreviewWav(const VoicePreset &preset);
+
+// Saves a freshly recorded microphone OGG/Opus clip as the user's real voice sample
+// for auditioning VoiceMod presets, and updates Current().customSamplePath.
+[[nodiscard]] bool SaveRecordedVoiceSample(const QByteArray &oggBytes);
+void ClearRecordedVoiceSample();
 
 // Full in-process OGG/Opus voice message processing (libavformat/libavcodec/libswresample).
 // Returns processed OGG/Opus bytes and recomputed Telegram 100-bar waveform.

@@ -29,7 +29,10 @@
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
 #include "window/window_session_controller_link_info.h"
+#include "xogram/appearance/appearance_settings.h"
+#include "xogram/music/music_window.h"
 #include "xogram/plugins/xogram_plugins.h"
+#include "xogram/voicemod/voicemod_studio.h"
 
 #include <QDesktopServices>
 
@@ -84,7 +87,7 @@ void BuildVersionInfo(SectionBuilder &builder) {
 		return {
 			.widget = object_ptr<Ui::FlatLabel>(
 				ctx.container,
-				tr::ayu_SettingsDescription(),
+				rpl::single(u"Based on AyuGram Desktop & Telegram Desktop"_q),
 				st::centeredBoxLabel),
 			.align = style::al_top,
 		};
@@ -138,6 +141,30 @@ void BuildCategories(SectionBuilder &builder) {
 		.icon = { &st::menuIconCustomize },
 		.onClick = [=] { Xogram::Plugins::ShowPluginsBox(controller); },
 	});
+	builder.addButton({
+		.id = u"xogram/voicemod"_q,
+		.title = rpl::single(u"VoiceMod & Round Masks"_q),
+		.icon = { &st::menuIconSoundSelect },
+		.onClick = [=] { Xogram::VoiceMod::ShowBox(controller->uiShow(), 0); },
+	});
+	builder.addButton({
+		.id = u"xogram/music"_q,
+		.title = rpl::single(u"xogram Music & Player"_q),
+		.icon = { &st::menuIconSoundOn },
+		.onClick = [=] { Xogram::Music::OpenPlayer(controller->uiShow(), 0); },
+	});
+	if (const auto cpBtn = builder.addButton({
+		.id = u"xogram/command_palette"_q,
+		.title = rpl::single(u"Command Palette (Ctrl+Shift+P)"_q),
+		.icon = { &st::menuIconSearch },
+		.toggled = rpl::single(Xogram::Appearance::Current().voiceUi.commandPaletteEnabled),
+	})) {
+		cpBtn->toggledChanges(
+		) | rpl::on_next([](bool enabled) {
+			Xogram::Appearance::Current().voiceUi.commandPaletteEnabled = enabled;
+			Xogram::Appearance::SaveDelayed();
+		}, cpBtn->lifetime());
+	}
 }
 
 void BuildLinks(SectionBuilder &builder) {

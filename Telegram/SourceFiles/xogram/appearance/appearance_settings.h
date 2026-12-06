@@ -298,6 +298,7 @@ struct VoiceUiConfig {
 	QString whisperLanguage = u"auto"_q; // "auto", "ru", "en", "uk"
 	bool whisperUseGpu = true;           // Vulkan GPU acceleration with automatic CPU fallback
 	bool showPluginMessageMenu = false;  // Hide plugin context-menu clutter by default
+	bool commandPaletteEnabled = false;  // Command Palette hotkey (Ctrl+Shift+P) toggle
 };
 
 struct UiSurfaceTheme {

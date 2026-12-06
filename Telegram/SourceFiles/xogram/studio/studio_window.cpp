@@ -32,10 +32,15 @@
 #include "xogram/studio/studio_document.h"
 #include "xogram/studio/studio_panels.h"
 #include "xogram/studio/studio_widgets.h"
+#include "xogram/ui/in_window_peer_picker.h"
 #include "styles/style_basic.h"
 #include "styles/style_widgets.h"
 
+#include <QtCore/QMimeData>
+#include <QtCore/QUrl>
 #include <QtGui/QDesktopServices>
+#include <QtGui/QDragEnterEvent>
+#include <QtGui/QDropEvent>
 #include <QtGui/QImageReader>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QFileDialog>
@@ -475,6 +480,8 @@ protected:
 	void keyPressEvent(QKeyEvent *e) override;
 	void keyReleaseEvent(QKeyEvent *e) override;
 	void closeEvent(QCloseEvent *e) override;
+	void dragEnterEvent(QDragEnterEvent *e) override;
+	void dropEvent(QDropEvent *e) override;
 	bool eventHook(QEvent *e) override;
 	bool focusNextPrevChild(bool next) override {
 		return false; // Tab hides the panels
@@ -565,6 +572,7 @@ Window::Window(OpenArgs args)
 : RpWidget(nullptr)
 , _args(std::move(args)) {
 	setAttribute(Qt::WA_DeleteOnClose);
+	setAcceptDrops(true);
 	setMinimumSize(Px(900), Px(560));
 	if (const auto main = Core::App().activePrimaryWindow()) {
 		setWindowIcon(main->widget()->windowIcon());
@@ -1767,12 +1775,6 @@ void Window::sendPictureToFriend() {
 	if (!_document) {
 		return;
 	}
-	const auto window = Core::App().activePrimaryWindow();
-	const auto controller = window ? window->sessionController() : nullptr;
-	if (!controller) {
-		QMessageBox::warning(this, u"xogram Canvas"_q, u"No active Telegram session found."_q);
-		return;
-	}
 	const auto dir = QDir(cWorkingDir() + u"xogram/canvas_exports"_q);
 	dir.mkpath(u"."_q);
 	const auto tmpPath = dir.filePath(
@@ -1781,30 +1783,101 @@ void Window::sendPictureToFriend() {
 		QMessageBox::warning(this, u"xogram Canvas"_q, u"Could not prepare image for sending."_q);
 		return;
 	}
-	window->widget()->activateWindow();
-	const auto weak = base::make_weak(controller);
-	::Window::ShowChooseRecipientBox(controller, [=](not_null<Data::Thread*> thread) {
-		const auto strong = weak.get();
-		if (!strong) {
-			return false;
+	Xogram::UiTools::PickRecipientInWindow(
+		this,
+		u"Send Picture to Chat"_q,
+		[=](not_null<Data::Thread*> thread) {
+			const auto session = &thread->session();
+			auto list = Storage::PrepareMediaList(
+				QStringList{ tmpPath },
+				st::sendMediaPreviewSize,
+				session->premium());
+			if (list.error != Ui::PreparedList::Error::None || list.files.empty()) {
+				QMessageBox::warning(this, u"xogram Canvas"_q, u"Could not prepare image."_q);
+				return;
+			}
+			session->api().sendFiles(
+				std::move(list),
+				SendMediaType::Photo,
+				nullptr,
+				Api::SendAction(thread, Api::SendOptions()));
+			if (const auto w = Core::App().activePrimaryWindow()) {
+				if (const auto c = w->sessionController()) {
+					c->showToast(u"Picture sent!"_q);
+				}
+			}
+		});
+}
+
+void Window::dragEnterEvent(QDragEnterEvent *e) {
+	if (e->mimeData()->hasUrls() || e->mimeData()->hasImage()) {
+		e->acceptProposedAction();
+		return;
+	}
+	RpWidget::dragEnterEvent(e);
+}
+
+void Window::dropEvent(QDropEvent *e) {
+	const auto *mime = e->mimeData();
+	auto addImageAsLayer = [&](const QImage &src, const QString &name) {
+		if (src.isNull() || !_document) return;
+		const QSize docSz = _document->size();
+		QImage placed(docSz, QImage::Format_ARGB32_Premultiplied);
+		placed.fill(Qt::transparent);
+		QImage scaled = src.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+		if (scaled.width() > docSz.width() || scaled.height() > docSz.height()) {
+			scaled = scaled.scaled(docSz, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 		}
-		const auto session = &thread->session();
-		auto list = Storage::PrepareMediaList(
-			QStringList{ tmpPath },
-			st::sendMediaPreviewSize,
-			session->premium());
-		if (list.error != Ui::PreparedList::Error::None || list.files.empty()) {
-			strong->showToast(u"Could not prepare image."_q);
-			return true;
+		QPainter p(&placed);
+		p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+		p.drawImage(
+			(docSz.width() - scaled.width()) / 2,
+			(docSz.height() - scaled.height()) / 2,
+			scaled);
+		_document->addLayer(name, std::move(placed));
+		refreshPanels();
+		rebuildHistogram();
+	};
+	if (mime->hasUrls()) {
+		bool handled = false;
+		for (const QUrl &url : mime->urls()) {
+			if (!url.isLocalFile()) continue;
+			const QString path = url.toLocalFile();
+			if (path.endsWith(u".ora"_q, Qt::CaseInsensitive)) {
+				if (auto doc = Document::LoadOra(path)) {
+					_projectPath = path;
+					setDocument(std::move(doc));
+					handled = true;
+				}
+			} else if (IsImportable(path)) {
+				QString err;
+				if (auto doc = Document::Import(path, &err)) {
+					_projectPath.clear();
+					setDocument(std::move(doc));
+					handled = true;
+				}
+			} else {
+				QImage img(path);
+				if (!img.isNull()) {
+					addImageAsLayer(img, QFileInfo(path).completeBaseName());
+					handled = true;
+				}
+			}
 		}
-		session->api().sendFiles(
-			std::move(list),
-			SendMediaType::Photo,
-			nullptr,
-			Api::SendAction(thread, Api::SendOptions()));
-		strong->showToast(u"Picture sent!"_q);
-		return true;
-	});
+		if (handled) {
+			e->acceptProposedAction();
+			return;
+		}
+	}
+	if (mime->hasImage()) {
+		const QImage img = qvariant_cast<QImage>(mime->imageData());
+		if (!img.isNull()) {
+			addImageAsLayer(img, u"Dropped Image"_q);
+			e->acceptProposedAction();
+			return;
+		}
+	}
+	RpWidget::dropEvent(e);
 }
 
 void Window::setAnimationMode(bool on) {

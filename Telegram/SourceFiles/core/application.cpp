@@ -779,9 +779,11 @@ bool Application::eventFilter(QObject *object, QEvent *e) {
 					&& !qobject_cast<QTextEdit*>(QApplication::focusWidget())
 					&& !qobject_cast<QPlainTextEdit*>(QApplication::focusWidget())
 					&& !qobject_cast<QLineEdit*>(QApplication::focusWidget()))) {
-			if (const auto win = activeWindow(); win && win->sessionController()) {
-				Xogram::UiTools::ShowCommandPalette(win->sessionController());
-				return true;
+			if (Xogram::Appearance::Current().voiceUi.commandPaletteEnabled) {
+				if (const auto win = activeWindow(); win && win->sessionController()) {
+					Xogram::UiTools::ShowCommandPalette(win->sessionController());
+					return true;
+				}
 			}
 		}
 	} break;

@@ -446,6 +446,7 @@ State &S() {
 	o[u"whisperLanguage"_q] = v.whisperLanguage;
 	o[u"whisperUseGpu"_q] = v.whisperUseGpu;
 	o[u"showPluginMessageMenu"_q] = v.showPluginMessageMenu;
+	o[u"commandPaletteEnabled"_q] = v.commandPaletteEnabled;
 	return o;
 }
 
@@ -462,6 +463,7 @@ State &S() {
 	v.whisperLanguage = o[u"whisperLanguage"_q].toString(u"auto"_q);
 	v.whisperUseGpu = o[u"whisperUseGpu"_q].toBool(true);
 	v.showPluginMessageMenu = o[u"showPluginMessageMenu"_q].toBool(false);
+	v.commandPaletteEnabled = o[u"commandPaletteEnabled"_q].toBool(false);
 	return v;
 }
 

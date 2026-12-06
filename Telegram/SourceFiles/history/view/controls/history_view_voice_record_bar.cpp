@@ -45,6 +45,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/tooltip.h"
 #include "xogram/appearance/appearance_settings.h"
 #include "xogram/voicemod/voicemod_engine.h"
+#include "xogram/voicemod/voicemod_studio.h"
 #include "ui/dynamic_image.h"
 #include "ui/painter.h"
 #include "ui/rect.h"
@@ -2511,27 +2512,171 @@ void VoiceRecordBar::updateTTLGeometry(
 }
 
 void VoiceRecordBar::updateTranscribeGeometry() {
-	if (!_transcribeButton) {
-		return;
-	}
 	const auto parent = parentWidget();
 	if (!parent) {
 		return;
 	}
 	const auto me = Ui::MapFrom(_outerContainer, parent, geometry());
-	const auto p = _transcribeShowAnimation.value(_transcribeShown ? 1. : 0.);
-	const auto btnW = _transcribeButton->width();
-	const auto btnH = _transcribeButton->height();
-	// iOS-style floating glass pill right above & beside the Send button
-	const auto targetX = rect::right(me) - _send->width() - btnW - 8;
-	const auto targetY = me.y() - btnH - 8;
-	const auto slideY = anim::interpolate(targetY + 14, targetY, p);
-	_transcribeButton->move(std::max(8, targetX), std::max(8, slideY));
+	const auto p = _transcribeShowAnimation.value((_transcribeShown || _fxShown) ? 1. : 0.);
+	int rightEdge = rect::right(me) - _send->width() - 8;
+	if (_transcribeButton && _transcribeShown) {
+		const auto btnW = _transcribeButton->width();
+		const auto btnH = _transcribeButton->height();
+		const auto targetX = rightEdge - btnW;
+		const auto targetY = me.y() - btnH - 8;
+		const auto slideY = anim::interpolate(targetY + 14, targetY, p);
+		_transcribeButton->move(std::max(8, targetX), std::max(8, slideY));
+		rightEdge = targetX - 6;
+	}
+	if (_fxButton && _fxShown) {
+		const auto btnW = _fxButton->width();
+		const auto btnH = _fxButton->height();
+		const auto targetX = rightEdge - btnW;
+		const auto targetY = me.y() - btnH - 8;
+		const auto slideY = anim::interpolate(targetY + 14, targetY, p);
+		_fxButton->move(std::max(8, targetX), std::max(8, slideY));
+	}
 }
 
 void VoiceRecordBar::setTranscribeButtonVisible(bool visible) {
+	const bool showFx = visible;
 	if (_recordingVideo) {
 		visible = false;
+	}
+	if (showFx && !_fxButton) {
+		class QuickFxPillButton final : public Ui::AbstractButton {
+		public:
+			QuickFxPillButton(
+				QWidget *parent,
+				Fn<bool()> isVideo,
+				Fn<void()> onOpenSettings)
+			: Ui::AbstractButton(parent)
+			, _isVideo(std::move(isVideo))
+			, _onOpenSettings(std::move(onOpenSettings)) {
+				resize(116, 34);
+				setCursor(style::cur_pointer);
+				setToolTip(u"Click: toggle Voice FX / Round Mask • Click ⚙ or Right-click: choose preset"_q);
+			}
+		protected:
+			void mousePressEvent(QMouseEvent *e) override {
+				if (e->button() == Qt::RightButton
+					|| (e->button() == Qt::LeftButton && e->position().x() >= width() - 28)) {
+					if (_onOpenSettings) {
+						_onOpenSettings();
+					}
+					e->accept();
+					return;
+				}
+				Ui::AbstractButton::mousePressEvent(e);
+			}
+			void paintEvent(QPaintEvent *) override {
+				const auto reveal = property("reveal").isValid()
+					? property("reveal").toDouble()
+					: 1.0;
+				if (reveal <= 0.01) {
+					return;
+				}
+				const bool vid = _isVideo && _isVideo();
+				const auto &vm = Xogram::VoiceMod::Current();
+				const bool active = vid
+					? Xogram::VoiceMod::HasActiveRoundFx()
+					: Xogram::VoiceMod::HasActiveVoiceFx();
+				QString label;
+				if (vid) {
+					label = active
+						? (u"🎭 "_q + vm.activeMask.name.left(8))
+						: u"🎭 Mask"_q;
+				} else {
+					label = active
+						? (u"🎙 "_q + vm.activeVoice.name.left(8))
+						: u"🎙 FX"_q;
+				}
+
+				const auto &appCfg = Xogram::Appearance::Current();
+				const auto &vcfg = appCfg.voiceUi;
+				const auto &pal = appCfg.palette;
+				const QColor accent = (vcfg.syncWithTheme && pal.enabled)
+					? pal.accent
+					: (vcfg.syncWithTheme ? st::windowBgActive->c : vcfg.customAccent);
+				const QColor surface = (vcfg.syncWithTheme && pal.enabled)
+					? pal.popupBg
+					: (vcfg.syncWithTheme ? st::windowBg->c : vcfg.customBg);
+				const QColor textCol = (vcfg.syncWithTheme && pal.enabled)
+					? pal.primaryText
+					: (vcfg.syncWithTheme ? st::windowFg->c : Qt::white);
+
+				Painter p(this);
+				p.setRenderHint(QPainter::Antialiasing, true);
+				p.setOpacity(std::clamp(reveal, 0.0, 1.0));
+				const auto r = QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5);
+				const double rad = std::clamp(double(vcfg.pillRadius), 6.0, r.height() / 2.0);
+				const bool hovered = isOver();
+
+				if (active) {
+					QColor fill = hovered ? accent.lighter(112) : accent;
+					fill.setAlpha(244);
+					p.setBrush(fill);
+					p.setPen(QPen(QColor(255, 255, 255, 180), 1.2));
+					p.drawRoundedRect(r, rad, rad);
+				} else {
+					QColor fill = surface;
+					fill.setAlpha(hovered ? 242 : 226);
+					p.setBrush(fill);
+					p.setPen(QPen(hovered
+						? accent
+						: QColor(accent.red(), accent.green(), accent.blue(), 150), 1.2));
+					p.drawRoundedRect(r, rad, rad);
+				}
+
+				const QColor fg = active ? QColor(Qt::white) : textCol;
+				auto f = font();
+				f.setPixelSize(11);
+				f.setWeight(QFont::DemiBold);
+				p.setFont(f);
+				p.setPen(fg);
+				p.drawText(
+					QRectF(r.left() + 8, r.top(), r.width() - 34, r.height()),
+					Qt::AlignVCenter | Qt::AlignLeft,
+					label);
+
+				// Subtle divider + gear zone on right 26px
+				const double divX = r.right() - 26;
+				p.setPen(QPen(QColor(fg.red(), fg.green(), fg.blue(), 75), 1.0));
+				p.drawLine(QPointF(divX, r.top() + 7), QPointF(divX, r.bottom() - 7));
+				p.setPen(fg);
+				p.drawText(
+					QRectF(divX, r.top(), 26, r.height()),
+					Qt::AlignCenter,
+					u"⚙"_q);
+			}
+		private:
+			Fn<bool()> _isVideo;
+			Fn<void()> _onOpenSettings;
+		};
+
+		auto fxBtn = std::make_unique<QuickFxPillButton>(
+			_outerContainer,
+			[=] { return _recordingVideo; },
+			[=] { Xogram::VoiceMod::ShowBox(_show, _recordingVideo ? 1 : 0); });
+		fxBtn->setClickedCallback([=] {
+			auto &vm = Xogram::VoiceMod::Current();
+			if (_recordingVideo) {
+				vm.roundEnabled = !vm.roundEnabled;
+				if (vm.roundEnabled && !Xogram::VoiceMod::HasActiveRoundFx()) {
+					Xogram::VoiceMod::SelectMaskPreset(u"neko"_q);
+					vm.roundEnabled = true;
+				}
+			} else {
+				vm.voiceEnabled = !vm.voiceEnabled;
+				if (vm.voiceEnabled && !Xogram::VoiceMod::HasActiveVoiceFx()) {
+					Xogram::VoiceMod::SelectVoicePreset(u"studio"_q);
+					vm.voiceEnabled = true;
+				}
+			}
+			Xogram::VoiceMod::Save();
+			if (_fxButton) _fxButton->update();
+		});
+		_fxButton = std::move(fxBtn);
 	}
 	if (visible && !_transcribeButton) {
 		class TranscribePillButton final : public Ui::AbstractButton {
@@ -2683,31 +2828,45 @@ void VoiceRecordBar::setTranscribeButtonVisible(bool visible) {
 		});
 		_transcribeButton = std::move(btn);
 	}
-	if (_transcribeShown == visible) {
+	if (_transcribeShown == visible && _fxShown == showFx) {
+		updateTranscribeGeometry();
 		if (visible && _transcribeButton) {
-			updateTranscribeGeometry();
 			_transcribeButton->raise();
+		}
+		if (showFx && _fxButton) {
+			_fxButton->update();
+			_fxButton->raise();
 		}
 		return;
 	}
 	_transcribeShown = visible;
-	if (!_transcribeButton) {
-		return;
-	}
-	if (visible) {
+	_fxShown = showFx;
+	if (visible && _transcribeButton) {
 		_transcribeButton->show();
 		_transcribeButton->raise();
 	}
-	const auto from = _transcribeShowAnimation.value(visible ? 0. : 1.);
-	const auto to = visible ? 1. : 0.;
+	if (showFx && _fxButton) {
+		_fxButton->show();
+		_fxButton->update();
+		_fxButton->raise();
+	}
+	const bool anyVisible = visible || showFx;
+	const auto from = _transcribeShowAnimation.value(anyVisible ? 0. : 1.);
+	const auto to = anyVisible ? 1. : 0.;
 	_transcribeShowAnimation.start([=](float64 v) {
+		updateTranscribeGeometry();
 		if (_transcribeButton) {
-			// Trigger repaint + slide
-			_transcribeButton->setProperty("reveal", v);
-			updateTranscribeGeometry();
+			_transcribeButton->setProperty("reveal", visible ? v : 0.0);
 			_transcribeButton->update();
 			if (!visible && v <= 0.01) {
 				_transcribeButton->hide();
+			}
+		}
+		if (_fxButton) {
+			_fxButton->setProperty("reveal", showFx ? v : 0.0);
+			_fxButton->update();
+			if (!showFx && v <= 0.01) {
+				_fxButton->hide();
 			}
 		}
 	}, from, to, st::universalDuration, anim::easeOutBack);
@@ -3353,6 +3512,9 @@ void VoiceRecordBar::hideFast() {
 	if (_transcribeButton) {
 		_transcribeButton->hide();
 	}
+	if (_fxButton) {
+		_fxButton->hide();
+	}
 	[[maybe_unused]] const auto s = takeTTLState();
 	_keyFilterInRecordingState = nullptr;
 }
@@ -3906,9 +4068,14 @@ void VoiceRecordBar::orderControls() {
 	stackUnder(_send.get());
 	_lock->raise();
 	_level->raise();
-	if (_transcribeButton && _transcribeShown) {
+	if ((_transcribeButton && _transcribeShown) || (_fxButton && _fxShown)) {
 		updateTranscribeGeometry();
-		_transcribeButton->raise();
+		if (_transcribeButton && _transcribeShown) {
+			_transcribeButton->raise();
+		}
+		if (_fxButton && _fxShown) {
+			_fxButton->raise();
+		}
 	}
 }
 
