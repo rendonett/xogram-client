@@ -191,6 +191,14 @@ void EnsureLoaded() {
 		eq.visualizer = VisualizerStyle(std::clamp(eo[u"visualizer"_q].toInt(0), 0, 4));
 		eq.playerSkin = eo[u"playerSkin"_q].toString(u"Theme Sync"_q);
 	}
+	st.settings.apiBaseUrl = o[u"apiBaseUrl"_q].toString().trimmed();
+	st.settings.apiKey = o[u"apiKey"_q].toString().trimmed();
+	st.settings.waveMood = o[u"waveMood"_q].toString(u"any"_q);
+	st.settings.waveLanguage = o[u"waveLanguage"_q].toString(u"any"_q);
+	for (const auto &cv : o[u"tgMusicChannels"_q].toArray()) {
+		const auto ch = cv.toString().trimmed();
+		if (!ch.isEmpty()) st.settings.tgMusicChannels << ch;
+	}
 }
 
 // ============================================================================
@@ -280,6 +288,10 @@ QString MusicCacheDir() {
 	return dir;
 }
 
+QString MusicStateDbPath() {
+	return MusicDir() + u"/music_state.db"_q;
+}
+
 QString ServiceToken(const QString &serviceId) {
 	const auto &svcs = Current().services;
 	for (const auto &s : svcs) {
@@ -327,6 +339,13 @@ void Save() {
 	eo[u"visualizer"_q] = int(s.eq.visualizer);
 	eo[u"playerSkin"_q] = s.eq.playerSkin;
 	root[u"eq"_q] = eo;
+	root[u"apiBaseUrl"_q] = s.apiBaseUrl;
+	root[u"apiKey"_q] = s.apiKey;
+	root[u"waveMood"_q] = s.waveMood;
+	root[u"waveLanguage"_q] = s.waveLanguage;
+	QJsonArray chArr;
+	for (const auto &ch : s.tgMusicChannels) chArr.push_back(ch);
+	root[u"tgMusicChannels"_q] = chArr;
 
 	QSaveFile f(ConfigPath());
 	if (f.open(QIODevice::WriteOnly)) {

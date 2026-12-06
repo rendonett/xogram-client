@@ -175,8 +175,14 @@ set(xogram_files
         xogram/voicemod/voicemod_engine.h
         xogram/voicemod/voicemod_studio.cpp
         xogram/voicemod/voicemod_studio.h
+        xogram/music/music_api_client.cpp
+        xogram/music/music_api_client.h
         xogram/music/music_engine.cpp
         xogram/music/music_engine.h
+        xogram/music/music_resolver.cpp
+        xogram/music/music_resolver.h
+        xogram/music/music_taste.cpp
+        xogram/music/music_taste.h
         xogram/music/music_window.cpp
         xogram/music/music_window.h
         xogram/editor/animation.cpp

@@ -91,12 +91,18 @@ struct MusicSettings {
 	std::vector<MusicPlaylist> playlists;
 	std::vector<ServiceConnection> services;
 	EqualizerConfig eq;
+	QString apiBaseUrl;          // e.g. https://<vps>/xogram-music (stored in local library.json only)
+	QString apiKey;              // X-Xogram-Api-Key (stored in local library.json only, NEVER in git)
+	QStringList tgMusicChannels; // User-configured Telegram music channels (@username) for MTProto resolver
+	QString waveMood = u"any"_q; // any | chill | energetic | focus | phonk | sad
+	QString waveLanguage = u"any"_q; // any | ru | foreign
 };
 
 void Init();
 [[nodiscard]] MusicSettings &Current();
 void Save();
 [[nodiscard]] QString MusicCacheDir();
+[[nodiscard]] QString MusicStateDbPath();
 [[nodiscard]] QString ServiceToken(const QString &serviceId);
 
 // Scans metadata (title, artist, album, duration) of a local audio file via libavformat.
