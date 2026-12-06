@@ -549,10 +549,22 @@ void Canvas::paintOverlays(QPainter &p) {
 	const auto &theme = CurrentTheme();
 	const auto rect = QRectF(_document->rect());
 
-	// Symmetry axes and perspective guides.
+	// Symmetry axes, Rule-of-Thirds composition grid, and perspective guides.
 	const auto &stroke = EditorExt::CurrentStroke();
+	const auto &grid = EditorExt::CurrentGrid();
 	p.save();
 	p.setClipRect(transform.mapRect(rect).toAlignedRect());
+	if (grid.thirds) {
+		auto gpen = QPen(QColor(255, 255, 255, 115), 1.0);
+		gpen.setStyle(Qt::DashLine);
+		p.setPen(gpen);
+		for (int i = 1; i <= 2; ++i) {
+			const double x = rect.left() + rect.width() * (i / 3.0);
+			const double y = rect.top() + rect.height() * (i / 3.0);
+			p.drawLine(transform.map(QPointF(x, rect.top())), transform.map(QPointF(x, rect.bottom())));
+			p.drawLine(transform.map(QPointF(rect.left(), y)), transform.map(QPointF(rect.right(), y)));
+		}
+	}
 	if (stroke.symmetry != EditorExt::StrokeSettings::Symmetry::Off) {
 		auto pen = QPen(QColor(0xb0, 0x6a, 0xff, 160), 1.);
 		pen.setStyle(Qt::DashDotLine);

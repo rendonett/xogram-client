@@ -73,8 +73,8 @@ struct StrokeSettings {
 		Radial, // N copies around the center
 		Kaleido, // N mirrored pairs around the center
 	};
-	Stabilizer stabilizer = Stabilizer::Off;
-	int strength = 40; // 0..100
+	Stabilizer stabilizer = Stabilizer::Smooth;
+	int strength = 32; // 0..100
 	Symmetry symmetry = Symmetry::Off;
 	int rays = 6; // 2..24
 

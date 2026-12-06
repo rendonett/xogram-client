@@ -110,6 +110,13 @@ struct Clip {
 	double fadeInSec = 0.0;
 	double fadeOutSec = 0.0;
 
+	// Motion Keyframes (smoothstep Start -> End animation)
+	bool animateMotion = false;
+	double endScalePct = 118.0;
+	double endPosX = 0.0;
+	double endPosY = 0.0;
+	double endRotateDeg = 0.0;
+
 	// Real decoded PCM peaks (0..1) for timeline waveform
 	std::vector<float> peaks;
 	// Filmstrip preview thumbnails rendered inside V1 clip bar
@@ -118,6 +125,19 @@ struct Clip {
 	[[nodiscard]] double outputDuration() const {
 		return std::max(0.2, (trimEnd - trimStart) / std::max(0.25, speed));
 	}
+};
+
+struct OverlayItem {
+	QString path;
+	QString label;
+	QImage image;
+	double startSec = 0.0;
+	double durationSec = 3.0;
+	double posX = 0.0;       // -100..+100 (% of canvas)
+	double posY = 0.0;       // -100..+100 (% of canvas)
+	double scalePct = 36.0;  // 5..250%
+	double rotateDeg = 0.0;  // -180..+180
+	double opacityPct = 100.0;
 };
 
 struct Marker {
@@ -187,8 +207,10 @@ struct Project {
 	int bgFillMode = 0;    // 0=Black, 1=Blurred BG, 2=Dark Slate
 
 	std::vector<Clip> clips;
+	std::vector<OverlayItem> overlays;
 	std::vector<Marker> markers;
 	int selectedClip = -1;
+	int selectedOverlay = -1;
 	double playhead = 0.0;
 
 	// Transitions & global transform
@@ -801,12 +823,24 @@ void DrawClipIntoCanvas(
 
 	p.save();
 	p.setOpacity(op);
+	double curPosX = clip.posX;
+	double curPosY = clip.posY;
+	double curScale = clip.scalePct;
+	double curRot = clip.rotateDeg;
+	if (clip.animateMotion && dur > 0.05) {
+		const double lin = std::clamp(localTimeInClip / dur, 0.0, 1.0);
+		const double u = lin * lin * (3.0 - 2.0 * lin); // Smoothstep ease-in-out
+		curPosX = clip.posX + (clip.endPosX - clip.posX) * u;
+		curPosY = clip.posY + (clip.endPosY - clip.posY) * u;
+		curScale = clip.scalePct + (clip.endScalePct - clip.scalePct) * u;
+		curRot = clip.rotateDeg + (clip.endRotateDeg - clip.rotateDeg) * u;
+	}
 	p.translate(
-		canvasRect.center().x() + (clip.posX / 100.0) * canvasRect.width(),
-		canvasRect.center().y() + (clip.posY / 100.0) * canvasRect.height());
+		canvasRect.center().x() + (curPosX / 100.0) * canvasRect.width(),
+		canvasRect.center().y() + (curPosY / 100.0) * canvasRect.height());
 
-	double rot = clip.rotateDeg;
-	double sx = clip.scalePct / 100.0;
+	double rot = curRot;
+	double sx = curScale / 100.0;
 	double sy = sx;
 	if (proj.transformMode == 1) sx = -sx;
 	else if (proj.transformMode == 2) rot += 90.0;
@@ -948,6 +982,29 @@ void DrawClipIntoCanvas(
 
 	// Apply live Color Grading + Overdrive FX
 	ApplyLiveFxToImage(canvas, proj, int(timelineSec * 30.0));
+
+	// Draw V2 Image / Sticker / Meme Overlays on top
+	if (!proj.overlays.empty()) {
+		QPainter op(&canvas);
+		op.setRenderHint(QPainter::Antialiasing, true);
+		op.setRenderHint(QPainter::SmoothPixmapTransform, true);
+		for (const auto &ov : proj.overlays) {
+			if (ov.image.isNull()) continue;
+			if (timelineSec < ov.startSec || timelineSec > ov.startSec + ov.durationSec) continue;
+			const double alpha = std::clamp(ov.opacityPct / 100.0, 0.0, 1.0);
+			if (alpha <= 0.005) continue;
+			op.save();
+			op.setOpacity(alpha);
+			op.translate(
+				outW * 0.5 + (ov.posX / 100.0) * outW,
+				outH * 0.5 + (ov.posY / 100.0) * outH);
+			op.rotate(ov.rotateDeg);
+			const double targetSide = std::min(outW, outH) * (std::clamp(ov.scalePct, 5.0, 250.0) / 100.0);
+			const QSizeF sz = QSizeF(ov.image.size()).scaled(QSizeF(targetSide, targetSide), Qt::KeepAspectRatio);
+			op.drawImage(QRectF(-sz.width() * 0.5, -sz.height() * 0.5, sz.width(), sz.height()), ov.image);
+			op.restore();
+		}
+	}
 
 	// Draw Titles Overlay on top
 	if (proj.titlePosition > 0 && !proj.titleText.trimmed().isEmpty()) {
@@ -1207,7 +1264,7 @@ void ApplyInProcessAudioFx(std::vector<float> &interleavedStereo, AudioPreset pr
 	return wav;
 }
 
-void SendExportedFileToFriend(const QString &filePath, bool asRound, bool asSticker) {
+void SendExportedFileToFriend(const QString &filePath, bool asRound, bool asSticker, double durationSec) {
 	const auto window = Core::App().activePrimaryWindow();
 	const auto controller = window ? window->sessionController() : nullptr;
 	if (!controller || filePath.isEmpty() || !QFileInfo::exists(filePath)) {
@@ -1221,6 +1278,24 @@ void SendExportedFileToFriend(const QString &filePath, bool asRound, bool asStic
 			return false;
 		}
 		const auto session = &thread->session();
+		if (asRound) {
+			QFile f(filePath);
+			if (!f.open(QIODevice::ReadOnly)) {
+				strong->showToast(u"Could not read rendered round video."_q);
+				return true;
+			}
+			const QByteArray bytes = f.readAll();
+			const crl::time durMs = crl::time(std::max(1000.0, std::round(durationSec * 1000.0)));
+			session->api().sendVoiceMessage(
+				bytes,
+				VoiceWaveform(),
+				durMs,
+				/*round=*/true,
+				nullptr,
+				Api::SendAction(thread, Api::SendOptions()));
+			strong->showToast(u"Round video note sent!"_q);
+			return true;
+		}
 		auto list = Storage::PrepareMediaList(
 			QStringList{ filePath },
 			st::sendMediaPreviewSize,
@@ -1235,9 +1310,7 @@ void SendExportedFileToFriend(const QString &filePath, bool asRound, bool asStic
 			mediaType,
 			nullptr,
 			Api::SendAction(thread, Api::SendOptions()));
-		strong->showToast(asRound
-			? u"Sent video to chat (enable Round mode in Send Files for circular video)."_q
-			: u"Video sent!"_q);
+		strong->showToast(u"Video sent!"_q);
 		return true;
 	});
 }
@@ -1653,6 +1726,14 @@ public:
 		update();
 	}
 
+	void setSnapEnabled(bool on) {
+		_snapEnabled = on;
+		if (!on) {
+			_snapGuideTime = -1.0;
+		}
+		update();
+	}
+
 	[[nodiscard]] double zoom() const { return _pxPerSec; }
 
 	void fitToWindow() {
@@ -1665,11 +1746,12 @@ public:
 
 protected:
 	static constexpr int kHeaderW = 156;
-	static constexpr int kRulerH = 28;
-	static constexpr int kV1H = 56;
-	static constexpr int kT1H = 30;
-	static constexpr int kA1H = 44;
-	static constexpr int kA2H = 40;
+	static constexpr int kRulerH = 26;
+	static constexpr int kV2H = 30;
+	static constexpr int kV1H = 54;
+	static constexpr int kT1H = 28;
+	static constexpr int kA1H = 42;
+	static constexpr int kA2H = 38;
 
 	[[nodiscard]] double xToTime(int x) const {
 		return std::max(0.0, _scrollSec + double(x - kHeaderW) / _pxPerSec);
@@ -1677,6 +1759,69 @@ protected:
 
 	[[nodiscard]] int timeToX(double t) const {
 		return kHeaderW + int(std::round((t - _scrollSec) * _pxPerSec));
+	}
+
+	// Magnetic snap to playhead, clip boundaries, overlay edges, and markers.
+	[[nodiscard]] double snapTime(double rawSec, bool altHeld, bool includePlayhead) {
+		_snapGuideTime = -1.0;
+		if (!_snapEnabled || altHeld) {
+			return std::max(0.0, rawSec);
+		}
+		const double thresh = 9.0 / std::max(18.0, _pxPerSec);
+		double best = rawSec;
+		double bestDist = thresh;
+		auto tryTarget = [&](double t) {
+			const double d = std::abs(rawSec - t);
+			if (d < bestDist) {
+				bestDist = d;
+				best = t;
+				_snapGuideTime = t;
+			}
+		};
+		tryTarget(0.0);
+		if (includePlayhead) {
+			tryTarget(_proj->playhead);
+		}
+		const bool useTrans = (_proj->clips.size() > 1 && _proj->transition != TransitionKind::Cut);
+		double acc = 0.0;
+		for (int i = 0; i < int(_proj->clips.size()); ++i) {
+			const double d = _proj->clips[i].outputDuration();
+			const double ov = (i > 0 && useTrans) ? std::min(_proj->transitionDur, std::min(acc * 0.45, d * 0.45)) : 0.0;
+			const double st = std::max(0.0, acc - ov);
+			tryTarget(st);
+			tryTarget(st + d);
+			acc = st + d;
+		}
+		for (const auto &m : _proj->markers) {
+			tryTarget(m.time);
+		}
+		for (const auto &o : _proj->overlays) {
+			tryTarget(o.startSec);
+			tryTarget(o.startSec + o.durationSec);
+		}
+		return std::max(0.0, best);
+	}
+
+	struct HitOverlay {
+		int index = -1;
+		bool nearRight = false;
+	};
+
+	[[nodiscard]] HitOverlay hitTestOverlay(QPoint pt) const {
+		HitOverlay h;
+		if (pt.x() < kHeaderW || pt.y() < kRulerH || pt.y() > kRulerH + kV2H) return h;
+		for (int i = int(_proj->overlays.size()) - 1; i >= 0; --i) {
+			const auto &ov = _proj->overlays[i];
+			const int x0 = timeToX(ov.startSec);
+			const int x1 = timeToX(ov.startSec + ov.durationSec);
+			const QRect r(x0, kRulerH + 3, std::max(14, x1 - x0), kV2H - 6);
+			if (r.contains(pt)) {
+				h.index = i;
+				h.nearRight = (r.right() - pt.x() <= 7) && r.width() >= 20;
+				return h;
+			}
+		}
+		return h;
 	}
 
 	struct HitClip {
@@ -1690,7 +1835,8 @@ protected:
 
 	[[nodiscard]] HitClip hitTestClip(QPoint pt) const {
 		HitClip h;
-		if (pt.x() < kHeaderW || pt.y() < kRulerH || pt.y() > kRulerH + kV1H) return h;
+		const int yV1 = kRulerH + kV2H;
+		if (pt.x() < kHeaderW || pt.y() < yV1 || pt.y() > yV1 + kV1H) return h;
 		const bool useTrans = (_proj->clips.size() > 1 && _proj->transition != TransitionKind::Cut);
 		double acc = 0.0;
 		for (int i = 0; i < int(_proj->clips.size()); ++i) {
@@ -1699,7 +1845,7 @@ protected:
 			const double st = std::max(0.0, acc - overlap);
 			const int x0 = timeToX(st);
 			const int x1 = timeToX(st + d);
-			const QRect r(x0, kRulerH + 4, std::max(8, x1 - x0 - 2), kV1H - 8);
+			const QRect r(x0, yV1 + 4, std::max(8, x1 - x0 - 2), kV1H - 8);
 			if (r.contains(pt)) {
 				h.index = i;
 				h.clipStart = st;
@@ -1719,19 +1865,21 @@ protected:
 		p.setRenderHint(QPainter::Antialiasing, true);
 		p.fillRect(rect(), QColor(0x16, 0x16, 0x19));
 
-		const int yV1 = kRulerH;
+		const int yV2 = kRulerH;
+		const int yV1 = yV2 + kV2H;
 		const int yT1 = yV1 + kV1H;
 		const int yA1 = yT1 + kT1H;
 		const int yA2 = yA1 + kA1H;
 		const int trackAreaW = std::max(0, width() - kHeaderW);
 
+		p.fillRect(kHeaderW, yV2, trackAreaW, kV2H, QColor(0x17, 0x17, 0x1c));
 		p.fillRect(kHeaderW, yV1, trackAreaW, kV1H, QColor(0x1a, 0x1a, 0x1e));
 		p.fillRect(kHeaderW, yT1, trackAreaW, kT1H, QColor(0x17, 0x17, 0x1b));
 		p.fillRect(kHeaderW, yA1, trackAreaW, kA1H, QColor(0x1a, 0x1a, 0x1e));
 		p.fillRect(kHeaderW, yA2, trackAreaW, kA2H, QColor(0x17, 0x17, 0x1b));
 
 		p.setPen(QColor(0x28, 0x28, 0x30));
-		for (int y : { yV1, yT1, yA1, yA2, yA2 + kA2H }) p.drawLine(0, y, width(), y);
+		for (int y : { yV2, yV1, yT1, yA1, yA2, yA2 + kA2H }) p.drawLine(0, y, width(), y);
 
 		// Ruler
 		p.fillRect(0, 0, width(), kRulerH, QColor(0x22, 0x22, 0x27));
@@ -1765,9 +1913,30 @@ protected:
 			p.drawLine(mx, 16, mx, height());
 		}
 
-		// Clips on V1 + Real PCM Waveforms on A1
+		// Clips on V1 + Real PCM Waveforms on A1 + V2 Overlays
 		p.save();
 		p.setClipRect(kHeaderW, kRulerH, trackAreaW, height() - kRulerH);
+
+		// V2 Image / Sticker Overlays
+		for (int i = 0; i < int(_proj->overlays.size()); ++i) {
+			const auto &ov = _proj->overlays[i];
+			const int ox0 = timeToX(ov.startSec);
+			const int ox1 = timeToX(ov.startSec + ov.durationSec);
+			const QRect orRect(ox0, yV2 + 3, std::max(14, ox1 - ox0 - 1), kV2H - 6);
+			const bool selOv = (i == _proj->selectedOverlay);
+			p.setPen(QPen(selOv ? QColor(0xc0, 0x84, 0xfc) : QColor(0x6d, 0x3e, 0xa8), selOv ? 1.8 : 1.0));
+			p.setBrush(selOv ? QColor(0x6c, 0x3b, 0xb8) : QColor(0x4b, 0x2c, 0x7c));
+			p.drawRoundedRect(orRect, 4, 4);
+			if (!ov.image.isNull() && orRect.width() > 28) {
+				const QRect thumbR(orRect.left() + 3, orRect.top() + 2, orRect.height() - 4, orRect.height() - 4);
+				p.drawImage(thumbR, ov.image);
+			}
+			p.setPen(Qt::white);
+			auto of = font(); of.setPixelSize(10); of.setBold(selOv); p.setFont(of);
+			p.drawText(orRect.adjusted(orRect.width() > 28 ? (orRect.height() + 4) : 4, 0, -5, 0),
+				Qt::AlignVCenter | Qt::AlignLeft,
+				QFontMetrics(of).elidedText(u"✦ "_q + ov.label, Qt::ElideRight, std::max(8, orRect.width() - 28)));
+		}
 		const bool useTrans = (_proj->clips.size() > 1 && _proj->transition != TransitionKind::Cut);
 		double acc = 0.0;
 		for (int i = 0; i < int(_proj->clips.size()); ++i) {
@@ -1925,10 +2094,20 @@ protected:
 				p.drawText(QRect(kHeaderW - 34, y, 28, h), Qt::AlignCenter, extra);
 			}
 		};
+		drawHdr(yV2, kV2H, u"V2"_q, u"Overlays / PiP"_q, QColor(0x6d, 0x3e, 0xa8));
 		drawHdr(yV1, kV1H, u"V1"_q, u"Video"_q, QColor(0x3a, 0x62, 0x9e), u"👁"_q);
 		drawHdr(yT1, kT1H, u"T1"_q, u"Titles / FX"_q, QColor(0x88, 0x3e, 0x47));
 		drawHdr(yA1, kA1H, u"A1"_q, u"Clip Audio"_q, QColor(0x25, 0x5c, 0x4d), _proj->muteClipAudio ? u"M"_q : u"🔊"_q, _proj->muteClipAudio);
 		drawHdr(yA2, kA2H, u"A2"_q, _proj->bgmPath.isEmpty() ? u"+ Music/SFX"_q : u"BGM / SFX"_q, QColor(0x4e, 0x3f, 0x82), _proj->muteBgm ? u"M"_q : u"+"_q, _proj->muteBgm);
+
+		// Magnetic Snap Vertical Guide Line
+		if (_snapGuideTime >= 0.0) {
+			const int sx = timeToX(_snapGuideTime);
+			if (sx >= kHeaderW && sx <= width()) {
+				p.setPen(QPen(QColor(0xff, 0xd4, 0x3b, 225), 1.4, Qt::DashLine));
+				p.drawLine(sx, kRulerH, sx, height());
+			}
+		}
 
 		p.setPen(QColor(0x52, 0xa8, 0xff));
 		auto tf = font(); tf.setFamily(u"monospace"_q); tf.setBold(true); tf.setPixelSize(11); p.setFont(tf);
@@ -1950,9 +2129,11 @@ protected:
 	void mousePressEvent(QMouseEvent *e) override {
 		if (e->button() != Qt::LeftButton) return;
 		const auto pt = e->pos();
-		const int yV1 = kRulerH;
+		const int yV2 = kRulerH;
+		const int yV1 = yV2 + kV2H;
 		const int yA1 = yV1 + kV1H + kT1H;
 		const int yA2 = yA1 + kA1H;
+		const bool altHeld = bool(e->modifiers() & Qt::AltModifier);
 
 		if (pt.x() < kHeaderW) {
 			if (pt.y() >= yA1 && pt.y() < yA2) {
@@ -1975,19 +2156,39 @@ protected:
 
 		if (pt.y() < kRulerH) {
 			_dragMode = DragMode::Scrub;
-			_proj->playhead = std::clamp(xToTime(pt.x()), 0.0, std::max(0.0, _proj->totalDuration()));
+			_proj->playhead = std::clamp(snapTime(xToTime(pt.x()), altHeld, false), 0.0, std::max(0.0, _proj->totalDuration()));
 			update();
 			if (_onPlayhead) _onPlayhead();
+			return;
+		}
+
+		// Hit test V2 Overlay first
+		const auto ovHit = hitTestOverlay(pt);
+		if (ovHit.index >= 0) {
+			_proj->selectedOverlay = ovHit.index;
+			if (_onBeforeMutate) _onBeforeMutate();
+			_dragClipIdx = ovHit.index;
+			_dragStartX = pt.x();
+			if (ovHit.nearRight) {
+				_dragMode = DragMode::ResizeOverlay;
+				_dragOrigVal = _proj->overlays[ovHit.index].durationSec;
+			} else {
+				_dragMode = DragMode::MoveOverlay;
+				_dragOrigVal = _proj->overlays[ovHit.index].startSec;
+			}
+			update();
+			if (_onClipChanged) _onClipChanged();
 			return;
 		}
 
 		const auto hit = hitTestClip(pt);
 		if (hit.index >= 0) {
 			if (_tool == TimelineTool::Razor) {
-				const double clickTime = xToTime(pt.x());
+				const double clickTime = snapTime(xToTime(pt.x()), altHeld, true);
 				const auto &c = _proj->clips[hit.index];
 				const double splitSrc = c.trimStart + (clickTime - hit.clipStart) * c.speed;
 				if (_onRazorSlice) _onRazorSlice(hit.index, splitSrc);
+				_snapGuideTime = -1.0;
 				return;
 			}
 			_proj->selectedClip = hit.index;
@@ -2012,7 +2213,7 @@ protected:
 				_dragOrigVal = _proj->clips[hit.index].trimEnd;
 			} else {
 				_dragMode = DragMode::Scrub;
-				_proj->playhead = std::clamp(xToTime(pt.x()), 0.0, std::max(0.0, _proj->totalDuration()));
+				_proj->playhead = std::clamp(snapTime(xToTime(pt.x()), altHeld, false), 0.0, std::max(0.0, _proj->totalDuration()));
 			}
 			update();
 			if (_onClipChanged) _onClipChanged();
@@ -2021,17 +2222,32 @@ protected:
 		}
 
 		_dragMode = DragMode::Scrub;
-		_proj->playhead = std::clamp(xToTime(pt.x()), 0.0, std::max(0.0, _proj->totalDuration()));
+		_proj->playhead = std::clamp(snapTime(xToTime(pt.x()), altHeld, false), 0.0, std::max(0.0, _proj->totalDuration()));
 		update();
 		if (_onPlayhead) _onPlayhead();
 	}
 
 	void mouseMoveEvent(QMouseEvent *e) override {
 		_hoverPos = e->pos();
+		const bool altHeld = bool(e->modifiers() & Qt::AltModifier);
 		if (_dragMode == DragMode::Scrub) {
-			_proj->playhead = std::clamp(xToTime(e->pos().x()), 0.0, std::max(0.0, _proj->totalDuration()));
+			_proj->playhead = std::clamp(snapTime(xToTime(e->pos().x()), altHeld, false), 0.0, std::max(0.0, _proj->totalDuration()));
 			update();
 			if (_onPlayhead) _onPlayhead();
+			return;
+		}
+		if ((_dragMode == DragMode::MoveOverlay || _dragMode == DragMode::ResizeOverlay)
+			&& _dragClipIdx >= 0 && _dragClipIdx < int(_proj->overlays.size())) {
+			auto &ov = _proj->overlays[_dragClipIdx];
+			const double dt = double(e->pos().x() - _dragStartX) / _pxPerSec;
+			if (_dragMode == DragMode::MoveOverlay) {
+				ov.startSec = snapTime(std::max(0.0, _dragOrigVal + dt), altHeld, true);
+			} else {
+				const double endT = snapTime(std::max(ov.startSec + 0.2, ov.startSec + _dragOrigVal + dt), altHeld, true);
+				ov.durationSec = std::max(0.2, endT - ov.startSec);
+			}
+			update();
+			if (_onClipChanged) _onClipChanged();
 			return;
 		}
 		if (_dragClipIdx >= 0 && _dragClipIdx < int(_proj->clips.size())) {
@@ -2062,14 +2278,23 @@ protected:
 		} else if (_tool == TimelineTool::RateStretch) {
 			setCursor(Qt::SizeHorCursor);
 		} else {
-			const auto hit = hitTestClip(e->pos());
-			setCursor((hit.nearLeft || hit.nearRight) ? Qt::SizeHorCursor : Qt::ArrowCursor);
+			const auto ovHit = hitTestOverlay(e->pos());
+			if (ovHit.index >= 0) {
+				setCursor(ovHit.nearRight ? Qt::SizeHorCursor : Qt::OpenHandCursor);
+			} else {
+				const auto hit = hitTestClip(e->pos());
+				setCursor((hit.nearLeft || hit.nearRight) ? Qt::SizeHorCursor : Qt::ArrowCursor);
+			}
 		}
 	}
 
 	void mouseReleaseEvent(QMouseEvent *) override {
 		_dragMode = DragMode::None;
 		_dragClipIdx = -1;
+		if (_snapGuideTime >= 0.0) {
+			_snapGuideTime = -1.0;
+			update();
+		}
 	}
 
 	void wheelEvent(QWheelEvent *e) override {
@@ -2084,7 +2309,7 @@ protected:
 	}
 
 private:
-	enum class DragMode { None, Scrub, TrimLeft, TrimRight, RateStretch };
+	enum class DragMode { None, Scrub, TrimLeft, TrimRight, RateStretch, MoveOverlay, ResizeOverlay };
 	Project *_proj = nullptr;
 	Fn<void()> _onBeforeMutate;
 	Fn<void()> _onPlayhead;
@@ -2092,6 +2317,8 @@ private:
 	Fn<void(int, double)> _onRazorSlice;
 	Fn<void()> _onAddBgm;
 	TimelineTool _tool = TimelineTool::Select;
+	bool _snapEnabled = true;
+	double _snapGuideTime = -1.0;
 	double _pxPerSec = 60.0;
 	double _scrollSec = 0.0;
 	DragMode _dragMode = DragMode::None;
@@ -2216,6 +2443,7 @@ private:
 			tb->addWidget(b);
 		};
 		addTopBtn(u"+ Media"_q, u"Import video clips"_q, [=] { pickAndAddVideos(); });
+		addTopBtn(u"+ Overlay"_q, u"Add PNG / Sticker / Meme overlay on V2 track"_q, [=] { pickAndAddOverlay(); });
 		addTopBtn(u"+ Audio"_q, u"Import BGM / SFX track"_q, [=] { pickBgmAudio(); });
 		addTopBtn(u"↶"_q, u"Undo (Ctrl+Z)"_q, [=] { undo(); });
 		addTopBtn(u"↷"_q, u"Redo (Ctrl+Shift+Z)"_q, [=] { redo(); });
@@ -2421,6 +2649,12 @@ private:
 		connect(_razorBtn, &QPushButton::clicked, this, [=] { setTool(TimelineTool::Razor); }); tbl->addWidget(_razorBtn);
 		_rateBtn = new QPushButton(u"⏱ Stretch (R)"_q, tlBar); _rateBtn->setCheckable(true);
 		connect(_rateBtn, &QPushButton::clicked, this, [=] { setTool(TimelineTool::RateStretch); }); tbl->addWidget(_rateBtn);
+		auto *snapToggle = new QPushButton(u"🧲 Snap"_q, tlBar);
+		snapToggle->setCheckable(true);
+		snapToggle->setChecked(true);
+		snapToggle->setToolTip(u"Magnetic snap to playhead, clip cuts & markers (hold Alt to bypass)"_q);
+		connect(snapToggle, &QPushButton::toggled, this, [=](bool on) { _timeline->setSnapEnabled(on); });
+		tbl->addWidget(snapToggle);
 
 		auto mkTlBtn = [&](const QString &t, Fn<void()> cb) {
 			auto *b = new QPushButton(t, tlBar);
@@ -2547,6 +2781,66 @@ private:
 		_rotSpin = mkT(3, u"Rotation"_q, -180.0, 180.0, 5.0, u"°"_q, [=](double v) { if (_proj.selectedClip >= 0) _proj.clips[_proj.selectedClip].rotateDeg = v; });
 		_opSpin = mkT(4, u"Opacity"_q, 0.0, 100.0, 5.0, u"%"_q, [=](double v) { if (_proj.selectedClip >= 0) _proj.clips[_proj.selectedClip].opacityPct = v; });
 		lay->addLayout(tg);
+
+		// Motion Keyframes (smoothstep Start -> End Ken Burns / Zoom / Pan)
+		_animMotionCheck = new QCheckBox(u"Animate Motion (Start → End Keyframe)"_q, pg);
+		connect(_animMotionCheck, &QCheckBox::toggled, this, [=](bool on) {
+			if (!_updatingUi && _proj.selectedClip >= 0) {
+				_proj.clips[_proj.selectedClip].animateMotion = on;
+				refreshMonitorFrame();
+			}
+		});
+		lay->addWidget(_animMotionCheck);
+		auto *kg = new QGridLayout();
+		auto mkK = [&](int row, const QString &lbl, double lo, double hi, double step, const QString &suf, Fn<void(double)> cb) {
+			kg->addWidget(new QLabel(lbl, pg), row, 0);
+			auto *sp = new QDoubleSpinBox(pg);
+			sp->setRange(lo, hi); sp->setSingleStep(step); sp->setDecimals(1); sp->setSuffix(suf);
+			connect(sp, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [=](double v) {
+				if (!_updatingUi) { cb(v); refreshMonitorFrame(); }
+			});
+			kg->addWidget(sp, row, 1);
+			return sp;
+		};
+		_endScaleSpin = mkK(0, u"End Scale"_q, 10.0, 300.0, 5.0, u"%"_q, [=](double v) { if (_proj.selectedClip >= 0) _proj.clips[_proj.selectedClip].endScalePct = v; });
+		_endPosXSpin = mkK(1, u"End Pos X"_q, -100.0, 100.0, 2.0, u"%"_q, [=](double v) { if (_proj.selectedClip >= 0) _proj.clips[_proj.selectedClip].endPosX = v; });
+		_endPosYSpin = mkK(2, u"End Pos Y"_q, -100.0, 100.0, 2.0, u"%"_q, [=](double v) { if (_proj.selectedClip >= 0) _proj.clips[_proj.selectedClip].endPosY = v; });
+		_endRotSpin = mkK(3, u"End Rotate"_q, -180.0, 180.0, 5.0, u"°"_q, [=](double v) { if (_proj.selectedClip >= 0) _proj.clips[_proj.selectedClip].endRotateDeg = v; });
+		lay->addLayout(kg);
+
+		// V2 Overlay (Sticker / PNG / PiP) Inspector
+		auto *hOv = new QLabel(u"V2 OVERLAY (PNG / STICKER)"_q, pg); hOv->setObjectName(u"PanelTitle"_q); lay->addWidget(hOv);
+		_ovInfoLbl = new QLabel(u"Click + Overlay or select on V2 track"_q, pg); _ovInfoLbl->setObjectName(u"Muted"_q); lay->addWidget(_ovInfoLbl);
+		auto *og = new QGridLayout();
+		auto mkOv = [&](int row, const QString &lbl, double lo, double hi, double step, const QString &suf, Fn<void(double)> cb) {
+			og->addWidget(new QLabel(lbl, pg), row, 0);
+			auto *sp = new QDoubleSpinBox(pg);
+			sp->setRange(lo, hi); sp->setSingleStep(step); sp->setDecimals(1); sp->setSuffix(suf);
+			connect(sp, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [=](double v) {
+				if (!_updatingUi && _proj.selectedOverlay >= 0 && _proj.selectedOverlay < int(_proj.overlays.size())) {
+					cb(v);
+					_timeline->update();
+					refreshMonitorFrame();
+				}
+			});
+			og->addWidget(sp, row, 1);
+			return sp;
+		};
+		_ovScaleSpin = mkOv(0, u"Ov Scale"_q, 5.0, 250.0, 5.0, u"%"_q, [=](double v) { _proj.overlays[_proj.selectedOverlay].scalePct = v; });
+		_ovPosXSpin = mkOv(1, u"Ov Pos X"_q, -100.0, 100.0, 2.0, u"%"_q, [=](double v) { _proj.overlays[_proj.selectedOverlay].posX = v; });
+		_ovPosYSpin = mkOv(2, u"Ov Pos Y"_q, -100.0, 100.0, 2.0, u"%"_q, [=](double v) { _proj.overlays[_proj.selectedOverlay].posY = v; });
+		_ovOpSpin = mkOv(3, u"Ov Opacity"_q, 0.0, 100.0, 5.0, u"%"_q, [=](double v) { _proj.overlays[_proj.selectedOverlay].opacityPct = v; });
+		lay->addLayout(og);
+		auto *ovDelBtn = new QPushButton(u"🗑 Delete Selected Overlay"_q, pg);
+		connect(ovDelBtn, &QPushButton::clicked, this, [=] {
+			if (_proj.selectedOverlay >= 0 && _proj.selectedOverlay < int(_proj.overlays.size())) {
+				pushUndo();
+				_proj.overlays.erase(_proj.overlays.begin() + _proj.selectedOverlay);
+				_proj.selectedOverlay = _proj.overlays.empty() ? -1 : std::min(_proj.selectedOverlay, int(_proj.overlays.size()) - 1);
+				syncAllUi();
+			}
+		});
+		lay->addWidget(ovDelBtn);
 
 		auto *h3 = new QLabel(u"TRANSITION & TITLES"_q, pg); h3->setObjectName(u"PanelTitle"_q); lay->addWidget(h3);
 		_transCombo = new QComboBox(pg);
@@ -2857,6 +3151,27 @@ private:
 		for (const auto &f : files) addVideoPath(f);
 	}
 
+	void pickAndAddOverlay() {
+		const auto f = QFileDialog::getOpenFileName(this, u"Add Image / Sticker Overlay (V2)"_q, QString(),
+			u"Images (*.png *.webp *.jpg *.jpeg *.gif);;All Files (*)"_q);
+		if (f.isEmpty()) return;
+		QImage img(f);
+		if (img.isNull()) {
+			QMessageBox::warning(this, u"xogram Motion"_q, u"Could not load overlay image."_q);
+			return;
+		}
+		pushUndo();
+		OverlayItem ov;
+		ov.path = f;
+		ov.label = QFileInfo(f).fileName();
+		ov.image = img.convertToFormat(QImage::Format_RGBA8888);
+		ov.startSec = _proj.playhead;
+		ov.durationSec = std::clamp(std::max(2.0, _proj.totalDuration() - _proj.playhead), 1.5, 6.0);
+		_proj.overlays.push_back(std::move(ov));
+		_proj.selectedOverlay = int(_proj.overlays.size()) - 1;
+		syncAllUi();
+	}
+
 	void pickBgmAudio() {
 		const auto f = QFileDialog::getOpenFileName(this, u"Import Audio / Music / SFX"_q, QString(),
 			u"Audio (*.mp3 *.wav *.ogg *.flac *.m4a *.opus);;All Files (*)"_q);
@@ -3012,9 +3327,10 @@ private:
 	void syncInspector() {
 		_updatingUi = true;
 		const bool hasSel = (_proj.selectedClip >= 0 && _proj.selectedClip < int(_proj.clips.size()));
-		for (auto *w : { _trimInSpin, _trimOutSpin, _speedSpin, _fadeInSpin, _fadeOutSpin, _scaleSpin, _posXSpin, _posYSpin, _rotSpin, _opSpin }) {
+		for (auto *w : { _trimInSpin, _trimOutSpin, _speedSpin, _fadeInSpin, _fadeOutSpin, _scaleSpin, _posXSpin, _posYSpin, _rotSpin, _opSpin, _endScaleSpin, _endPosXSpin, _endPosYSpin, _endRotSpin }) {
 			w->setEnabled(hasSel);
 		}
+		_animMotionCheck->setEnabled(hasSel);
 		if (hasSel) {
 			const auto &c = _proj.clips[_proj.selectedClip];
 			_clipInfoLbl->setText(u"%1  (%2×%3 @ %4fps)"_q.arg(c.label).arg(c.width).arg(c.height).arg(int(std::round(c.sourceFps))));
@@ -3030,8 +3346,32 @@ private:
 			_posYSpin->setValue(c.posY);
 			_rotSpin->setValue(c.rotateDeg);
 			_opSpin->setValue(c.opacityPct);
+			_animMotionCheck->setChecked(c.animateMotion);
+			_endScaleSpin->setValue(c.endScalePct);
+			_endPosXSpin->setValue(c.endPosX);
+			_endPosYSpin->setValue(c.endPosY);
+			_endRotSpin->setValue(c.endRotateDeg);
 		} else {
 			_clipInfoLbl->setText(u"No clip selected"_q);
+		}
+		const bool hasOv = (_proj.selectedOverlay >= 0 && _proj.selectedOverlay < int(_proj.overlays.size()));
+		for (auto *w : { _ovScaleSpin, _ovPosXSpin, _ovPosYSpin, _ovOpSpin }) {
+			w->setEnabled(hasOv);
+		}
+		if (hasOv) {
+			const auto &ov = _proj.overlays[_proj.selectedOverlay];
+			_ovInfoLbl->setText(u"✦ %1  (%2s – %3s)"_q
+				.arg(ov.label)
+				.arg(ov.startSec, 0, 'f', 1)
+				.arg(ov.startSec + ov.durationSec, 0, 'f', 1));
+			_ovScaleSpin->setValue(ov.scalePct);
+			_ovPosXSpin->setValue(ov.posX);
+			_ovPosYSpin->setValue(ov.posY);
+			_ovOpSpin->setValue(ov.opacityPct);
+		} else {
+			_ovInfoLbl->setText(_proj.overlays.empty()
+				? u"Click + Overlay to add PNG / Sticker on V2"_q
+				: u"Select an overlay on the V2 track"_q);
 		}
 		_transCombo->setCurrentIndex(int(_proj.transition));
 		_lookCombo->setCurrentIndex(int(_proj.look));
@@ -3141,7 +3481,7 @@ private:
 						weak->close();
 						cb(out, asRound, asSticker);
 					} else {
-						SendExportedFileToFriend(out, asRound, asSticker);
+						SendExportedFileToFriend(out, asRound, asSticker, snapshot.totalDuration());
 					}
 				} else {
 					QMessageBox::information(weak, u"Export complete"_q, u"Saved to:\n%1 (%2 KB)"_q.arg(out).arg(kb));
@@ -3193,6 +3533,16 @@ private:
 	QDoubleSpinBox *_posYSpin = nullptr;
 	QDoubleSpinBox *_rotSpin = nullptr;
 	QDoubleSpinBox *_opSpin = nullptr;
+	QCheckBox *_animMotionCheck = nullptr;
+	QDoubleSpinBox *_endScaleSpin = nullptr;
+	QDoubleSpinBox *_endPosXSpin = nullptr;
+	QDoubleSpinBox *_endPosYSpin = nullptr;
+	QDoubleSpinBox *_endRotSpin = nullptr;
+	QLabel *_ovInfoLbl = nullptr;
+	QDoubleSpinBox *_ovScaleSpin = nullptr;
+	QDoubleSpinBox *_ovPosXSpin = nullptr;
+	QDoubleSpinBox *_ovPosYSpin = nullptr;
+	QDoubleSpinBox *_ovOpSpin = nullptr;
 	QComboBox *_transCombo = nullptr;
 	QLineEdit *_titleEdit = nullptr;
 	QComboBox *_titlePosCombo = nullptr;

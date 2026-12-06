@@ -597,6 +597,12 @@ Window::Window(OpenArgs args)
 		{ u"Crop"_q, [=] { openCropDialog(); } },
 		{ u"fx"_q, [=] { openLayerStylesDialog(); } },
 		{ u"Rulers"_q, [=] { _showRulers = !_showRulers; layout(); update(); } },
+		{ u"3×3"_q, [=] {
+			auto &g = EditorExt::CurrentGrid();
+			g.thirds = !g.thirds;
+			EditorExt::NotifyGridChanged();
+			_canvas->update();
+		} },
 		{ u"Fit"_q, [=] { _canvas->fit(); } },
 		{ u"100%"_q, [=] { _canvas->zoomTo(1.0); } },
 		{ u"⇄"_q, [=] { _canvas->setMirror(!_canvas->mirror()); } },
