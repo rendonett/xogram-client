@@ -61,6 +61,7 @@ constexpr std::array<double, 10> kBandFreqs = {
 	o[u"coverPath"_q] = t.coverPath;
 	if (!t.coverUrl.isEmpty()) o[u"coverUrl"_q] = t.coverUrl;
 	if (!t.artistId.isEmpty()) o[u"artistId"_q] = t.artistId;
+	if (!t.providerTrackId.isEmpty()) o[u"providerTrackId"_q] = t.providerTrackId;
 	return o;
 }
 
@@ -78,6 +79,7 @@ constexpr std::array<double, 10> kBandFreqs = {
 	t.coverPath = o[u"coverPath"_q].toString();
 	t.coverUrl = o[u"coverUrl"_q].toString();
 	t.artistId = o[u"artistId"_q].toString();
+	t.providerTrackId = o[u"providerTrackId"_q].toString();
 	return t;
 }
 
@@ -268,6 +270,22 @@ void Init() {
 MusicSettings &Current() {
 	EnsureLoaded();
 	return S().settings;
+}
+
+QString MusicCacheDir() {
+	const auto dir = MusicDir() + u"/cache"_q;
+	QDir().mkpath(dir);
+	return dir;
+}
+
+QString ServiceToken(const QString &serviceId) {
+	const auto &svcs = Current().services;
+	for (const auto &s : svcs) {
+		if (s.id == serviceId && s.connected && !s.token.trimmed().isEmpty()) {
+			return s.token.trimmed();
+		}
+	}
+	return QString();
 }
 
 void Save() {

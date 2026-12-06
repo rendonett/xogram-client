@@ -41,6 +41,7 @@ struct MusicTrack {
 	QString coverPath;
 	QString coverUrl;
 	QString artistId;
+	QString providerTrackId; // SoundCloud track ID / Yandex track ID / Deezer ID for cross-device .xgpl!
 };
 
 struct MusicPlaylist {
@@ -94,6 +95,8 @@ struct MusicSettings {
 void Init();
 [[nodiscard]] MusicSettings &Current();
 void Save();
+[[nodiscard]] QString MusicCacheDir();
+[[nodiscard]] QString ServiceToken(const QString &serviceId);
 
 // Scans metadata (title, artist, album, duration) of a local audio file via libavformat.
 [[nodiscard]] MusicTrack ProbeAudioTrack(const QString &filePath);
