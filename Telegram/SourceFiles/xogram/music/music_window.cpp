@@ -425,10 +425,11 @@ void DrawGlyph(QPainter &p, Glyph g, const QRectF &box, const QColor &col, doubl
 // Animated vector icon button (used in Left Rail + Glass Dock + Floating Close!)
 class VectorIconButton final : public QPushButton {
 public:
-	VectorIconButton(Glyph glyph, int sz, bool solidCircle, QWidget *parent = nullptr)
+	VectorIconButton(Glyph glyph, int sz, bool solidCircle, QWidget *parent = nullptr, bool glassRing = false)
 	: QPushButton(parent)
 	, _glyph(glyph)
-	, _solidCircle(solidCircle) {
+	, _solidCircle(solidCircle)
+	, _glassRing(glassRing) {
 		setFixedSize(sz, sz);
 		setCursor(Qt::PointingHandCursor);
 		setFlat(true);
@@ -474,6 +475,14 @@ protected:
 			return;
 		}
 
+		if (_glassRing) {
+			p.setBrush(QColor(255, 255, 255, int(20 + _hoverT * 24)));
+			p.setPen(QPen(QColor(255, 255, 255, int(34 + _hoverT * 42)), 1.0));
+			p.drawEllipse(r);
+			DrawGlyph(p, _glyph, r.adjusted(7, 7, -7, -7), QColor(255, 255, 255, int(210 + _hoverT * 45)), 1.8);
+			return;
+		}
+
 		const bool active = isChecked();
 		const int bgAlpha = active ? 32 : int(_hoverT * 24);
 		if (bgAlpha > 0) {
@@ -495,6 +504,7 @@ protected:
 private:
 	Glyph _glyph;
 	bool _solidCircle = false;
+	bool _glassRing = false;
 	bool _hovered = false;
 	float _hoverT = 0.0f;
 };
@@ -511,30 +521,30 @@ private:
 
 [[nodiscard]] QString HubStyleSheet(const SkinColors &c) {
 	return QString::fromLatin1(R"(
-		QWidget { background: transparent; color: %4; font-size: 12px; }
+		QWidget { background: transparent; color: %3; font-size: 12px; }
 		QFrame#RootCanvas { background: %1; border-radius: 14px; }
 		QFrame#LeftRail { background: %2; border-right: 1px solid rgba(255,255,255,0.06); }
-		QFrame#Card { background: rgba(255,255,255,0.045); border: 1px solid rgba(255,255,255,0.075); border-radius: 14px; }
-		QLabel#Section { color: %5; font-size: 10px; font-weight: 700; letter-spacing: 1.1px; }
-		QLabel#SectionTitle { color: %4; font-size: 17px; font-weight: 800; letter-spacing: -0.2px; }
-		QLabel#Muted { color: %5; font-size: 11px; }
-		QPushButton { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.09); border-radius: 11px; padding: 6px 13px; color: %4; font-weight: 600; }
-		QPushButton:hover { background: rgba(255,255,255,0.12); border-color: rgba(255,255,255,0.22); }
-		QPushButton#WaveChip { padding: 5px 14px; border-radius: 14px; font-size: 11.5px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.07); color: %5; }
-		QPushButton#WaveChip:hover { color: %4; background: rgba(255,255,255,0.10); }
+		QFrame#Card { background: rgba(255,255,255,0.045); border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; }
+		QLabel#Section { color: %4; font-size: 10px; font-weight: 700; letter-spacing: 1.1px; }
+		QLabel#SectionTitle { color: %3; font-size: 17px; font-weight: 800; letter-spacing: -0.2px; }
+		QLabel#Muted { color: %4; font-size: 11px; }
+		QPushButton { background: rgba(255,255,255,0.065); border: 1px solid rgba(255,255,255,0.10); border-radius: 11px; padding: 6px 13px; color: %3; font-weight: 600; }
+		QPushButton:hover { background: rgba(255,255,255,0.13); border-color: rgba(255,255,255,0.24); }
+		QPushButton#WaveChip { padding: 5px 14px; border-radius: 14px; font-size: 11.5px; background: rgba(255,255,255,0.055); border: 1px solid rgba(255,255,255,0.08); color: %4; }
+		QPushButton#WaveChip:hover { color: %3; background: rgba(255,255,255,0.11); }
 		QPushButton#WaveChip:checked { background: #ffffff; border-color: #ffffff; color: #070709; font-weight: 700; }
 		QPushButton#AccentBtn { background: #ffffff; border: none; color: #070709; border-radius: 14px; font-weight: 700; padding: 7px 16px; }
 		QPushButton#AccentBtn:hover { background: #e8ecf8; }
-		QPushButton#GlassPill { background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.12); border-radius: 16px; color: %4; font-weight: 600; padding: 6px 14px; }
-		QPushButton#GlassPill:hover { background: rgba(255,255,255,0.15); }
-		QLineEdit#SearchBar { background: rgba(255,255,255,0.065); border: 1px solid rgba(255,255,255,0.10); border-radius: 20px; padding: 9px 18px; font-size: 13px; color: %4; }
-		QLineEdit#SearchBar:focus { border-color: rgba(255,255,255,0.32); background: rgba(255,255,255,0.095); }
+		QPushButton#GlassPill { background: rgba(255,255,255,0.075); border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; color: %3; font-weight: 600; padding: 5px 13px; font-size: 11.5px; }
+		QPushButton#GlassPill:hover { background: rgba(255,255,255,0.15); border-color: rgba(255,255,255,0.24); }
+		QLineEdit, QComboBox { background: rgba(255,255,255,0.055); border: 1px solid rgba(255,255,255,0.10); border-radius: 10px; padding: 6px 10px; color: %3; }
+		QLineEdit:focus, QComboBox:focus { border-color: rgba(255,255,255,0.28); }
+		QLineEdit#SearchBar { background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.12); border-radius: 19px; padding: 6px 18px; font-size: 13px; color: %3; selection-background-color: rgba(255,255,255,0.24); }
+		QLineEdit#SearchBar:focus { border-color: rgba(255,255,255,0.34); background: rgba(255,255,255,0.10); }
 		QListWidget { background: transparent; border: none; outline: none; }
 		QListWidget::item { border-radius: 10px; }
-		QLineEdit, QComboBox { background: rgba(255,255,255,0.055); border: 1px solid rgba(255,255,255,0.10); border-radius: 10px; padding: 6px 10px; color: %4; }
-		QLineEdit:focus, QComboBox:focus { border-color: rgba(255,255,255,0.28); }
 		QComboBox QAbstractItemView { background: #14151c; border: 1px solid rgba(255,255,255,0.12); selection-background-color: rgba(255,255,255,0.14); color: #ffffff; }
-		QCheckBox { spacing: 6px; font-weight: 600; }
+		QCheckBox { spacing: 6px; font-weight: 600; color: %3; }
 		QSlider::groove:horizontal { height: 4px; background: rgba(255,255,255,0.14); border-radius: 2px; }
 		QSlider::handle:horizontal { width: 13px; height: 13px; margin: -5px 0; border-radius: 6px; background: #ffffff; }
 		QSlider::groove:vertical { width: 4px; background: rgba(255,255,255,0.14); border-radius: 2px; }
@@ -551,7 +561,6 @@ private:
 	)")
 		.arg(c.bg.name())
 		.arg(c.rail.name())
-		.arg(c.card.name())
 		.arg(c.fg.name())
 		.arg(c.sub.name());
 }
@@ -908,9 +917,8 @@ public:
 		_listenBtn->setStyleSheet(u"QPushButton { background: #ffffff; color: #070709; border: none; border-radius: 19px; font-size: 13px; font-weight: 800; padding: 0 14px; } QPushButton:hover { background: #e8ecf8; }"_q);
 		connect(_listenBtn, &QPushButton::clicked, this, [=] { if (_onListen) _onListen(); });
 
-		_tuneBtn = new VectorIconButton(Glyph::Tune, 38, false, this);
+		_tuneBtn = new VectorIconButton(Glyph::Tune, 38, false, this, /*glassRing=*/true);
 		_tuneBtn->setToolTip(u"Настроить настроение и язык волны"_q);
-		_tuneBtn->setStyleSheet(u"QPushButton { background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.12); border-radius: 19px; } QPushButton:hover { background: rgba(255,255,255,0.16); }"_q);
 		connect(_tuneBtn, &QPushButton::clicked, this, [=] { if (_onTune) _onTune(_tuneBtn); });
 	}
 
