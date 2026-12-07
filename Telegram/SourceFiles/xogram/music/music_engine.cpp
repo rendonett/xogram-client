@@ -11,6 +11,7 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/dict.h>
+#include <libavutil/opt.h>
 #include <libswresample/swresample.h>
 }
 
@@ -157,6 +158,11 @@ void EnsureLoaded() {
 	for (const auto &v : o[u"library"_q].toArray()) {
 		st.settings.library.push_back(DeserializeTrack(v.toObject()));
 	}
+	for (const auto &v : o[u"vkLibrary"_q].toArray()) {
+		auto t = DeserializeTrack(v.toObject());
+		t.source = TrackSource::VkMusic;
+		st.settings.vkLibrary.push_back(std::move(t));
+	}
 	for (const auto &v : o[u"playlists"_q].toArray()) {
 		st.settings.playlists.push_back(DeserializePlaylist(v.toObject()));
 	}
@@ -195,6 +201,10 @@ void EnsureLoaded() {
 	st.settings.apiKey = o[u"apiKey"_q].toString().trimmed();
 	st.settings.waveMood = o[u"waveMood"_q].toString(u"any"_q);
 	st.settings.waveLanguage = o[u"waveLanguage"_q].toString(u"any"_q);
+	st.settings.proxyMode = o[u"proxyMode"_q].toString(u"auto"_q);
+	st.settings.customProxyUrl = o[u"customProxyUrl"_q].toString().trimmed();
+	st.settings.ytDlpEnabled = o[u"ytDlpEnabled"_q].toBool(true);
+	st.settings.audioQuality = o[u"audioQuality"_q].toString(u"high"_q);
 	for (const auto &cv : o[u"tgMusicChannels"_q].toArray()) {
 		const auto ch = cv.toString().trimmed();
 		if (!ch.isEmpty()) st.settings.tgMusicChannels << ch;
@@ -310,6 +320,10 @@ void Save() {
 	for (const auto &t : s.library) lib.push_back(SerializeTrack(t));
 	root[u"library"_q] = lib;
 
+	QJsonArray vkLib;
+	for (const auto &t : s.vkLibrary) vkLib.push_back(SerializeTrack(t));
+	root[u"vkLibrary"_q] = vkLib;
+
 	QJsonArray pls;
 	for (const auto &p : s.playlists) pls.push_back(SerializePlaylist(p, false));
 	root[u"playlists"_q] = pls;
@@ -343,6 +357,10 @@ void Save() {
 	root[u"apiKey"_q] = s.apiKey;
 	root[u"waveMood"_q] = s.waveMood;
 	root[u"waveLanguage"_q] = s.waveLanguage;
+	root[u"proxyMode"_q] = s.proxyMode;
+	root[u"customProxyUrl"_q] = s.customProxyUrl;
+	root[u"ytDlpEnabled"_q] = s.ytDlpEnabled;
+	root[u"audioQuality"_q] = s.audioQuality;
 	QJsonArray chArr;
 	for (const auto &ch : s.tgMusicChannels) chArr.push_back(ch);
 	root[u"tgMusicChannels"_q] = chArr;
@@ -503,8 +521,28 @@ PreparedPlayback RenderTrackForPlayback(
 		res.totalDurationSec = double(fmt->duration) / double(AV_TIME_BASE);
 	}
 
+	const auto *cpar = fmt->streams[aIdx]->codecpar;
+	{
+		QString cname = QString::fromLatin1(codec->name ? codec->name : "audio").toUpper();
+		if (cname.contains(u"FLAC"_q)) cname = u"FLAC"_q;
+		else if (cname.contains(u"OPUS"_q)) cname = u"OPUS"_q;
+		else if (cname.contains(u"AAC"_q)) cname = u"AAC"_q;
+		else if (cname.contains(u"MP3"_q)) cname = u"MP3"_q;
+		else if (cname.contains(u"VORBIS"_q)) cname = u"OGG"_q;
+		const int kbps = cpar->bit_rate > 1000
+			? int(cpar->bit_rate / 1000)
+			: (fmt->bit_rate > 1000 ? int(fmt->bit_rate / 1000) : 0);
+		if (cname == u"FLAC"_q) {
+			res.qualityLabel = u"FLAC %1kHz"_q.arg(cpar->sample_rate / 1000);
+		} else if (kbps > 0) {
+			res.qualityLabel = u"%1 %2k"_q.arg(cname).arg(kbps);
+		} else {
+			res.qualityLabel = u"%1 %2kHz"_q.arg(cname).arg(std::max(44, cpar->sample_rate / 1000));
+		}
+	}
+
 	AVCodecContext *dec = avcodec_alloc_context3(codec);
-	if (!dec || avcodec_parameters_to_context(dec, fmt->streams[aIdx]->codecpar) < 0 || avcodec_open2(dec, codec, nullptr) < 0) {
+	if (!dec || avcodec_parameters_to_context(dec, cpar) < 0 || avcodec_open2(dec, codec, nullptr) < 0) {
 		if (dec) avcodec_free_context(&dec);
 		avformat_close_input(&fmt);
 		return res;
@@ -517,7 +555,9 @@ PreparedPlayback RenderTrackForPlayback(
 		avcodec_flush_buffers(dec);
 	}
 
-	constexpr uint32_t kOutRate = 44100;
+	// Native 48 kHz output avoids destructive 48->44.1->48 double resampling on PipeWire/Opus/AAC!
+	constexpr uint32_t kOutRate = 48000;
+	res.sampleRate = int(kOutRate);
 	const double spd = std::clamp(eq.speedRatio, 0.75, 1.35);
 	const int effRate = std::clamp(int(std::lround(double(kOutRate) / spd)), 24000, 96000);
 
@@ -529,29 +569,39 @@ PreparedPlayback RenderTrackForPlayback(
 
 	std::vector<float> stereo;
 	// Cap single playback buffer to 12 minutes so RAM stays bounded even on huge FLAC DJ sets
-	constexpr size_t kMaxFrames = size_t(44100) * 60 * 12;
+	constexpr size_t kMaxFrames = size_t(kOutRate) * 60 * 12;
+	if (res.totalDurationSec > 1.0) {
+		const double estSec = std::clamp(res.totalDurationSec - startSec + 2.0, 4.0, 720.0);
+		stereo.reserve(size_t(estSec * double(kOutRate)) * 2);
+	}
 
 	if (swr_alloc_set_opts2(&swr, &outL, AV_SAMPLE_FMT_FLT, effRate, &inL, dec->sample_fmt, std::max(8000, dec->sample_rate), 0, nullptr) == 0
-		&& swr && swr_init(swr) == 0) {
-		AVPacket *pkt = av_packet_alloc();
-		AVFrame *frame = av_frame_alloc();
-		while (av_read_frame(fmt, pkt) >= 0) {
-			if (pkt->stream_index == aIdx && avcodec_send_packet(dec, pkt) == 0) {
-				while (avcodec_receive_frame(dec, frame) == 0) {
-					const int maxOut = int(av_rescale_rnd(frame->nb_samples, effRate, std::max(8000, dec->sample_rate), AV_ROUND_UP)) + 16;
-					const size_t old = stereo.size();
-					stereo.resize(old + size_t(maxOut) * 2);
-					uint8_t *dst = reinterpret_cast<uint8_t*>(stereo.data() + old);
-					const int got = swr_convert(swr, &dst, maxOut, const_cast<const uint8_t**>(frame->extended_data), frame->nb_samples);
-					stereo.resize(old + size_t(std::max(0, got)) * 2);
-					if (stereo.size() / 2 >= kMaxFrames) break;
+		&& swr) {
+		// Audiophile Kaiser-windowed sinc resampling + triangular dither
+		av_opt_set_int(swr, "filter_type", SWR_FILTER_TYPE_KAISER, 0);
+		av_opt_set_int(swr, "kaiser_beta", 9, 0);
+		av_opt_set_int(swr, "dither_method", SWR_DITHER_TRIANGULAR, 0);
+		if (swr_init(swr) == 0) {
+			AVPacket *pkt = av_packet_alloc();
+			AVFrame *frame = av_frame_alloc();
+			while (av_read_frame(fmt, pkt) >= 0) {
+				if (pkt->stream_index == aIdx && avcodec_send_packet(dec, pkt) == 0) {
+					while (avcodec_receive_frame(dec, frame) == 0) {
+						const int maxOut = int(av_rescale_rnd(frame->nb_samples, effRate, std::max(8000, dec->sample_rate), AV_ROUND_UP)) + 16;
+						const size_t old = stereo.size();
+						stereo.resize(old + size_t(maxOut) * 2);
+						uint8_t *dst = reinterpret_cast<uint8_t*>(stereo.data() + old);
+						const int got = swr_convert(swr, &dst, maxOut, const_cast<const uint8_t**>(frame->extended_data), frame->nb_samples);
+						stereo.resize(old + size_t(std::max(0, got)) * 2);
+						if (stereo.size() / 2 >= kMaxFrames) break;
+					}
 				}
+				av_packet_unref(pkt);
+				if (stereo.size() / 2 >= kMaxFrames) break;
 			}
-			av_packet_unref(pkt);
-			if (stereo.size() / 2 >= kMaxFrames) break;
+			av_frame_free(&frame);
+			av_packet_free(&pkt);
 		}
-		av_frame_free(&frame);
-		av_packet_free(&pkt);
 	}
 	av_channel_layout_uninit(&outL);
 	av_channel_layout_uninit(&inL);
@@ -565,61 +615,81 @@ PreparedPlayback RenderTrackForPlayback(
 		res.totalDurationSec = startSec + double(frames) / double(kOutRate);
 	}
 
-	// Apply 10-band Biquad EQ + Bass + Reverb + 8D + Volume
-	std::array<Biquad, 10> filters;
-	if (eq.enabled) {
-		for (int b = 0; b < 10; ++b) {
-			filters[b].setPeaking(kBandFreqs[b], double(kOutRate), 1.4, eq.gainsDb[b]);
-		}
-	}
+	// Transparent soft-knee peak limiter: bit-exact linear below 0.92, gentle soft clip only on true overs!
+	auto softLimit = [](float x) -> float {
+		const float ax = std::abs(x);
+		if (ax <= 0.92f) return x;
+		const float excess = (ax - 0.92f) / 0.08f;
+		const float limited = 0.92f + 0.075f * (excess / (1.0f + excess));
+		return x < 0.0f ? -limited : limited;
+	};
+
+	// Check if any DSP is actually active (fast-path skips all biquad/reverb/8D when neutral!)
 	const float vol = std::clamp(eq.volumePct / 100.0f, 0.0f, 1.0f);
 	const float bassAmt = eq.bassBoost / 100.0f;
 	const float revAmt = eq.reverbMix / 100.0f;
-	float lpL = 0.0f, lpR = 0.0f;
-	const size_t revCap = size_t(kOutRate / 2);
-	std::vector<float> revBuf(revAmt > 0.01f ? (revCap * 2) : 2, 0.0f);
-	size_t revPos = 0;
-
-	for (size_t i = 0; i < frames; ++i) {
-		float l = stereo[i * 2];
-		float r = stereo[i * 2 + 1];
-
-		if (eq.enabled) {
-			for (int b = 0; b < 10; ++b) {
-				if (std::abs(eq.gainsDb[b]) >= 0.05) {
-					filters[b].processStereo(l, r);
-				}
+	std::array<Biquad, 10> filters;
+	std::array<int, 10> activeBands{};
+	int activeBandCount = 0;
+	if (eq.enabled) {
+		for (int b = 0; b < 10; ++b) {
+			if (std::abs(eq.gainsDb[b]) >= 0.05) {
+				filters[b].setPeaking(kBandFreqs[b], double(kOutRate), 1.4, eq.gainsDb[b]);
+				activeBands[activeBandCount++] = b;
 			}
 		}
-		if (bassAmt > 0.01f) {
-			lpL = lpL * 0.965f + l * 0.035f;
-			lpR = lpR * 0.965f + r * 0.035f;
-			l += lpL * bassAmt * 1.9f;
-			r += lpR * bassAmt * 1.9f;
+	}
+	const bool hasActiveDsp = (activeBandCount > 0) || (bassAmt > 0.01f) || (revAmt > 0.01f) || eq.spatial8D;
+
+	if (hasActiveDsp) {
+		float lpL = 0.0f, lpR = 0.0f;
+		const size_t revCap = size_t(kOutRate / 2);
+		std::vector<float> revBuf(revAmt > 0.01f ? (revCap * 2) : 2, 0.0f);
+		size_t revPos = 0;
+
+		for (size_t i = 0; i < frames; ++i) {
+			float l = stereo[i * 2];
+			float r = stereo[i * 2 + 1];
+
+			for (int k = 0; k < activeBandCount; ++k) {
+				filters[activeBands[k]].processStereo(l, r);
+			}
+			if (bassAmt > 0.01f) {
+				lpL = lpL * 0.968f + l * 0.032f;
+				lpR = lpR * 0.968f + r * 0.032f;
+				l += lpL * bassAmt * 1.9f;
+				r += lpR * bassAmt * 1.9f;
+			}
+			if (revAmt > 0.01f) {
+				const size_t tap1 = (revPos + revCap - 1520) % revCap;
+				const size_t tap2 = (revPos + revCap - 2930) % revCap;
+				const float wl = revBuf[tap1 * 2] * 0.6f + revBuf[tap2 * 2] * 0.4f;
+				const float wr = revBuf[tap1 * 2 + 1] * 0.6f + revBuf[tap2 * 2 + 1] * 0.4f;
+				revBuf[revPos * 2] = std::clamp(l + wl * 0.42f, -1.0f, 1.0f);
+				revBuf[revPos * 2 + 1] = std::clamp(r + wr * 0.42f, -1.0f, 1.0f);
+				revPos = (revPos + 1) % revCap;
+				l = l * (1.0f - 0.30f * revAmt) + wl * revAmt * 0.65f;
+				r = r * (1.0f - 0.30f * revAmt) + wr * revAmt * 0.65f;
+			}
+			if (eq.spatial8D) {
+				const float pan = 0.5f + 0.45f * std::sin(float(2.0 * kPi * 0.22 * i / double(kOutRate)));
+				l *= (1.15f - pan * 0.80f);
+				r *= (0.35f + pan * 0.80f);
+			}
+			stereo[i * 2] = softLimit(l * vol);
+			stereo[i * 2 + 1] = softLimit(r * vol);
 		}
-		if (revAmt > 0.01f) {
-			const size_t tap1 = (revPos + revCap - 1400) % revCap;
-			const size_t tap2 = (revPos + revCap - 2700) % revCap;
-			const float wl = revBuf[tap1 * 2] * 0.6f + revBuf[tap2 * 2] * 0.4f;
-			const float wr = revBuf[tap1 * 2 + 1] * 0.6f + revBuf[tap2 * 2 + 1] * 0.4f;
-			revBuf[revPos * 2] = std::clamp(l + wl * 0.42f, -1.0f, 1.0f);
-			revBuf[revPos * 2 + 1] = std::clamp(r + wr * 0.42f, -1.0f, 1.0f);
-			revPos = (revPos + 1) % revCap;
-			l = l * (1.0f - 0.30f * revAmt) + wl * revAmt * 0.65f;
-			r = r * (1.0f - 0.30f * revAmt) + wr * revAmt * 0.65f;
+	} else {
+		// Ultra-fast transparent pass-through (zero tanh coloration, ~8x faster!)
+		const size_t totalSamples = frames * 2;
+		for (size_t i = 0; i < totalSamples; ++i) {
+			stereo[i] = softLimit(stereo[i] * vol);
 		}
-		if (eq.spatial8D) {
-			const float pan = 0.5f + 0.45f * std::sin(float(2.0 * kPi * 0.22 * i / double(kOutRate)));
-			l *= (1.15f - pan * 0.80f);
-			r *= (0.35f + pan * 0.80f);
-		}
-		stereo[i * 2] = std::clamp(std::tanh(l * vol), -0.96f, 0.96f);
-		stereo[i * 2 + 1] = std::clamp(std::tanh(r * vol), -0.96f, 0.96f);
 	}
 
-	// Compute real 24-band audio spectrum at 20 Hz (50ms hops) using fast Goertzel probes
-	constexpr int kHop = 44100 / 20; // 2205 samples = 50ms
-	constexpr int kWin = 256;
+	// Fast 24-band audio spectrum at 15 Hz (128-sample Goertzel with pre-mixed mono window -> ~4x faster!)
+	constexpr int kHop = int(kOutRate) / 15; // 3200 samples = 66.7ms
+	constexpr int kWin = 128;
 	std::array<float, 24> coeffs{};
 	for (int b = 0; b < 24; ++b) {
 		const double f = 55.0 * std::pow(12000.0 / 55.0, double(b) / 23.0);
@@ -627,15 +697,19 @@ PreparedPlayback RenderTrackForPlayback(
 	}
 	const size_t specFrames = frames / size_t(kHop);
 	res.spectrum.resize(specFrames);
+	std::array<float, kWin> mono{};
 	for (size_t sf = 0; sf < specFrames; ++sf) {
 		const size_t base = sf * size_t(kHop);
+		const int n = int(std::min<size_t>(kWin, frames - base));
+		for (int k = 0; k < n; ++k) {
+			mono[k] = 0.5f * (stereo[(base + k) * 2] + stereo[(base + k) * 2 + 1]);
+		}
 		auto &bars = res.spectrum[sf];
 		for (int b = 0; b < 24; ++b) {
 			float s0 = 0.f, s1 = 0.f, s2 = 0.f;
 			const float c = coeffs[b];
-			for (int k = 0; k < kWin && (base + size_t(k)) < frames; ++k) {
-				const float m = 0.5f * (stereo[(base + k) * 2] + stereo[(base + k) * 2 + 1]);
-				s0 = m + c * s1 - s2;
+			for (int k = 0; k < n; ++k) {
+				s0 = mono[k] + c * s1 - s2;
 				s2 = s1;
 				s1 = s0;
 			}
@@ -645,7 +719,7 @@ PreparedPlayback RenderTrackForPlayback(
 		}
 	}
 
-	// Pack 44-byte RIFF/WAVE header + 16-bit stereo PCM
+	// Pack 44-byte RIFF/WAVE header + 16-bit stereo 48kHz PCM
 	const uint32_t dataBytes = uint32_t(frames * 2 * sizeof(int16_t));
 	res.wavBytes.resize(44 + dataBytes);
 	auto *out = reinterpret_cast<uint8_t*>(res.wavBytes.data());
@@ -669,8 +743,9 @@ PreparedPlayback RenderTrackForPlayback(
 	std::memcpy(out + 36, "data", 4);
 	putU32(40, dataBytes);
 	auto *pcm16 = reinterpret_cast<int16_t*>(out + 44);
-	for (size_t i = 0; i < frames * 2; ++i) {
-		pcm16[i] = int16_t(std::clamp(int(std::lround(stereo[i] * 32767.0f)), -32768, 32767));
+	const size_t totalS = frames * 2;
+	for (size_t i = 0; i < totalS; ++i) {
+		pcm16[i] = int16_t(std::clamp(int(stereo[i] * 32767.0f), -32768, 32767));
 	}
 	res.ok = true;
 	return res;

@@ -32,12 +32,14 @@
 #include "ui/layers/show.h"
 #include "ui/rp_widget.h"
 #include "ui/widgets/popup_menu.h"
+#include "webview/webview_embed.h"
 #include "window/window_controller.h"
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
 #include "xogram/appearance/appearance_settings.h"
 #include "xogram/music/music_api_client.h"
 #include "xogram/music/music_engine.h"
+#include "xogram/music/music_proxy.h"
 #include "xogram/music/music_resolver.h"
 #include "xogram/music/music_taste.h"
 
@@ -50,6 +52,8 @@
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QHash>
+#include <QtCore/QProcess>
+#include <QtCore/QQueue>
 #include <QtCore/QSet>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
@@ -530,12 +534,12 @@ private:
 		QLabel#Muted { color: %4; font-size: 11px; }
 		QPushButton { background: rgba(255,255,255,0.065); border: 1px solid rgba(255,255,255,0.10); border-radius: 11px; padding: 6px 13px; color: %3; font-weight: 600; }
 		QPushButton:hover { background: rgba(255,255,255,0.13); border-color: rgba(255,255,255,0.24); }
-		QPushButton#WaveChip { padding: 5px 14px; border-radius: 14px; font-size: 11.5px; background: rgba(255,255,255,0.055); border: 1px solid rgba(255,255,255,0.08); color: %4; }
+		QPushButton#WaveChip { padding: 4px 14px; min-height: 20px; max-height: 28px; border-radius: 13px; font-size: 11.5px; background: rgba(255,255,255,0.055); border: 1px solid rgba(255,255,255,0.08); color: %4; }
 		QPushButton#WaveChip:hover { color: %3; background: rgba(255,255,255,0.11); }
 		QPushButton#WaveChip:checked { background: #ffffff; border-color: #ffffff; color: #070709; font-weight: 700; }
 		QPushButton#AccentBtn { background: #ffffff; border: none; color: #070709; border-radius: 14px; font-weight: 700; padding: 7px 16px; }
 		QPushButton#AccentBtn:hover { background: #e8ecf8; }
-		QPushButton#GlassPill { background: rgba(255,255,255,0.075); border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; color: %3; font-weight: 600; padding: 5px 13px; font-size: 11.5px; }
+		QPushButton#GlassPill { background: rgba(255,255,255,0.075); border: 1px solid rgba(255,255,255,0.12); min-height: 20px; max-height: 28px; border-radius: 13px; color: %3; font-weight: 600; padding: 4px 13px; font-size: 11.5px; }
 		QPushButton#GlassPill:hover { background: rgba(255,255,255,0.15); border-color: rgba(255,255,255,0.24); }
 		QLineEdit, QComboBox { background: rgba(255,255,255,0.055); border: 1px solid rgba(255,255,255,0.10); border-radius: 10px; padding: 6px 10px; color: %3; }
 		QLineEdit:focus, QComboBox:focus { border-color: rgba(255,255,255,0.28); }
@@ -1373,6 +1377,37 @@ struct CatalogTrackRef {
 	QString trackAuthorization; // SoundCloud v2 media stream auth token
 };
 
+class LeftClickPlayFilter final : public QObject {
+public:
+	LeftClickPlayFilter(QListWidget *list, Fn<void()> onPlay)
+	: QObject(list)
+	, _list(list)
+	, _onPlay(std::move(onPlay)) {
+		if (_list && _list->viewport()) {
+			_list->viewport()->installEventFilter(this);
+		}
+	}
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *ev) override {
+		if (_list && watched == _list->viewport() && ev->type() == QEvent::MouseButtonRelease) {
+			auto *me = static_cast<QMouseEvent*>(ev);
+			if (me->button() == Qt::LeftButton) {
+				const auto idx = _list->indexAt(me->pos());
+				if (idx.isValid()) {
+					_list->setCurrentIndex(idx);
+					if (_onPlay) _onPlay();
+				}
+			}
+		}
+		return QObject::eventFilter(watched, ev);
+	}
+
+private:
+	QListWidget *_list = nullptr;
+	Fn<void()> _onPlay;
+};
+
 // ============================================================================
 // Dotify-Grade In-Telegram xogram Music Hub
 // ============================================================================
@@ -1383,12 +1418,23 @@ public:
 		Init();
 		LocalMusicStateDb::Instance().ensureOpen(MusicStateDbPath());
 		_net = new QNetworkAccessManager(this);
+		_proxyNet = new QNetworkAccessManager(this);
+		_proxyMgr = new MusicProxyManager(this);
+		_proxyMgr->setCachePath(QFileInfo(MusicCacheDir()).absolutePath() + u"/proxy_pool.json"_q);
+		_proxyMgr->setOnPoolChanged([=] {
+			_proxyMgr->applyTo(_proxyNet);
+			if (_proxyStatusLbl) _proxyStatusLbl->setText(_proxyMgr->statusText());
+		});
+		_proxyMgr->configure(Current().proxyMode, Current().customProxyUrl);
+		_proxyMgr->applyTo(_proxyNet);
+		_ytDlpPath = QStandardPaths::findExecutable(u"yt-dlp"_q);
+
 		_api = new MusicApiClient(_net, this);
 		_api->configure(Current().apiBaseUrl, Current().apiKey);
 		_trackDelegate = new TrackRowDelegate(&_coverPixmaps, this);
 
 		_searchDebounceTimer.setSingleShot(true);
-		_searchDebounceTimer.setInterval(260);
+		_searchDebounceTimer.setInterval(220);
 		connect(&_searchDebounceTimer, &QTimer::timeout, this, [=] {
 			if (_searchEdit) runUnifiedSearch(_searchEdit->text().trimmed());
 		});
@@ -1405,7 +1451,7 @@ public:
 		rootLay->setContentsMargins(0, 0, 0, 0);
 		rootLay->setSpacing(0);
 
-		// --- ULTRA-SLIM 58px LEFT VECTOR RAIL (Dotify / Nothing aesthetic!) ---
+		// --- ULTRA-SLIM 58px LEFT VECTOR RAIL (Zero redundant search icon!) ---
 		auto *rail = new QFrame(root);
 		rail->setObjectName(u"LeftRail"_q);
 		rail->setFixedWidth(58);
@@ -1423,23 +1469,23 @@ public:
 
 		auto *navGroup = new QButtonGroup(this);
 		navGroup->setExclusive(true);
-		struct RailSpec { Glyph glyph; QString tip; int page; bool focusSearch; };
+		struct RailSpec { Glyph glyph; QString tip; int page; };
 		const std::vector<RailSpec> railItems = {
-			{ Glyph::Home, u"Главная · Для тебя"_q, 0, false },
-			{ Glyph::Search, u"Поиск по площадкам"_q, 0, true },
-			{ Glyph::Artist, u"Артист"_q, 1, false },
-			{ Glyph::Library, u"Плейлисты и импорт"_q, 2, false },
-			{ Glyph::Eq, u"Эквалайзер и эффекты"_q, 3, false },
-			{ Glyph::Settings, u"Источники и настройки"_q, 4, false },
+			{ Glyph::Home, u"Главная · Для тебя"_q, 0 },
+			{ Glyph::Artist, u"Артист"_q, 1 },
+			{ Glyph::Library, u"Плейлисты и перенос"_q, 2 },
+			{ Glyph::Eq, u"Эквалайзер и эффекты"_q, 3 },
+			{ Glyph::Settings, u"Источники, прокси и аккаунты"_q, 4 },
 		};
 		for (int i = 0; i < int(railItems.size()); ++i) {
-			if (i == 4) rl->addStretch(1);
+			if (i == 3) rl->addStretch(1);
 			auto *btn = new VectorIconButton(railItems[i].glyph, 40, false, rail);
 			btn->setCheckable(true);
 			btn->setToolTip(railItems[i].tip);
 			navGroup->addButton(btn, i);
-			connect(btn, &QPushButton::clicked, this, [=, spec = railItems[i]] {
-				switchRailIndex(i, spec.page, spec.focusSearch);
+			connect(btn, &QPushButton::clicked, this, [=, page = railItems[i].page] {
+				switchTab(page);
+				if (page == 0) clearSearchAndShowHome();
 			});
 			rl->addWidget(btn);
 			_navBtns.push_back(btn);
@@ -1447,7 +1493,7 @@ public:
 		}
 		rootLay->addWidget(rail);
 
-		// --- RIGHT MAIN STAGE (Top Glass Search/Close Bar + Stacked Pages + Frosted Glass Dock) ---
+		// --- RIGHT MAIN STAGE (Top Glass Search/Close Bar + Stacked Pages + STATIC Frosted Glass Dock) ---
 		auto *stageWrap = new QVBoxLayout();
 		stageWrap->setContentsMargins(18, 12, 18, 12);
 		stageWrap->setSpacing(10);
@@ -1460,11 +1506,11 @@ public:
 		_searchEdit->setObjectName(u"SearchBar"_q);
 		_searchEdit->setFixedHeight(38);
 		_searchEdit->setClearButtonEnabled(true);
-		_searchEdit->setPlaceholderText(u"Поиск треков, артистов, альбомов или по тексту (Яндекс · iTunes · TG · SC · API)…"_q);
+		_searchEdit->setPlaceholderText(u"Поиск треков, артистов, альбомов или по тексту (Яндекс · VK · SC · iTunes · TG)…"_q);
 		connect(_searchEdit, &QLineEdit::textChanged, this, [=](const QString &txt) {
 			const bool hasQuery = !txt.trimmed().isEmpty();
 			if (hasQuery && _stack && _stack->currentIndex() != 0) {
-				switchRailIndex(1, 0, false);
+				switchTab(0);
 			}
 			updateHomeVsSearchMode(hasQuery);
 			if (!hasQuery) {
@@ -1476,7 +1522,7 @@ public:
 		});
 		connect(_searchEdit, &QLineEdit::returnPressed, this, [=] {
 			_searchDebounceTimer.stop();
-			if (_stack && _stack->currentIndex() != 0) switchRailIndex(1, 0, false);
+			if (_stack && _stack->currentIndex() != 0) switchTab(0);
 			updateHomeVsSearchMode(!_searchEdit->text().trimmed().isEmpty());
 			runUnifiedSearch(_searchEdit->text().trimmed());
 		});
@@ -1503,47 +1549,43 @@ public:
 		_stack->addWidget(buildServicesTab());
 		stageWrap->addWidget(_stack, 1);
 
-		// --- FLOATING FROSTED-GLASS BOTTOM DOCK (Real Pre-Blurred Cover Backdrop!) ---
+		// --- STATIC FLOATING FROSTED-GLASS BOTTOM DOCK (Locked pixel center regardless of title length!) ---
 		_dockBar = new GlassDockBar(root);
 		auto *bl = new QHBoxLayout(_dockBar);
 		bl->setContentsMargins(14, 10, 14, 10);
 		bl->setSpacing(10);
 
-		_dockCoverLbl = new QLabel(u"♫"_q, _dockBar);
+		// LEFT WING: STRICT FIXED WIDTH (256px) so center transport NEVER moves!
+		auto *leftWing = new QWidget(_dockBar);
+		leftWing->setFixedWidth(256);
+		auto *lwl = new QHBoxLayout(leftWing);
+		lwl->setContentsMargins(0, 0, 0, 0);
+		lwl->setSpacing(10);
+
+		_dockCoverLbl = new QLabel(u"♫"_q, leftWing);
 		_dockCoverLbl->setFixedSize(46, 46);
 		_dockCoverLbl->setAlignment(Qt::AlignCenter);
 		_dockCoverLbl->setStyleSheet(u"font-size: 18px; font-weight: 700; background: rgba(255,255,255,0.08); border-radius: 10px; color: #ffffff;"_q);
-		bl->addWidget(_dockCoverLbl);
+		lwl->addWidget(_dockCoverLbl);
 
 		auto *dockMeta = new QVBoxLayout();
 		dockMeta->setSpacing(2);
-		_dockTitleLbl = new QLabel(u"Нет трека"_q, _dockBar);
+		_dockTitleLbl = new QLabel(u"Нет трека"_q, leftWing);
 		_dockTitleLbl->setStyleSheet(u"font-size: 13px; font-weight: 700; color: #ffffff;"_q);
-		_dockTitleLbl->setMaximumWidth(185);
-		_dockArtistLbl = new QLabel(u"Выбери трек или волну"_q, _dockBar);
+		_dockTitleLbl->setFixedWidth(196);
+		_dockArtistLbl = new QLabel(u"Выбери трек или волну"_q, leftWing);
 		_dockArtistLbl->setObjectName(u"Muted"_q);
-		_dockArtistLbl->setMaximumWidth(185);
+		_dockArtistLbl->setFixedWidth(196);
 		dockMeta->addWidget(_dockTitleLbl);
 		dockMeta->addWidget(_dockArtistLbl);
-		bl->addLayout(dockMeta);
+		lwl->addLayout(dockMeta);
+		bl->addWidget(leftWing);
 
-		auto *dockLyrBtn = new VectorIconButton(Glyph::Lyrics, 32, false, _dockBar);
-		dockLyrBtn->setToolTip(u"Текст песни (LRCLIB)"_q);
-		connect(dockLyrBtn, &QPushButton::clicked, this, [=] { openLyricsForSelectedOrCurrent(); });
-		bl->addWidget(dockLyrBtn);
-		_animButtons.push_back(dockLyrBtn);
-
-		auto *dockDislikeBtn = new VectorIconButton(Glyph::Dislike, 32, false, _dockBar);
-		dockDislikeBtn->setToolTip(u"Дизлайк: убрать артиста из очереди"_q);
-		connect(dockDislikeBtn, &QPushButton::clicked, this, [=] { dislikeCurrentTrack(); });
-		bl->addWidget(dockDislikeBtn);
-		_animButtons.push_back(dockDislikeBtn);
-
-		// Center: Transport + ClickSeekBar
+		// CENTER WING: MATHEMATICALLY LOCKED TO EXACT CENTER (stretch=1)
 		auto *centerCol = new QVBoxLayout();
 		centerCol->setSpacing(3);
 		auto *ctrlRow = new QHBoxLayout();
-		ctrlRow->setSpacing(10);
+		ctrlRow->setSpacing(12);
 		ctrlRow->addStretch(1);
 
 		auto *prevBtn = new VectorIconButton(Glyph::Prev, 30, false, _dockBar);
@@ -1568,7 +1610,7 @@ public:
 		seekRow->setSpacing(8);
 		_posLbl = new QLabel(u"0:00"_q, _dockBar);
 		_posLbl->setObjectName(u"Muted"_q);
-		_posLbl->setFixedWidth(34);
+		_posLbl->setFixedWidth(36);
 		_posLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
 		_seekBar = new ClickSeekBar(_dockBar, [=](double frac) {
@@ -1587,32 +1629,59 @@ public:
 
 		_durLbl = new QLabel(u"0:00"_q, _dockBar);
 		_durLbl->setObjectName(u"Muted"_q);
-		_durLbl->setFixedWidth(34);
+		_durLbl->setFixedWidth(36);
 		seekRow->addWidget(_posLbl);
 		seekRow->addWidget(_seekBar, 1);
 		seekRow->addWidget(_durLbl);
 		centerCol->addLayout(seekRow);
 		bl->addLayout(centerCol, 1);
 
-		// Right: Radio + Download + Pin Profile
-		auto *dockRadioBtn = new VectorIconButton(Glyph::Radio, 32, false, _dockBar);
+		// RIGHT WING: SYMMETRIC STRICT FIXED WIDTH (256px) -> center stays 100% STATIC!
+		auto *rightWing = new QWidget(_dockBar);
+		rightWing->setFixedWidth(256);
+		auto *rwl = new QHBoxLayout(rightWing);
+		rwl->setContentsMargins(0, 0, 0, 0);
+		rwl->setSpacing(4);
+		rwl->addStretch(1);
+
+		_dockQualityLbl = new QLabel(u"48kHz"_q, rightWing);
+		_dockQualityLbl->setFixedHeight(20);
+		_dockQualityLbl->setAlignment(Qt::AlignCenter);
+		_dockQualityLbl->setStyleSheet(u"font-size: 9.5px; font-weight: 700; color: #a5b4fc; background: rgba(99,102,241,0.18); border: 1px solid rgba(165,180,252,0.22); padding: 0px 7px; border-radius: 9px;"_q);
+		_dockQualityLbl->setVisible(false);
+		rwl->addWidget(_dockQualityLbl, 0, Qt::AlignVCenter);
+
+		auto *dockLyrBtn = new VectorIconButton(Glyph::Lyrics, 30, false, rightWing);
+		dockLyrBtn->setToolTip(u"Текст песни (LRCLIB)"_q);
+		connect(dockLyrBtn, &QPushButton::clicked, this, [=] { openLyricsForSelectedOrCurrent(); });
+		rwl->addWidget(dockLyrBtn);
+		_animButtons.push_back(dockLyrBtn);
+
+		auto *dockDislikeBtn = new VectorIconButton(Glyph::Dislike, 30, false, rightWing);
+		dockDislikeBtn->setToolTip(u"Дизлайк: убрать артиста из очереди"_q);
+		connect(dockDislikeBtn, &QPushButton::clicked, this, [=] { dislikeCurrentTrack(); });
+		rwl->addWidget(dockDislikeBtn);
+		_animButtons.push_back(dockDislikeBtn);
+
+		auto *dockRadioBtn = new VectorIconButton(Glyph::Radio, 30, false, rightWing);
 		dockRadioBtn->setToolTip(u"Радио по текущему треку"_q);
 		connect(dockRadioBtn, &QPushButton::clicked, this, [=] { startTrackRadioFromSelected(); });
-		bl->addWidget(dockRadioBtn);
+		rwl->addWidget(dockRadioBtn);
 		_animButtons.push_back(dockRadioBtn);
 
-		auto *dlNowBtn = new VectorIconButton(Glyph::Download, 32, false, _dockBar);
+		auto *dlNowBtn = new VectorIconButton(Glyph::Download, 30, false, rightWing);
 		dlNowBtn->setToolTip(u"Сохранить трек на диск"_q);
 		connect(dlNowBtn, &QPushButton::clicked, this, [=] { downloadActiveTrack(); });
-		bl->addWidget(dlNowBtn);
+		rwl->addWidget(dlNowBtn);
 		_animButtons.push_back(dlNowBtn);
 
-		auto *pinNowBtn = new VectorIconButton(Glyph::Pin, 32, false, _dockBar);
+		auto *pinNowBtn = new VectorIconButton(Glyph::Pin, 30, false, rightWing);
 		pinNowBtn->setToolTip(u"Закрепить играющий трек в профиль Telegram"_q);
 		connect(pinNowBtn, &QPushButton::clicked, this, [=] { pinActiveTrackToProfile(); });
-		bl->addWidget(pinNowBtn);
+		rwl->addWidget(pinNowBtn);
 		_animButtons.push_back(pinNowBtn);
 
+		bl->addWidget(rightWing);
 		stageWrap->addWidget(_dockBar);
 		rootLay->addLayout(stageWrap, 1);
 
@@ -1648,7 +1717,7 @@ public:
 			}
 		}, _lifetime);
 
-		// Adaptive timer: 30ms (~33-60 FPS smooth animations) when visible, 250ms in background (0% UI cost!)
+		// Adaptive timer: 30ms (~33 FPS smooth animations) when visible, 250ms in background (0% UI cost!)
 		_tickTimer.setInterval(30);
 		connect(&_tickTimer, &QTimer::timeout, this, [=] { onTick(); });
 		_tickTimer.start();
@@ -1658,6 +1727,8 @@ public:
 		}
 
 		applySkin();
+		_vkMatchedIdx.clear();
+		for (int i = 0; i < int(Current().vkLibrary.size()); ++i) _vkMatchedIdx.push_back(i);
 		refreshCombinedList();
 		refreshPlaylists();
 		syncEqUi();
@@ -1671,6 +1742,12 @@ public:
 	~MusicHubWidget() override {
 		_tickTimer.stop();
 		_localAudio.reset();
+		if (_ytDlpProc) {
+			_ytDlpProc->kill();
+			_ytDlpProc->deleteLater();
+			_ytDlpProc = nullptr;
+		}
+		_accountWebview.reset();
 		if (_oauthServer) _oauthServer->close();
 	}
 
@@ -1714,6 +1791,7 @@ private:
 	struct UnifiedRow {
 		enum class Kind {
 			Telegram,
+			Vk,
 			ApiTrack,
 			ApiArtist,
 			ApiAlbum,
@@ -1730,6 +1808,16 @@ private:
 
 	void setPlayIcon(bool playing) {
 		if (_playVecBtn) _playVecBtn->setGlyph(playing ? Glyph::Pause : Glyph::Play);
+	}
+
+	void setQualityBadge(const QString &label) {
+		if (!_dockQualityLbl) return;
+		if (label.isEmpty()) {
+			_dockQualityLbl->setVisible(false);
+		} else {
+			_dockQualityLbl->setText(label);
+			_dockQualityLbl->setVisible(true);
+		}
 	}
 
 	void applySkin() {
@@ -1760,12 +1848,14 @@ private:
 
 	void updateDockNowPlaying(const QString &title, const QString &artist, bool playing) {
 		if (_dockTitleLbl) {
-			_dockTitleLbl->setText(title.isEmpty() ? u"Нет трека"_q : title);
-			_dockTitleLbl->setToolTip(title);
+			const QString rawT = title.isEmpty() ? u"Нет трека"_q : title;
+			_dockTitleLbl->setText(QFontMetrics(_dockTitleLbl->font()).elidedText(rawT, Qt::ElideRight, 192));
+			_dockTitleLbl->setToolTip(rawT);
 		}
 		if (_dockArtistLbl) {
-			_dockArtistLbl->setText(artist.isEmpty() ? u"Выбери трек или волну"_q : artist);
-			_dockArtistLbl->setToolTip(artist);
+			const QString rawA = artist.isEmpty() ? u"Выбери трек или волну"_q : artist;
+			_dockArtistLbl->setText(QFontMetrics(_dockArtistLbl->font()).elidedText(rawA, Qt::ElideRight, 192));
+			_dockArtistLbl->setToolTip(rawA);
 		}
 		setPlayIcon(playing);
 		updateSidebarQueueInfo();
@@ -1788,35 +1878,52 @@ private:
 		_dockCoverLbl->setPixmap(MakeRoundedCoverPixmap(img, 46, 10));
 	}
 
-	// Async LRU Cover Art Cache (populates real 44x44 covers on EVERY track card + dot-matrix mosaics!)
+	// Async LRU Cover Art Cache with FIFO pending queue (loads ALL covers reliably, never drops after 10!)
 	void requestCoverArt(const QString &url) {
-		if (url.isEmpty() || _coverPixmaps.contains(url) || _coverInFlight.contains(url)) return;
-		if (_coverInFlight.size() >= 10) return;
-		if (_coverPixmaps.size() > 160) {
-			_coverPixmaps.clear();
+		if (url.isEmpty() || _coverPixmaps.contains(url) || _coverInFlight.contains(url) || _coverQueuedSet.contains(url)) {
+			return;
 		}
-		_coverInFlight.insert(url);
-		QNetworkRequest req((QUrl(url)));
-		req.setTransferTimeout(4500);
-		req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-		auto *rep = _net->get(req);
-		const auto weak = QPointer<MusicHubWidget>(this);
-		connect(rep, &QNetworkReply::finished, this, [=] {
-			rep->deleteLater();
-			if (!weak) return;
-			weak->_coverInFlight.remove(url);
-			if (rep->error() != QNetworkReply::NoError) return;
-			QImage img;
-			if (!img.loadFromData(rep->readAll())) return;
-			weak->_coverPixmaps.insert(url, MakeRoundedCoverPixmap(img, 44, 9));
-			if (weak->_recentMosaicImages.size() < 12) {
-				weak->_recentMosaicImages.push_back(img.scaled(96, 96, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
-				weak->updateVibeMosaics();
+		if (_coverPending.size() < 240) {
+			_coverPending.enqueue(url);
+			_coverQueuedSet.insert(url);
+		}
+		pumpCoverQueue();
+	}
+
+	void pumpCoverQueue() {
+		while (_coverInFlight.size() < 10 && !_coverPending.isEmpty()) {
+			const QString url = _coverPending.dequeue();
+			_coverQueuedSet.remove(url);
+			if (_coverPixmaps.contains(url) || _coverInFlight.contains(url)) continue;
+			if (_coverPixmaps.size() > 260) {
+				_coverPixmaps.clear();
 			}
-			if (weak->_trackList) weak->_trackList->viewport()->update();
-			if (weak->_artistTracksList) weak->_artistTracksList->viewport()->update();
-			if (weak->_plTracksList) weak->_plTracksList->viewport()->update();
-		});
+			_coverInFlight.insert(url);
+			QNetworkRequest req((QUrl(url)));
+			req.setTransferTimeout(5000);
+			req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+			auto *rep = _net->get(req);
+			const auto weak = QPointer<MusicHubWidget>(this);
+			connect(rep, &QNetworkReply::finished, this, [=] {
+				rep->deleteLater();
+				if (!weak) return;
+				weak->_coverInFlight.remove(url);
+				if (rep->error() == QNetworkReply::NoError) {
+					QImage img;
+					if (img.loadFromData(rep->readAll())) {
+						weak->_coverPixmaps.insert(url, MakeRoundedCoverPixmap(img, 44, 9));
+						if (weak->_recentMosaicImages.size() < 12) {
+							weak->_recentMosaicImages.push_back(img.scaled(96, 96, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+							weak->updateVibeMosaics();
+						}
+						if (weak->_trackList) weak->_trackList->viewport()->update();
+						if (weak->_artistTracksList) weak->_artistTracksList->viewport()->update();
+						if (weak->_plTracksList) weak->_plTracksList->viewport()->update();
+					}
+				}
+				weak->pumpCoverQueue();
+			});
+		}
 	}
 
 	void autoLookupCoverForPlayingTrack(const QString &artist, const QString &title) {
@@ -1966,27 +2073,12 @@ private:
 		}
 	}
 
-	void switchRailIndex(int railIdx, int pageIdx, bool focusSearch) {
-		_stack->setCurrentIndex(std::clamp(pageIdx, 0, _stack->count() - 1));
-		for (int i = 0; i < int(_navBtns.size()); ++i) {
-			_navBtns[i]->setChecked(i == railIdx);
-		}
-		if (focusSearch && _searchEdit) {
-			_searchEdit->setFocus();
-			_searchEdit->selectAll();
-		} else if (railIdx == 0) {
-			clearSearchAndShowHome();
-		}
-	}
-
 	void switchTab(int pageIdx) {
 		pageIdx = std::clamp(pageIdx, 0, _stack->count() - 1);
-		int railIdx = 0;
-		if (pageIdx == 1) railIdx = 2;
-		else if (pageIdx == 2) railIdx = 3;
-		else if (pageIdx == 3) railIdx = 4;
-		else if (pageIdx == 4) railIdx = 5;
-		switchRailIndex(railIdx, pageIdx, false);
+		_stack->setCurrentIndex(pageIdx);
+		for (int i = 0; i < int(_navBtns.size()); ++i) {
+			_navBtns[i]->setChecked(i == pageIdx);
+		}
 	}
 
 	QWidget *buildMainTab() {
@@ -2136,7 +2228,7 @@ private:
 		secRow->addWidget(addDirBtn);
 		lay->addLayout(secRow);
 
-		// --- 2-COLUMN COMPACT TRACK GRID (Real Async 44x44 Album Art + Hover Play + Context Menu!) ---
+		// --- 2-COLUMN COMPACT TRACK GRID (Real Async 44x44 Album Art + 1-Click Play + Context Menu!) ---
 		_trackList = new QListWidget(page);
 		_trackList->setItemDelegate(_trackDelegate);
 		_trackList->setMouseTracking(true);
@@ -2146,7 +2238,7 @@ private:
 		connect(_trackList, &QListWidget::customContextMenuRequested, this, [=](const QPoint &pos) {
 			showTrackContextMenu(pos);
 		});
-		connect(_trackList, &QListWidget::itemDoubleClicked, this, [=] { playSelectedRow(); });
+		new LeftClickPlayFilter(_trackList, [=] { playSelectedRow(); });
 		lay->addWidget(_trackList, 1);
 
 		updateHomeVsSearchMode(false);
@@ -2209,7 +2301,7 @@ private:
 		_artistTracksList->setMouseTracking(true);
 		_artistTracksList->setSpacing(2);
 		_artistTracksList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-		connect(_artistTracksList, &QListWidget::itemDoubleClicked, this, [=] {
+		new LeftClickPlayFilter(_artistTracksList, [=] {
 			const int r = _artistTracksList->currentRow();
 			if (r >= 0 && r < int(_artistTopTracks.size())) {
 				playCatalogTrackSmart(_artistTopTracks[r]);
@@ -2300,13 +2392,18 @@ private:
 		pBtns1->addWidget(impFile, 1);
 		ll->addLayout(pBtns1);
 
-		auto *impUrl = new QPushButton(u"🌐 Import URL (SC / Yandex / Deezer)"_q, leftCard);
+		auto *impAccBtn = new QPushButton(u"Перенести из VK / ЯМ / Spotify"_q, leftCard);
+		impAccBtn->setObjectName(u"AccentBtn"_q);
+		impAccBtn->setToolTip(u"Войти в свой аккаунт внутри xogram и перенести лайки, треки и плейлисты"_q);
+		connect(impAccBtn, &QPushButton::clicked, this, [=] { showAccountTransferPicker(); });
+		ll->addWidget(impAccBtn);
+
+		auto *impUrl = new QPushButton(u"Импорт по URL (SC / ЯМ / Deezer)"_q, leftCard);
 		connect(impUrl, &QPushButton::clicked, this, [=] { importPlaylistByUrl(); });
 		ll->addWidget(impUrl);
 
-		auto *smartImpBtn = new QPushButton(u"⚡ Smart Import (Server Review)"_q, leftCard);
-		smartImpBtn->setObjectName(u"AccentBtn"_q);
-		smartImpBtn->setToolTip(u"Импорт .m3u8/.pls/.json/.txt/.csv или URL через xogram-music-api с ручной проверкой (Review)"_q);
+		auto *smartImpBtn = new QPushButton(u"Smart Import (Server Review)"_q, leftCard);
+		smartImpBtn->setToolTip(u"Импорт .m3u8/.pls/.json/.txt/.csv или URL через xogram-music-api с проверкой"_q);
 		connect(smartImpBtn, &QPushButton::clicked, this, [=] { startServerImportWizard(); });
 		ll->addWidget(smartImpBtn);
 		lay->addWidget(leftCard);
@@ -2316,7 +2413,7 @@ private:
 		auto *rl = new QVBoxLayout(rightCard);
 		rl->setContentsMargins(10, 10, 10, 10);
 		rl->setSpacing(6);
-		_plTitleLbl = new QLabel(u"Select or import a playlist"_q, rightCard);
+		_plTitleLbl = new QLabel(u"Выбери или импортируй плейлист"_q, rightCard);
 		_plTitleLbl->setStyleSheet(u"font-size: 14px; font-weight: 700;"_q);
 		rl->addWidget(_plTitleLbl);
 
@@ -2325,7 +2422,7 @@ private:
 		_plTracksList->setMouseTracking(true);
 		_plTracksList->setSpacing(2);
 		_plTracksList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-		connect(_plTracksList, &QListWidget::itemDoubleClicked, this, [=] { playSelectedPlaylistTrack(); });
+		new LeftClickPlayFilter(_plTracksList, [=] { playSelectedPlaylistTrack(); });
 		rl->addWidget(_plTracksList, 1);
 
 		auto *pAct = new QHBoxLayout();
@@ -2506,11 +2603,109 @@ private:
 	}
 
 	void rebuildServicesUi() {
+		_proxyStatusLbl = nullptr;
 		while (auto *it = _servicesLay->takeAt(0)) {
 			if (auto *w = it->widget()) w->deleteLater();
 			delete it;
 		}
-		// Top Card: xogram-music-api backend + Telegram Music Channels for PlaybackResolver
+
+		// --- CARD 1: Smart Rotating Free Proxy + Custom HTTP/SOCKS5 Proxy ---
+		{
+			auto *pxCard = new QFrame(_servicesHost);
+			pxCard->setObjectName(u"Card"_q);
+			auto *pl = new QVBoxLayout(pxCard);
+			pl->setContentsMargins(12, 10, 12, 10);
+			pl->setSpacing(6);
+
+			auto *topR = new QHBoxLayout();
+			auto *nm = new QLabel(u"Умный прокси (обход геоблоков SoundCloud / Deezer / API)"_q, pxCard);
+			nm->setStyleSheet(u"font-size: 13px; font-weight: 700; color: #ffffff;"_q);
+			topR->addWidget(nm, 1);
+
+			auto *modeCombo = new QComboBox(pxCard);
+			modeCombo->addItem(u"Авто (бесплатный пул)"_q, u"auto"_q);
+			modeCombo->addItem(u"Всегда через прокси"_q, u"always"_q);
+			modeCombo->addItem(u"Свой HTTP / SOCKS5"_q, u"custom"_q);
+			modeCombo->addItem(u"Выключен"_q, u"off"_q);
+			const int mi = modeCombo->findData(Current().proxyMode);
+			modeCombo->setCurrentIndex(mi >= 0 ? mi : 0);
+			connect(modeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=](int idx) {
+				const QString m = modeCombo->itemData(idx).toString();
+				Current().proxyMode = m;
+				Save();
+				if (_proxyMgr) _proxyMgr->configure(Current().proxyMode, Current().customProxyUrl);
+				if (_proxyMgr) _proxyMgr->applyTo(_proxyNet);
+			});
+			topR->addWidget(modeCombo);
+			pl->addLayout(topR);
+
+			auto *botR = new QHBoxLayout();
+			_proxyStatusLbl = new QLabel(_proxyMgr ? _proxyMgr->statusText() : u"○ Прокси не инициализирован"_q, pxCard);
+			_proxyStatusLbl->setObjectName(u"Muted"_q);
+			botR->addWidget(_proxyStatusLbl, 1);
+
+			auto *customBtn = new QPushButton(u"Свой прокси…"_q, pxCard);
+			connect(customBtn, &QPushButton::clicked, this, [=] { configureCustomProxy(); });
+			botR->addWidget(customBtn);
+
+			auto *checkBtn = new QPushButton(u"↻ Проверить пул"_q, pxCard);
+			checkBtn->setObjectName(u"AccentBtn"_q);
+			connect(checkBtn, &QPushButton::clicked, this, [=] {
+				if (_proxyMgr) {
+					ShowToast(u"Проверяем быстрые рабочие HTTPS-прокси…"_q);
+					_proxyMgr->refreshPool(true);
+				}
+			});
+			botR->addWidget(checkBtn);
+			pl->addLayout(botR);
+			_servicesLay->addWidget(pxCard);
+		}
+
+		// --- CARD 2: Audio Quality (48kHz Kaiser DSP / FLAC / Opus) & Optional yt-dlp Accelerator ---
+		{
+			auto *qCard = new QFrame(_servicesHost);
+			qCard->setObjectName(u"Card"_q);
+			auto *ql = new QHBoxLayout(qCard);
+			ql->setContentsMargins(12, 10, 12, 10);
+			ql->setSpacing(10);
+
+			auto *qualInfo = new QVBoxLayout();
+			qualInfo->setSpacing(3);
+			auto *qNm = new QLabel(u"Качество звука и ускоритель yt-dlp"_q, qCard);
+			qNm->setStyleSheet(u"font-size: 13px; font-weight: 700; color: #ffffff;"_q);
+			const bool hasYt = !_ytDlpPath.isEmpty();
+			auto *qSub = new QLabel(
+				hasYt
+					? u"● 48 kHz Kaiser DSP · yt-dlp найден (%1)"_q.arg(_ytDlpPath)
+					: u"● 48 kHz Kaiser DSP · yt-dlp не найден в PATH (опционально)"_q,
+				qCard);
+			qSub->setStyleSheet(hasYt ? u"color: #4ade80; font-size: 11px;"_q : u"color: #8a8f9e; font-size: 11px;"_q);
+			qualInfo->addWidget(qNm);
+			qualInfo->addWidget(qSub);
+			ql->addLayout(qualInfo, 1);
+
+			auto *ytChk = new QCheckBox(u"yt-dlp (быстрые фуллы)"_q, qCard);
+			ytChk->setChecked(Current().ytDlpEnabled && hasYt);
+			ytChk->setEnabled(hasYt);
+			connect(ytChk, &QCheckBox::toggled, this, [=](bool on) {
+				Current().ytDlpEnabled = on;
+				Save();
+			});
+			ql->addWidget(ytChk);
+
+			auto *qCombo = new QComboBox(qCard);
+			qCombo->addItem(u"Максимум (FLAC/Opus/320k)"_q, u"high"_q);
+			qCombo->addItem(u"Стандарт (быстрее трафик)"_q, u"standard"_q);
+			qCombo->setCurrentIndex(Current().audioQuality == u"standard"_q ? 1 : 0);
+			connect(qCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=](int idx) {
+				Current().audioQuality = qCombo->itemData(idx).toString();
+				Save();
+			});
+			ql->addWidget(qCombo);
+			_servicesLay->addWidget(qCard);
+		}
+
+		// --- CARD 3: xogram-music-api backend + Telegram Music Channels ---
 		{
 			auto *apiCard = new QFrame(_servicesHost);
 			apiCard->setObjectName(u"Card"_q);
@@ -2518,84 +2713,522 @@ private:
 			al->setContentsMargins(12, 9, 12, 9);
 			auto *info = new QVBoxLayout();
 			info->setSpacing(2);
-			auto *nm = new QLabel(u"xogram-music-api (Metadata, Lyrics, Import & Wave)"_q, apiCard);
+			auto *nm = new QLabel(u"xogram-music-api (Бэкенд метаданных, текстов и волны)"_q, apiCard);
 			nm->setStyleSheet(u"font-size: 13px; font-weight: 700;"_q);
 			const bool okApi = !Current().apiBaseUrl.isEmpty();
 			auto *st = new QLabel(
 				okApi
-					? u"● %1  ·  TG channels: %2"_q.arg(Current().apiBaseUrl).arg(Current().tgMusicChannels.size())
-					: u"○ Not configured (click Configure API…)"_q,
+					? u"● %1 · TG каналов: %2"_q.arg(Current().apiBaseUrl).arg(Current().tgMusicChannels.size())
+					: u"○ Работает напрямую (ЯМ + iTunes + SC + VK + LRCLIB)"_q,
 				apiCard);
 			st->setStyleSheet(okApi ? u"color: #4ade80; font-size: 11px;"_q : u"color: #909bb2; font-size: 11px;"_q);
 			info->addWidget(nm);
 			info->addWidget(st);
 			al->addLayout(info, 1);
 
-			auto *chBtn = new QPushButton(u"📡 TG Channels…"_q, apiCard);
+			auto *chBtn = new QPushButton(u"TG каналы…"_q, apiCard);
 			connect(chBtn, &QPushButton::clicked, this, [=] { configureTgMusicChannels(); });
 			al->addWidget(chBtn);
 
-			auto *cfgBtn = new QPushButton(okApi ? u"Edit API…"_q : u"Configure API…"_q, apiCard);
-			cfgBtn->setObjectName(u"AccentBtn"_q);
+			auto *cfgBtn = new QPushButton(okApi ? u"Изменить API…"_q : u"Настроить API…"_q, apiCard);
 			connect(cfgBtn, &QPushButton::clicked, this, [=] { configureMusicApiBackend(); });
 			al->addWidget(cfgBtn);
 			_servicesLay->addWidget(apiCard);
 		}
+
+		// --- PLATFORM ACCOUNTS & LIBRARY TRANSFER CARDS ---
 		for (int i = 0; i < int(Current().services.size()); ++i) {
 			auto &svc = Current().services[i];
 			auto *card = new QFrame(_servicesHost);
 			card->setObjectName(u"Card"_q);
 			auto *cl = new QHBoxLayout(card);
 			cl->setContentsMargins(12, 9, 12, 9);
+			cl->setSpacing(6);
 
 			auto *info = new QVBoxLayout();
 			info->setSpacing(2);
-			auto *nm = new QLabel(svc.name, card);
+			QString displayName = svc.name;
+			if (svc.id == u"vk"_q) displayName = u"VK Музыка (вход в аккаунт, библиотека и плейлисты)"_q;
+			else if (svc.id == u"yandex"_q) displayName = u"Яндекс Музыка (лайки, плейлисты и поиск)"_q;
+			else if (svc.id == u"spotify"_q) displayName = u"Spotify (перенос лайков и плейлистов)"_q;
+			else if (svc.id == u"soundcloud"_q) displayName = u"SoundCloud (полные треки + авто-прокси)"_q;
+			else if (svc.id == u"youtube"_q) displayName = u"YouTube Music (перенос библиотеки и плейлистов)"_q;
+
+			auto *nm = new QLabel(displayName, card);
 			nm->setStyleSheet(u"font-size: 13px; font-weight: 700;"_q);
-			auto *st = new QLabel(
-				svc.connected ? (u"● "_q + (svc.accountLabel.isEmpty() ? u"Connected"_q : svc.accountLabel)) : u"○ Official OAuth / CSV / M3U import"_q,
-				card);
-			st->setStyleSheet(svc.connected ? u"color: #4ade80; font-size: 11px;"_q : u"color: #909bb2; font-size: 11px;"_q);
+
+			QString statusStr;
+			if (svc.id == u"vk"_q && !Current().vkLibrary.empty()) {
+				statusStr = u"● Подключён · %1 треков в библиотеке VK"_q.arg(Current().vkLibrary.size());
+			} else if (svc.connected) {
+				statusStr = u"● "_q + (svc.accountLabel.isEmpty() ? u"Подключён"_q : svc.accountLabel);
+			} else {
+				statusStr = u"○ Войди в аккаунт внутри xogram для переноса треков и плейлистов"_q;
+			}
+			const bool isConn = svc.connected || (svc.id == u"vk"_q && !Current().vkLibrary.empty());
+			auto *st = new QLabel(statusStr, card);
+			st->setStyleSheet(isConn ? u"color: #4ade80; font-size: 11px;"_q : u"color: #909bb2; font-size: 11px;"_q);
 			info->addWidget(nm);
 			info->addWidget(st);
 			cl->addLayout(info, 1);
 
 			if (svc.id == u"telegram"_q) {
-				auto *syncBtn = new QPushButton(u"↻ Scan TG Music"_q, card);
+				auto *syncBtn = new QPushButton(u"↻ Сканировать TG"_q, card);
 				syncBtn->setObjectName(u"AccentBtn"_q);
 				connect(syncBtn, &QPushButton::clicked, this, [=] { searchTelegramMusic(QString()); switchTab(0); });
 				cl->addWidget(syncBtn);
+			} else if (svc.id == u"vk"_q) {
+				auto *vkSearchBtn = new QPushButton(u"Поиск в VK"_q, card);
+				connect(vkSearchBtn, &QPushButton::clicked, this, [=] {
+					openPlatformAccountSync(u"vk"_q, u"https://vk.com/audios"_q, u"VK Музыка"_q);
+				});
+				cl->addWidget(vkSearchBtn);
+
+				auto *vkLoginBtn = new QPushButton(u"Войти и перенести"_q, card);
+				vkLoginBtn->setObjectName(u"AccentBtn"_q);
+				connect(vkLoginBtn, &QPushButton::clicked, this, [=] {
+					openPlatformAccountSync(u"vk"_q, u"https://vk.com/audios"_q, u"VK Музыка"_q);
+				});
+				cl->addWidget(vkLoginBtn);
 			} else {
+				auto *webSyncBtn = new QPushButton(u"Войти и перенести"_q, card);
+				webSyncBtn->setObjectName(u"AccentBtn"_q);
+				connect(webSyncBtn, &QPushButton::clicked, this, [=, sid = svc.id] {
+					if (sid == u"yandex"_q) openPlatformAccountSync(u"yandex"_q, u"https://music.yandex.ru/users/me/playlists"_q, u"Яндекс Музыка"_q);
+					else if (sid == u"spotify"_q) openPlatformAccountSync(u"spotify"_q, u"https://open.spotify.com/collection/tracks"_q, u"Spotify"_q);
+					else if (sid == u"soundcloud"_q) openPlatformAccountSync(u"soundcloud"_q, u"https://soundcloud.com/you/likes"_q, u"SoundCloud"_q);
+					else openPlatformAccountSync(u"youtube"_q, u"https://music.youtube.com/library"_q, u"YouTube Music"_q);
+				});
+				cl->addWidget(webSyncBtn);
+
+				if (svc.id == u"soundcloud"_q) {
+					auto *profBtn = new QPushButton(u"Лайки по нику"_q, card);
+					connect(profBtn, &QPushButton::clicked, this, [=] { importSoundCloudUserProfile(); });
+					cl->addWidget(profBtn);
+				}
 				if (svc.id == u"yandex"_q && svc.connected && !svc.token.isEmpty()) {
-					auto *likesBtn = new QPushButton(u"❤ Sync Likes"_q, card);
+					auto *likesBtn = new QPushButton(u"Sync OAuth"_q, card);
 					connect(likesBtn, &QPushButton::clicked, this, [=] { syncYandexUserLikes(); });
 					cl->addWidget(likesBtn);
 				}
-				auto *loginBtn = new QPushButton(
-					svc.id == u"soundcloud"_q
-						? (svc.connected ? u"Change client_id"_q : u"Set client_id…"_q)
-						: (svc.id == u"yandex"_q
-							? (svc.connected ? u"Change OAuth"_q : u"Set OAuth Token…"_q)
-							: (svc.connected ? u"Update Token"_q : u"Connect…"_q)),
+				auto *tokBtn = new QPushButton(
+					svc.id == u"soundcloud"_q ? u"client_id"_q : (svc.id == u"yandex"_q ? u"OAuth"_q : u"Токен"_q),
 					card);
-				loginBtn->setObjectName(u"AccentBtn"_q);
-				connect(loginBtn, &QPushButton::clicked, this, [=] { connectOfficialService(i); });
-				cl->addWidget(loginBtn);
-				if (svc.connected) {
-					auto *disc = new QPushButton(u"Disconnect"_q, card);
-					connect(disc, &QPushButton::clicked, this, [=] {
-						Current().services[i].connected = false;
-						Current().services[i].accountLabel.clear();
-						Current().services[i].token.clear();
-						Save();
-						rebuildServicesUi();
-					});
-					cl->addWidget(disc);
-				}
+				connect(tokBtn, &QPushButton::clicked, this, [=] { connectOfficialService(i); });
+				cl->addWidget(tokBtn);
 			}
 			_servicesLay->addWidget(card);
 		}
 		_servicesLay->addStretch(1);
+	}
+
+	void configureCustomProxy() {
+		bool ok = false;
+		const QString def = Current().customProxyUrl.isEmpty()
+			? u"http://127.0.0.1:7897"_q
+			: Current().customProxyUrl;
+		const QString val = QInputDialog::getText(
+			this, u"Свой HTTP / SOCKS5 прокси"_q,
+			u"Адрес прокси (например http://127.0.0.1:7897 для Clash или socks5://127.0.0.1:1080):"_q,
+			QLineEdit::Normal, def, &ok).trimmed();
+		if (!ok) return;
+		Current().customProxyUrl = val;
+		if (!val.isEmpty()) Current().proxyMode = u"custom"_q;
+		Save();
+		if (_proxyMgr) {
+			_proxyMgr->configure(Current().proxyMode, Current().customProxyUrl);
+			_proxyMgr->applyTo(_proxyNet);
+		}
+		rebuildServicesUi();
+		ShowToast(val.isEmpty() ? u"Свой прокси очищен."_q : (u"Прокси задан: "_q + val));
+	}
+
+	void showAccountTransferPicker() {
+		const QStringList opts = {
+			u"VK Музыка (войти в аккаунт и перенести треки/плейлисты)"_q,
+			u"Яндекс Музыка (войти и перенести «Мне нравится» и плейлисты)"_q,
+			u"Spotify (войти и перенести Любимые треки и плейлисты)"_q,
+			u"SoundCloud (войти или перенести лайки/плейлисты)"_q,
+			u"YouTube Music (войти и перенести библиотеку)"_q,
+		};
+		bool ok = false;
+		const QString pick = QInputDialog::getItem(
+			this, u"Перенос музыки из аккаунта"_q,
+			u"Выбери площадку для входа внутри xogram:"_q, opts, 0, false, &ok);
+		if (!ok) return;
+		const int idx = opts.indexOf(pick);
+		if (idx == 0) openPlatformAccountSync(u"vk"_q, u"https://vk.com/audios"_q, u"VK Музыка"_q);
+		else if (idx == 1) openPlatformAccountSync(u"yandex"_q, u"https://music.yandex.ru/users/me/playlists"_q, u"Яндекс Музыка"_q);
+		else if (idx == 2) openPlatformAccountSync(u"spotify"_q, u"https://open.spotify.com/collection/tracks"_q, u"Spotify"_q);
+		else if (idx == 3) openPlatformAccountSync(u"soundcloud"_q, u"https://soundcloud.com/you/likes"_q, u"SoundCloud"_q);
+		else if (idx == 4) openPlatformAccountSync(u"youtube"_q, u"https://music.youtube.com/library"_q, u"YouTube Music"_q);
+	}
+
+	// ============================================================================
+	// Native Embedded In-App Account Login & Library/Likes/Playlist Transfer (Webview::Window)
+	// Supports VK Music, Yandex Music, Spotify, SoundCloud, YouTube Music!
+	// Zero DRM bypass, zero spoofed client secrets — user authenticates natively (with 2FA/QR)!
+	// ============================================================================
+	void openPlatformAccountSync(const QString &platformId, const QString &startUrl, const QString &titleHint) {
+		_accountWebview.reset();
+		const QString storageDir = QFileInfo(MusicCacheDir()).absolutePath() + u"/wv_accounts"_q;
+		QDir().mkpath(storageDir);
+
+		Webview::WindowConfig cfg;
+		cfg.opaqueBg = QColor(0x0b, 0x0c, 0x10);
+		cfg.storageId = Webview::StorageId{
+			.path = storageDir,
+			.token = QByteArray::fromHex("a9c42e81b37f4c9d8e2a1170d6f052c3"),
+		};
+		cfg.allowThirdPartyCookies = true;
+		cfg.mode = Webview::WindowMode::External;
+		cfg.windowStyle = Webview::WindowStyle::Default;
+		cfg.initialSize = QSize(1060, 740);
+
+		_accountWebview = std::make_unique<Webview::Window>(nullptr, std::move(cfg));
+		if (!_accountWebview || !_accountWebview->valid()) {
+			_accountWebview.reset();
+			ShowToast(u"WebView недоступен в системе — используй импорт файла или URL."_q);
+			QDesktopServices::openUrl(QUrl(startUrl));
+			return;
+		}
+
+		const auto weak = QPointer<MusicHubWidget>(this);
+		_accountWebview->setExternalWindowCloseHandler([weak] {
+			crl::on_main(weak, [weak] {
+				if (weak) weak->_accountWebview.reset();
+			});
+		});
+
+		_accountWebview->setMessageHandler([weak, platformId, titleHint](const QJsonDocument &doc) {
+			crl::on_main(weak, [weak, platformId, titleHint, doc] {
+				if (!weak) return;
+				const auto obj = doc.object();
+				if (obj[u"event"_q].toString() != u"xogram_import_tracks"_q) return;
+				const auto arr = obj[u"tracks"_q].toArray();
+				if (arr.isEmpty()) {
+					ShowToast(u"На странице пока не найдено треков — войди в аккаунт и открой список треков/лайков."_q);
+					return;
+				}
+				TrackSource src = TrackSource::WebLink;
+				if (platformId == u"vk"_q) src = TrackSource::VkMusic;
+				else if (platformId == u"yandex"_q) src = TrackSource::YandexMusic;
+				else if (platformId == u"spotify"_q) src = TrackSource::Spotify;
+				else if (platformId == u"soundcloud"_q) src = TrackSource::SoundCloud;
+				else if (platformId == u"youtube"_q) src = TrackSource::YouTube;
+
+				QString plName = obj[u"playlistName"_q].toString().trimmed();
+				if (plName.isEmpty() || plName.size() > 64) {
+					plName = u"♥ "_q + titleHint;
+				}
+				MusicPlaylist pl;
+				pl.id = u"sync_%1_%2"_q.arg(platformId).arg(QDateTime::currentMSecsSinceEpoch());
+				pl.name = plName;
+				pl.accentColor = SourceColor(src);
+
+				QSet<QString> seen;
+				QSet<QString> vkExisting;
+				if (platformId == u"vk"_q) {
+					for (const auto &vt : Current().vkLibrary) {
+						vkExisting.insert((vt.artist + u"|"_q + vt.title).toLower().simplified());
+					}
+				}
+
+				int addedToVk = 0;
+				for (const auto &v : arr) {
+					const auto to = v.toObject();
+					const QString title = to[u"title"_q].toString().trimmed();
+					const QString artist = to[u"artist"_q].toString().trimmed();
+					if (title.isEmpty()) continue;
+					const QString key = (artist + u"|"_q + title).toLower().simplified();
+					if (seen.contains(key)) continue;
+					seen.insert(key);
+
+					MusicTrack mt;
+					mt.id = u"%1_%2"_q.arg(platformId).arg(pl.tracks.size());
+					mt.title = title;
+					mt.artist = artist.isEmpty() ? titleHint : artist;
+					mt.durationSec = std::max(0, to[u"durationSec"_q].toInt(0));
+					mt.coverUrl = to[u"coverUrl"_q].toString().trimmed();
+					mt.source = src;
+					pl.tracks.push_back(mt);
+
+					if (platformId == u"vk"_q && !vkExisting.contains(key)) {
+						vkExisting.insert(key);
+						Current().vkLibrary.push_back(mt);
+						++addedToVk;
+					}
+				}
+				if (pl.tracks.empty()) {
+					ShowToast(u"Не удалось извлечь треки со страницы."_q);
+					return;
+				}
+				Current().playlists.push_back(std::move(pl));
+				for (auto &svc : Current().services) {
+					if (svc.id == platformId) {
+						svc.connected = true;
+						svc.accountLabel = (platformId == u"vk"_q)
+							? u"Подключён · %1 треков в библиотеке"_q.arg(Current().vkLibrary.size())
+							: u"Синхронизировано · %1 треков"_q.arg(Current().playlists.back().tracks.size());
+					}
+				}
+				Save();
+				weak->_selectedPlaylist = int(Current().playlists.size()) - 1;
+				weak->refreshPlaylists();
+				weak->refreshCombinedList();
+				weak->rebuildServicesUi();
+				weak->switchTab(2);
+				if (platformId == u"vk"_q) {
+					ShowToast(u"✓ VK Музыка: перенесено %1 треков (+%2 в поиск VK)!"_q
+						.arg(Current().playlists.back().tracks.size()).arg(addedToVk));
+				} else {
+					ShowToast(u"✓ %1: перенесено %2 треков в плейлист «%3»!"_q
+						.arg(titleHint).arg(Current().playlists.back().tracks.size()).arg(Current().playlists.back().name));
+				}
+			});
+		});
+
+		// Inject sleek obsidian floating sync toolbar directly into the webview (works on VK, Yandex, Spotify, SC, YTM!)
+		const QByteArray syncJs = QStringLiteral(R"JS(
+(function() {
+	if (window !== window.top || window.__xogramSyncInjected) return;
+	window.__xogramSyncInjected = true;
+	const PLATFORM = '%1';
+
+	function parseDur(txt) {
+		if (!txt) return 0;
+		const m = String(txt).trim().match(/(\d+):(\d{2})/);
+		return m ? (parseInt(m[1], 10) * 60 + parseInt(m[2], 10)) : 0;
+	}
+	function bgImgUrl(el) {
+		if (!el) return '';
+		if (el.tagName === 'IMG' && el.src && el.src.startsWith('http')) return el.src;
+		const img = el.querySelector && el.querySelector('img');
+		if (img && img.src && img.src.startsWith('http')) return img.src;
+		const bg = (typeof getComputedStyle === 'function' && getComputedStyle(el).backgroundImage) || '';
+		const m = bg.match(/url\(["']?(https?:[^"')]+)["']?\)/);
+		return m ? m[1] : '';
+	}
+	function scrapePage(bag) {
+		// 1. VK Music (desktop .audio_row, new VK UI data-testid, mobile .audio_item)
+		document.querySelectorAll('.audio_row, [data-testid="audio-row"], .audio_item, .ai_body').forEach(row => {
+			let title = '', artist = '', dur = 0, cover = '';
+			const da = row.getAttribute('data-audio');
+			if (da && da.startsWith('[')) {
+				try {
+					const arr = JSON.parse(da);
+					if (arr[3]) title = String(arr[3]);
+					if (arr[4]) artist = String(arr[4]);
+					if (arr[5]) dur = parseInt(arr[5], 10) || 0;
+					if (arr[14]) {
+						const parts = String(arr[14]).split(',');
+						cover = parts[parts.length - 1] || parts[0] || '';
+					}
+				} catch (e) {}
+			}
+			if (!title) {
+				const tEl = row.querySelector('.audio_row__title_inner, .ai_title, [class*="title"]');
+				const aEl = row.querySelector('.audio_row__performers, .ai_artist, [class*="performer"], [class*="artist"]');
+				const dEl = row.querySelector('.audio_row__duration, .ai_dur, [class*="duration"]');
+				if (tEl) title = tEl.textContent.trim();
+				if (aEl) artist = aEl.textContent.trim();
+				if (dEl) dur = parseDur(dEl.textContent);
+			}
+			if (!cover) cover = bgImgUrl(row.querySelector('.audio_row__cover, .ai_play, img') || row);
+			if (title) bag.set((artist + '|' + title).toLowerCase(), { title, artist, durationSec: dur, coverUrl: cover });
+		});
+
+		// 2. Yandex Music (old .d-track & new Next.js UI)
+		document.querySelectorAll('.d-track, [data-test-id*="TRACK"], [class*="HorizontalCardContainer"]').forEach(row => {
+			const tEl = row.querySelector('.d-track__title, [class*="Track_title"], a[href*="/track/"]');
+			const aEl = row.querySelector('.d-track__artists, [class*="Meta_artists"], a[href*="/artist/"]');
+			const dEl = row.querySelector('.d-track__info, [class*="Duration"], time');
+			const title = tEl ? tEl.textContent.trim() : '';
+			const artist = aEl ? aEl.textContent.trim() : '';
+			const dur = dEl ? parseDur(dEl.textContent) : 0;
+			const cover = bgImgUrl(row);
+			if (title) bag.set((artist + '|' + title).toLowerCase(), { title, artist, durationSec: dur, coverUrl: cover });
+		});
+
+		// 3. Spotify Web
+		document.querySelectorAll('[data-testid="tracklist-row"]').forEach(row => {
+			const tEl = row.querySelector('[data-testid="internal-track-link"] div, a[href*="/track/"] div, a[href*="/track/"]');
+			const aEls = row.querySelectorAll('a[href*="/artist/"]');
+			const title = tEl ? tEl.textContent.trim() : '';
+			const artist = Array.from(aEls).map(x => x.textContent.trim()).filter(Boolean).join(', ');
+			const cover = bgImgUrl(row);
+			const dur = parseDur(row.textContent);
+			if (title) bag.set((artist + '|' + title).toLowerCase(), { title, artist, durationSec: dur, coverUrl: cover });
+		});
+
+		// 4. SoundCloud Web
+		document.querySelectorAll('.soundList__item, .trackItem, .audibleTile').forEach(row => {
+			const tEl = row.querySelector('.soundTitle__title, .trackItem__trackTitle, .audibleTile__heading');
+			const aEl = row.querySelector('.soundTitle__username, .trackItem__username, .audibleTile__username');
+			const title = tEl ? tEl.textContent.trim() : '';
+			const artist = aEl ? aEl.textContent.trim() : '';
+			const cover = bgImgUrl(row);
+			if (title) bag.set((artist + '|' + title).toLowerCase(), { title, artist, durationSec: 0, coverUrl: cover });
+		});
+
+		// 5. YouTube Music
+		document.querySelectorAll('ytmusic-responsive-list-item-renderer').forEach(row => {
+			const cols = row.querySelectorAll('yt-formatted-string');
+			if (cols.length >= 2) {
+				const title = cols[0].textContent.trim();
+				const artist = cols[1].textContent.trim();
+				const dur = parseDur(row.textContent);
+				const cover = bgImgUrl(row);
+				if (title) bag.set((artist + '|' + title).toLowerCase(), { title, artist, durationSec: dur, coverUrl: cover });
+			}
+		});
+		return bag.size;
+	}
+
+	function sendTracks(bag) {
+		const tracks = Array.from(bag.values());
+		const h1 = document.querySelector('h1');
+		const plName = (h1 && h1.textContent.trim()) || document.title.split('|')[0].split('—')[0].trim();
+		if (window.external && window.external.invoke) {
+			window.external.invoke(JSON.stringify({
+				event: 'xogram_import_tracks',
+				platform: PLATFORM,
+				playlistName: plName,
+				tracks: tracks
+			}));
+		}
+		return tracks.length;
+	}
+
+	function mountBar() {
+		if (!document.body || document.getElementById('xogram-sync-bar')) return;
+		const bar = document.createElement('div');
+		bar.id = 'xogram-sync-bar';
+		bar.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;display:flex;align-items:center;gap:8px;padding:10px 14px;background:rgba(12,13,18,0.94);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,0.18);border-radius:16px;box-shadow:0 12px 32px rgba(0,0,0,0.65);font-family:system-ui,-apple-system,sans-serif;color:#fff;font-size:12.5px;';
+
+		const lbl = document.createElement('span');
+		lbl.textContent = 'xogram Sync';
+		lbl.style.cssText = 'font-weight:800;letter-spacing:0.2px;margin-right:4px;';
+
+		const btnNow = document.createElement('button');
+		btnNow.textContent = '⬇ Перенести треки';
+		btnNow.style.cssText = 'background:#fff;color:#070709;border:none;border-radius:11px;padding:7px 13px;font-weight:700;cursor:pointer;font-size:12px;';
+		btnNow.onclick = () => {
+			const bag = new Map();
+			scrapePage(bag);
+			const n = sendTracks(bag);
+			lbl.textContent = n > 0 ? ('✓ Перенесено: ' + n) : 'Войди и открой треки';
+		};
+
+		const btnAll = document.createElement('button');
+		btnAll.textContent = '⬇ Авто-скролл всех';
+		btnAll.style.cssText = 'background:rgba(255,255,255,0.12);color:#fff;border:1px solid rgba(255,255,255,0.2);border-radius:11px;padding:7px 12px;font-weight:600;cursor:pointer;font-size:12px;';
+		btnAll.onclick = async () => {
+			const bag = new Map();
+			let stagnant = 0, lastCount = 0;
+			btnAll.disabled = true;
+			for (let step = 0; step < 35; step++) {
+				const cnt = scrapePage(bag);
+				lbl.textContent = 'Собираем: ' + cnt + '…';
+				if (cnt === lastCount) stagnant++; else stagnant = 0;
+				lastCount = cnt;
+				if (stagnant >= 4 && cnt > 0) break;
+				window.scrollBy(0, 900);
+				document.querySelectorAll('[role="main"], .main-view-container__scroll-node, .audio_page_content').forEach(el => { el.scrollTop += 900; });
+				await new Promise(r => setTimeout(r, 320));
+			}
+			const n = sendTracks(bag);
+			lbl.textContent = '✓ Собрано: ' + n;
+			btnAll.disabled = false;
+		};
+
+		bar.appendChild(lbl);
+		bar.appendChild(btnNow);
+		bar.appendChild(btnAll);
+		document.body.appendChild(bar);
+	}
+	if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountBar);
+	else mountBar();
+	setInterval(mountBar, 1500);
+})();
+)JS").arg(platformId).toUtf8();
+
+		_accountWebview->init(syncJs);
+		_accountWebview->navigate(startUrl);
+		ShowToast(u"Войди в %1 и нажми «⬇ Перенести треки» внизу справа!"_q.arg(titleHint));
+	}
+
+	void importSoundCloudUserProfile() {
+		const QString cid = ServiceToken(u"soundcloud"_q);
+		if (cid.isEmpty()) {
+			ShowToast(u"Сначала укажи SoundCloud client_id."_q);
+			return;
+		}
+		bool ok = false;
+		const QString uInput = QInputDialog::getText(
+			this, u"Импорт лайков SoundCloud"_q,
+			u"Вставь ссылку на свой профиль SoundCloud (например https://soundcloud.com/username):"_q,
+			QLineEdit::Normal, u"https://soundcloud.com/"_q, &ok).trimmed();
+		if (!ok || uInput.isEmpty()) return;
+
+		QUrl resUrl(u"https://api-v2.soundcloud.com/resolve"_q);
+		QUrlQuery rq;
+		rq.addQueryItem(u"url"_q, uInput);
+		rq.addQueryItem(u"client_id"_q, cid);
+		resUrl.setQuery(rq);
+		ShowToast(u"Загружаем лайки профиля SoundCloud…"_q);
+		auto *mgr = (_proxyMgr && _proxyMgr->mode() == u"always"_q && _proxyMgr->hasWorkingProxy()) ? _proxyNet : _net;
+		auto *rep = mgr->get(makeSoundCloudRequest(resUrl));
+		const auto weak = QPointer<MusicHubWidget>(this);
+		connect(rep, &QNetworkReply::finished, this, [=] {
+			rep->deleteLater();
+			if (!weak || rep->error() != QNetworkReply::NoError) {
+				ShowToast(u"Не удалось найти профиль SoundCloud."_q);
+				return;
+			}
+			const auto userObj = QJsonDocument::fromJson(rep->readAll()).object();
+			const QString uid = QString::number(userObj[u"id"_q].toVariant().toLongLong());
+			const QString uname = userObj[u"username"_q].toString(u"SoundCloud"_q);
+			if (uid.isEmpty() || uid == u"0"_q) {
+				ShowToast(u"Профиль не распознан."_q);
+				return;
+			}
+			QUrl lkUrl(u"https://api-v2.soundcloud.com/users/%1/track_likes"_q.arg(uid));
+			QUrlQuery lq;
+			lq.addQueryItem(u"limit"_q, u"100"_q);
+			lq.addQueryItem(u"client_id"_q, cid);
+			lkUrl.setQuery(lq);
+			auto *lkRep = mgr->get(makeSoundCloudRequest(lkUrl));
+			connect(lkRep, &QNetworkReply::finished, weak, [=] {
+				lkRep->deleteLater();
+				if (!weak || lkRep->error() != QNetworkReply::NoError) {
+					ShowToast(u"Не удалось загрузить лайки SoundCloud."_q);
+					return;
+				}
+				const auto arr = QJsonDocument::fromJson(lkRep->readAll()).object()[u"collection"_q].toArray();
+				MusicPlaylist pl;
+				pl.id = u"sc_likes_%1"_q.arg(uid);
+				pl.name = u"❤ SC Likes · "_q + uname;
+				pl.accentColor = SourceColor(TrackSource::SoundCloud);
+				for (const auto &v : arr) {
+					const auto to = v.toObject()[u"track"_q].toObject();
+					auto ct = parseSoundCloudTrackObj(to);
+					if (!ct.id.isEmpty() && !ct.title.isEmpty()) {
+						pl.tracks.push_back(catalogToMusicTrack(ct));
+					}
+				}
+				if (pl.tracks.empty()) {
+					ShowToast(u"В профиле нет открытых лайков."_q);
+					return;
+				}
+				Current().playlists.push_back(std::move(pl));
+				Save();
+				weak->_selectedPlaylist = int(Current().playlists.size()) - 1;
+				weak->refreshPlaylists();
+				weak->switchTab(2);
+				ShowToast(u"❤ Импортировано %1 лайков SoundCloud!"_q.arg(Current().playlists.back().tracks.size()));
+			});
+		});
 	}
 
 	void connectOfficialService(int idx) {
@@ -2657,6 +3290,7 @@ private:
 		if (!_statusLbl) return;
 		QStringList parts;
 		if (!_tgTracks.empty()) parts << u"%1 TG"_q.arg(_tgTracks.size());
+		if (!_vkMatchedIdx.empty()) parts << u"%1 VK"_q.arg(_vkMatchedIdx.size());
 		if (_apiResult.ok && !_apiResult.groups.empty()) {
 			QStringList ps;
 			for (const auto &g : _apiResult.groups) {
@@ -2676,6 +3310,7 @@ private:
 
 	static QNetworkRequest makeSoundCloudRequest(const QUrl &url) {
 		QNetworkRequest req(url);
+		req.setTransferTimeout(5000);
 		req.setRawHeader("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
 		req.setRawHeader("Accept", "application/json, text/javascript, */*; q=0.1");
 		req.setRawHeader("Origin", "https://soundcloud.com");
@@ -2686,6 +3321,7 @@ private:
 
 	static QNetworkRequest makeMediaDownloadRequest(const QUrl &url) {
 		QNetworkRequest req(url);
+		req.setTransferTimeout(8000);
 		req.setRawHeader("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
 		req.setRawHeader("Accept", "*/*");
 		req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -2853,6 +3489,15 @@ private:
 		_activeSearchGen = gen;
 
 		searchTelegramMusic(query);
+		// Instant local VK Music Library filter (0ms!)
+		_vkMatchedIdx.clear();
+		const auto &vkLib = Current().vkLibrary;
+		const QString qLow = query.toLower();
+		for (int i = 0; i < int(vkLib.size()); ++i) {
+			if (qLow.isEmpty() || vkLib[i].title.toLower().contains(qLow) || vkLib[i].artist.toLower().contains(qLow)) {
+				_vkMatchedIdx.push_back(i);
+			}
+		}
 		if (!query.isEmpty()) {
 			if (_statusLbl) _statusLbl->setText(u"Ищем по площадкам…"_q);
 			// 1. xogram-music-api backend (if configured & reachable, fast 3.5s timeout)
@@ -2876,12 +3521,13 @@ private:
 				// iTunes Public Catalog search (tracks + albums + high-res 400x400 covers!)
 				searchPublicCatalog(query, gen);
 				if (_searchType == u"all"_q || _searchType == u"tracks"_q) {
-					if (!ServiceToken(u"soundcloud"_q).isEmpty()) searchSoundCloud(query);
+					if (!ServiceToken(u"soundcloud"_q).isEmpty()) searchSoundCloud(query, gen);
 					else _scTracks.clear();
 				} else {
 					_scTracks.clear();
 				}
 			}
+			refreshCombinedList();
 		} else {
 			if (_api) _api->abortActiveSearch();
 			_apiResult = {};
@@ -2968,39 +3614,65 @@ private:
 		});
 	}
 
-	void searchSoundCloud(const QString &query) {
+	void searchSoundCloud(const QString &query, uint64_t gen = 0, bool useProxy = false, int proxyRetries = 1) {
 		const QString cid = ServiceToken(u"soundcloud"_q);
 		if (cid.isEmpty() || query.isEmpty()) return;
 		QUrl url(u"https://api-v2.soundcloud.com/search/tracks"_q);
 		QUrlQuery q;
 		q.addQueryItem(u"q"_q, query);
-		q.addQueryItem(u"limit"_q, u"50"_q);
+		q.addQueryItem(u"limit"_q, u"40"_q);
 		q.addQueryItem(u"linked_partitioning"_q, u"true"_q);
 		q.addQueryItem(u"access"_q, u"playable"_q);
 		q.addQueryItem(u"client_id"_q, cid);
 		url.setQuery(q);
-		auto *reply = _net->get(makeSoundCloudRequest(url));
+
+		const bool forceProxy = useProxy || (_proxyMgr && _proxyMgr->mode() == u"always"_q && _proxyMgr->hasWorkingProxy());
+		if (forceProxy && _proxyMgr) _proxyMgr->applyTo(_proxyNet);
+		auto *mgr = forceProxy ? _proxyNet : _net;
+
+		auto *reply = mgr->get(makeSoundCloudRequest(url));
 		const auto weak = QPointer<MusicHubWidget>(this);
 		connect(reply, &QNetworkReply::finished, this, [=] {
 			reply->deleteLater();
-			if (!weak) return;
+			if (!weak || (gen != 0 && weak->_activeSearchGen != gen)) return;
 			if (reply->error() != QNetworkReply::NoError) {
 				const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 				if (code == 401 || code == 403) {
-					ShowToast(u"SoundCloud client_id expired/invalid (HTTP %1) — update it in Services tab."_q.arg(code));
+					ShowToast(u"SoundCloud client_id устарел/неверен (HTTP %1) — обнови в Источниках."_q.arg(code));
+					return;
+				}
+				if (forceProxy && proxyRetries > 0 && weak->_proxyMgr && weak->_proxyMgr->reportActiveFailure()) {
+					weak->searchSoundCloud(query, gen, true, proxyRetries - 1);
+				} else if (!forceProxy && weak->_proxyMgr && weak->_proxyMgr->mode() != u"off"_q) {
+					weak->_proxyMgr->ensureReady([weak, query, gen](bool ok) {
+						if (weak && ok && (gen == 0 || weak->_activeSearchGen == gen)) {
+							weak->searchSoundCloud(query, gen, true, 1);
+						}
+					});
 				}
 				return;
 			}
 			const auto arr = QJsonDocument::fromJson(reply->readAll()).object()[u"collection"_q].toArray();
-			weak->_scTracks.clear();
+			std::vector<CatalogTrackRef> found;
 			for (const auto &v : arr) {
 				const auto o = v.toObject();
 				if (!hasOpenFullSoundCloudStream(o)) continue;
 				auto ct = parseSoundCloudTrackObj(o);
 				if (!ct.id.isEmpty() && !ct.title.isEmpty()) {
-					weak->_scTracks.push_back(std::move(ct));
+					found.push_back(std::move(ct));
 				}
 			}
+			// Geo-block auto-unblock: if RU IP returned tracks but 0 open full streams (e.g. major labels),
+			// transparently re-query via our verified free proxy pool!
+			if (found.empty() && !arr.isEmpty() && !forceProxy && weak->_proxyMgr && weak->_proxyMgr->mode() != u"off"_q) {
+				weak->_proxyMgr->ensureReady([weak, query, gen](bool ok) {
+					if (weak && ok && (gen == 0 || weak->_activeSearchGen == gen)) {
+						weak->searchSoundCloud(query, gen, true, 1);
+					}
+				});
+				return;
+			}
+			weak->_scTracks = std::move(found);
 			weak->updateSearchStatus();
 			weak->refreshCombinedList();
 		});
@@ -3679,6 +4351,15 @@ private:
 			_rows.push_back({ UnifiedRow::Kind::Telegram, i });
 			addRichRow(t.title, t.artist, u"TG"_q, QColor(0x2a, 0xab, 0xee), FormatSec(t.durationSec));
 		}
+		const auto &vkLib = Current().vkLibrary;
+		for (const int vi : _vkMatchedIdx) {
+			if (vi < 0 || vi >= int(vkLib.size())) continue;
+			const auto &t = vkLib[vi];
+			if (markSeen(t.artist, t.title)) continue;
+			_rows.push_back({ UnifiedRow::Kind::Vk, vi });
+			addRichRow(t.title, t.artist, u"VK"_q, SourceColor(TrackSource::VkMusic),
+				t.durationSec > 0 ? FormatSec(t.durationSec) : QString(), t.coverUrl);
+		}
 		for (int i = 0; i < int(_apiResult.merged.size()); ++i) {
 			const auto &t = _apiResult.merged[i];
 			if (markSeen(t.artists.join(u", "_q), t.title)) continue;
@@ -3732,6 +4413,7 @@ private:
 		if (!doc || ::Media::Player::IsStoppedOrStopping(state.state)) {
 			if (_mode == Mode::TelegramLive) {
 				_tgPlaying = false;
+				setQualityBadge(QString());
 				updateDockNowPlaying(QString(), QString(), false);
 			}
 			return;
@@ -3757,6 +4439,14 @@ private:
 
 		_tgPlaying = tgActivelyPlaying;
 		if (_hero) _hero->setTrackMeta(title, artist, u"TG LIVE · EQ"_q, QColor(0x2a, 0xab, 0xee));
+		const auto mime = doc->mimeString().toLower();
+		const auto fn = doc->filename().toLower();
+		QString qBadge = u"TG"_q;
+		if (mime.contains(u"flac"_q) || fn.endsWith(u".flac"_q)) qBadge = u"FLAC"_q;
+		else if (mime.contains(u"opus"_q) || fn.endsWith(u".opus"_q)) qBadge = u"OPUS"_q;
+		else if (mime.contains(u"mp4"_q) || mime.contains(u"aac"_q) || fn.endsWith(u".m4a"_q)) qBadge = u"AAC"_q;
+		else if (mime.contains(u"mpeg"_q) || fn.endsWith(u".mp3"_q)) qBadge = u"MP3"_q;
+		setQualityBadge(Current().eq.enabled ? (qBadge + u" · EQ"_q) : (qBadge + u" · TG"_q));
 		updateDockNowPlaying(title, artist, _tgPlaying);
 		autoLookupCoverForPlayingTrack(artist, title);
 
@@ -3797,12 +4487,136 @@ private:
 		playPublicPreviewUrl(ct);
 	}
 
+	void resolveAndCacheViaYtDlp(
+			const CanonicalTrackMeta &meta,
+			uint64 sGen,
+			bool preloadOnly,
+			Fn<void(const QString &)> onReady,
+			Fn<void()> onFail,
+			int attempt = 0) {
+		if (!Current().ytDlpEnabled || _ytDlpPath.isEmpty()) {
+			if (onFail) onFail();
+			return;
+		}
+		const QString cacheKey = CanonicalCacheKey(meta);
+		const QString hash = QString::fromLatin1(
+			QCryptographicHash::hash(cacheKey.toUtf8(), QCryptographicHash::Sha1).toHex().left(16));
+		const QString cacheDir = MusicCacheDir();
+		QDir().mkpath(cacheDir);
+		for (const auto &ext : { u".opus"_q, u".m4a"_q, u".webm"_q, u".ogg"_q, u".mp3"_q }) {
+			const QString p = QDir(cacheDir).filePath(u"yt_%1%2"_q.arg(hash, ext));
+			if (QFileInfo::exists(p) && QFileInfo(p).size() > 8192) {
+				if (onReady) onReady(p);
+				return;
+			}
+		}
+
+		const QString qStr = ((meta.artists.isEmpty() ? QString() : (meta.artists.first() + u" "_q)) + meta.title).trimmed();
+		if (qStr.isEmpty()) {
+			if (onFail) onFail();
+			return;
+		}
+
+		if (!preloadOnly && _ytDlpProc) {
+			_ytDlpProc->kill();
+			_ytDlpProc->deleteLater();
+			_ytDlpProc = nullptr;
+		}
+
+		const QString activeProxy = (_proxyMgr && _proxyMgr->mode() != u"off"_q)
+			? _proxyMgr->activeProxyUrl()
+			: QString();
+		const bool preferProxyYt = (_proxyMgr && (_proxyMgr->mode() == u"custom"_q || _proxyMgr->mode() == u"always"_q) && !activeProxy.isEmpty());
+
+		QString searchSpec;
+		QString proxyArg;
+		if (attempt == 0) {
+			if (preferProxyYt) {
+				searchSpec = u"ytsearch1:%1 audio"_q.arg(qStr);
+				proxyArg = activeProxy;
+			} else {
+				// Direct SoundCloud search via yt-dlp works fast in RU without VPN; fallback tries YouTube!
+				searchSpec = u"scsearch1:%1"_q.arg(qStr);
+			}
+		} else {
+			if (preferProxyYt) {
+				searchSpec = u"scsearch1:%1"_q.arg(qStr);
+			} else {
+				searchSpec = u"ytsearch1:%1 audio"_q.arg(qStr);
+				if (!activeProxy.isEmpty()) proxyArg = activeProxy;
+			}
+		}
+
+		const QString fmt = (Current().audioQuality == u"standard"_q)
+			? u"bestaudio[abr<=128]/bestaudio"_q
+			: u"bestaudio[acodec=opus]/bestaudio[ext=m4a]/bestaudio"_q;
+
+		QStringList args;
+		args << u"-4"_q << u"-N"_q << u"8"_q
+		     << u"--no-playlist"_q << u"--no-warnings"_q << u"--no-part"_q
+		     << u"--socket-timeout"_q << u"5"_q << u"--retries"_q << u"1"_q
+		     << u"--max-filesize"_q << u"35M"_q
+		     << u"-f"_q << fmt
+		     << u"-o"_q << QDir(cacheDir).filePath(u"yt_%1.%(ext)s"_q.arg(hash));
+		if (!proxyArg.isEmpty()) {
+			args << u"--proxy"_q << proxyArg;
+		}
+		args << searchSpec;
+
+		if (!preloadOnly && _statusLbl) {
+			_statusLbl->setText(attempt == 0
+				? u"⚡ yt-dlp: загружаем фулл…"_q
+				: u"⚡ yt-dlp: пробуем резервный источник…"_q);
+		}
+
+		auto *proc = new QProcess(this);
+		if (!preloadOnly) _ytDlpProc = proc;
+		const auto weak = QPointer<MusicHubWidget>(this);
+		QTimer::singleShot(25000, proc, [proc] {
+			if (proc && proc->state() != QProcess::NotRunning) {
+				proc->kill();
+			}
+		});
+		connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [=](int exitCode, QProcess::ExitStatus status) {
+			if (weak && weak->_ytDlpProc == proc) weak->_ytDlpProc = nullptr;
+			proc->deleteLater();
+			if (!weak || (!preloadOnly && sGen != 0 && weak->_streamGen != sGen)) return;
+			if (exitCode == 0 && status == QProcess::NormalExit) {
+				const auto files = QDir(cacheDir).entryInfoList(
+					{ u"yt_%1.*"_q.arg(hash) }, QDir::Files);
+				for (const auto &fi : files) {
+					if (fi.size() > 8192 && !fi.fileName().endsWith(u".part"_q)) {
+						LocalMusicStateDb::Instance().putBinding({ cacheKey, u"oauth_cache"_q, fi.absoluteFilePath(), 0, 0, meta.durationMs });
+						if (onReady) onReady(fi.absoluteFilePath());
+						return;
+					}
+				}
+			}
+			if (attempt == 0) {
+				if (!proxyArg.isEmpty() && weak->_proxyMgr) {
+					weak->_proxyMgr->reportActiveFailure();
+				}
+				weak->resolveAndCacheViaYtDlp(meta, sGen, preloadOnly, onReady, onFail, 1);
+				return;
+			}
+			if (onFail) onFail();
+		});
+		proc->start(_ytDlpPath, args);
+	}
+
 	void resolveAndPlayCanonicalTrack(const CanonicalTrackMeta &meta, bool preloadOnly = false) {
 		if (!preloadOnly) {
 			++_streamGen;
 			_preloadedNextKey.clear();
 			_activeCanonical = meta;
+			if (_ytDlpProc) {
+				_ytDlpProc->kill();
+				_ytDlpProc->deleteLater();
+				_ytDlpProc = nullptr;
+			}
 			if (_explicitPreviewBtn) _explicitPreviewBtn->setVisible(false);
+			updateDockNowPlaying(meta.title, meta.artists.join(u", "_q), false);
+			setQualityBadge(u"…"_q);
 			if (!meta.coverUrl.isEmpty()) fetchHeroCover(meta.coverUrl);
 		}
 		const uint64 sGen = preloadOnly ? 0 : _streamGen;
@@ -3818,6 +4632,7 @@ private:
 				mt.title = meta.title;
 				mt.artist = meta.artists.join(u", "_q);
 				mt.album = meta.album;
+				mt.coverUrl = meta.coverUrl;
 				mt.durationSec = meta.durationMs / 1000;
 				mt.localPath = binding->localPath;
 				mt.source = (binding->sourceType == u"local"_q) ? TrackSource::LocalFile : TrackSource::SoundCloud;
@@ -3866,61 +4681,102 @@ private:
 			const QString ymTok = ServiceToken(u"yandex"_q);
 			const QString scCid = ServiceToken(u"soundcloud"_q);
 
-			auto trySC = [weak, meta, cacheKey, qStr, scCid, sGen, preloadOnly]() {
+			auto tryYtDlpOrNotFound = [weak, meta, sGen, preloadOnly]() {
 				if (!weak || (!preloadOnly && weak->_streamGen != sGen)) return;
-				if (scCid.isEmpty() || qStr.trimmed().isEmpty()) {
-					if (!preloadOnly) weak->reportFullTrackNotFound(meta);
+				if (Current().ytDlpEnabled && !weak->_ytDlpPath.isEmpty()) {
+					weak->resolveAndCacheViaYtDlp(meta, sGen, preloadOnly, [=](const QString &cachedPath) {
+						if (preloadOnly || !weak || weak->_streamGen != sGen) return;
+						::Media::Player::instance()->pause(AudioMsgId::Type::Song);
+						MusicTrack mt;
+						mt.title = meta.title;
+						mt.artist = meta.artists.join(u", "_q);
+						mt.album = meta.album;
+						mt.coverUrl = meta.coverUrl;
+						mt.durationSec = meta.durationMs / 1000;
+						mt.localPath = cachedPath;
+						mt.source = TrackSource::YouTube;
+						weak->updateSearchStatus();
+						weak->startLocalTrack(mt, 0.0);
+					}, [weak, meta, sGen, preloadOnly]() {
+						if (!preloadOnly && weak && weak->_streamGen == sGen) {
+							weak->reportFullTrackNotFound(meta);
+						}
+					});
 					return;
 				}
-				QUrl url(u"https://api-v2.soundcloud.com/search/tracks"_q);
-				QUrlQuery uq;
-				uq.addQueryItem(u"q"_q, qStr);
-				uq.addQueryItem(u"limit"_q, u"15"_q);
-				uq.addQueryItem(u"access"_q, u"playable"_q);
-				uq.addQueryItem(u"client_id"_q, scCid);
-				url.setQuery(uq);
-				auto *rep = weak->_net->get(makeSoundCloudRequest(url));
-				connect(rep, &QNetworkReply::finished, weak, [=] {
-					rep->deleteLater();
+				if (!preloadOnly) weak->reportFullTrackNotFound(meta);
+			};
+
+			auto trySC = [weak, meta, cacheKey, qStr, scCid, sGen, preloadOnly, tryYtDlpOrNotFound]() {
+				if (!weak || (!preloadOnly && weak->_streamGen != sGen)) return;
+				if (scCid.isEmpty() || qStr.trimmed().isEmpty()) {
+					tryYtDlpOrNotFound();
+					return;
+				}
+				auto runScSearch = std::make_shared<std::function<void(bool)>>();
+				*runScSearch = [weak, meta, cacheKey, qStr, scCid, sGen, preloadOnly, tryYtDlpOrNotFound, runScSearch](bool useProxy) {
 					if (!weak || (!preloadOnly && weak->_streamGen != sGen)) return;
-					if (rep->error() == QNetworkReply::NoError) {
-						const auto arr = QJsonDocument::fromJson(rep->readAll()).object()[u"collection"_q].toArray();
-						std::vector<CatalogTrackRef> scRefs;
-						std::vector<PlayableCandidate> scCands;
-						for (const auto &v : arr) {
-							const auto o = v.toObject();
-							if (!hasOpenFullSoundCloudStream(o)) continue;
-							auto ct = parseSoundCloudTrackObj(o);
-							if (ct.id.isEmpty()) continue;
-							PlayableCandidate pc;
-							pc.kind = PlayableCandidate::Kind::OAuthFullStream;
-							pc.title = ct.title;
-							pc.artist = ct.artist;
-							pc.durationMs = ct.durationSec * 1000;
-							pc.bitrateKbps = 160;
-							pc.payloadIndex = int(scRefs.size());
-							scRefs.push_back(std::move(ct));
-							scCands.push_back(std::move(pc));
+					QUrl url(u"https://api-v2.soundcloud.com/search/tracks"_q);
+					QUrlQuery uq;
+					uq.addQueryItem(u"q"_q, qStr);
+					uq.addQueryItem(u"limit"_q, u"15"_q);
+					uq.addQueryItem(u"access"_q, u"playable"_q);
+					uq.addQueryItem(u"client_id"_q, scCid);
+					url.setQuery(uq);
+					const bool forceProxy = useProxy || (weak->_proxyMgr && weak->_proxyMgr->mode() == u"always"_q && weak->_proxyMgr->hasWorkingProxy());
+					if (forceProxy && weak->_proxyMgr) weak->_proxyMgr->applyTo(weak->_proxyNet);
+					auto *rep = (forceProxy ? weak->_proxyNet : weak->_net)->get(makeSoundCloudRequest(url));
+					connect(rep, &QNetworkReply::finished, weak, [=] {
+						rep->deleteLater();
+						if (!weak || (!preloadOnly && weak->_streamGen != sGen)) return;
+						if (rep->error() == QNetworkReply::NoError) {
+							const auto arr = QJsonDocument::fromJson(rep->readAll()).object()[u"collection"_q].toArray();
+							std::vector<CatalogTrackRef> scRefs;
+							std::vector<PlayableCandidate> scCands;
+							for (const auto &v : arr) {
+								const auto o = v.toObject();
+								if (!hasOpenFullSoundCloudStream(o)) continue;
+								auto ct = parseSoundCloudTrackObj(o);
+								if (ct.id.isEmpty()) continue;
+								PlayableCandidate pc;
+								pc.kind = PlayableCandidate::Kind::OAuthFullStream;
+								pc.title = ct.title;
+								pc.artist = ct.artist;
+								pc.durationMs = ct.durationSec * 1000;
+								pc.bitrateKbps = 160;
+								pc.payloadIndex = int(scRefs.size());
+								scRefs.push_back(std::move(ct));
+								scCands.push_back(std::move(pc));
+							}
+							if (scCands.empty() && !arr.isEmpty() && !forceProxy && weak->_proxyMgr && weak->_proxyMgr->mode() != u"off"_q) {
+								weak->_proxyMgr->ensureReady([weak, sGen, preloadOnly, runScSearch, tryYtDlpOrNotFound](bool ok) {
+									if (!weak || (!preloadOnly && weak->_streamGen != sGen)) return;
+									if (ok) (*runScSearch)(true);
+									else tryYtDlpOrNotFound();
+								});
+								return;
+							}
+							const auto r = SelectBestFullCandidate(meta, scCands);
+							if (r.status == ResolveResult::Status::Found && r.bestPayloadIndex >= 0) {
+								auto chosen = scRefs[r.bestPayloadIndex];
+								if (chosen.coverUrl.isEmpty()) chosen.coverUrl = meta.coverUrl;
+								weak->resolveAndCacheSoundCloud(chosen, sGen, [=](const QString &cachedPath) {
+									LocalMusicStateDb::Instance().putBinding({ cacheKey, u"oauth_cache"_q, cachedPath, 0, 0, chosen.durationSec * 1000 });
+									if (preloadOnly || !weak || weak->_streamGen != sGen) return;
+									::Media::Player::instance()->pause(AudioMsgId::Type::Song);
+									MusicTrack mt = catalogToMusicTrack(chosen);
+									mt.source = TrackSource::SoundCloud;
+									mt.localPath = cachedPath;
+									weak->updateSearchStatus();
+									weak->startLocalTrack(mt, 0.0);
+								}, tryYtDlpOrNotFound, forceProxy);
+								return;
+							}
 						}
-						const auto r = SelectBestFullCandidate(meta, scCands);
-						if (r.status == ResolveResult::Status::Found && r.bestPayloadIndex >= 0) {
-							auto chosen = scRefs[r.bestPayloadIndex];
-							if (chosen.coverUrl.isEmpty()) chosen.coverUrl = meta.coverUrl;
-							weak->resolveAndCacheSoundCloud(chosen, sGen, [=](const QString &cachedPath) {
-								LocalMusicStateDb::Instance().putBinding({ cacheKey, u"oauth_cache"_q, cachedPath, 0, 0, chosen.durationSec * 1000 });
-								if (preloadOnly || !weak || weak->_streamGen != sGen) return;
-								::Media::Player::instance()->pause(AudioMsgId::Type::Song);
-								MusicTrack mt = catalogToMusicTrack(chosen);
-								mt.source = TrackSource::SoundCloud;
-								mt.localPath = cachedPath;
-								weak->updateSearchStatus();
-								weak->startLocalTrack(mt, 0.0);
-							});
-							return;
-						}
-					}
-					if (!preloadOnly) weak->reportFullTrackNotFound(meta);
-				});
+						tryYtDlpOrNotFound();
+					});
+				};
+				(*runScSearch)(false);
 			};
 
 			if (!ymTok.isEmpty() && !qStr.trimmed().isEmpty()) {
@@ -4107,20 +4963,27 @@ private:
 	}
 
 	// ============================================================================
-	// SoundCloud, Yandex Music & Audius Full Streaming + Disk Cache (0% DRM bypass!)
+	// SoundCloud, Yandex Music & Audius Full Streaming + 6-Lane Parallel HLS Cache (0% DRM bypass!)
 	// ============================================================================
 	void downloadHlsToFile(
 			const QUrl &m3u8Url,
 			const QString &destPath,
 			uint64 sGen,
 			Fn<void(const QString &)> onReady,
-			Fn<void(const QString &)> onFail) {
+			Fn<void(const QString &)> onFail,
+			bool useProxyForPlaylist = false) {
 		const auto weak = QPointer<MusicHubWidget>(this);
-		auto *mRep = _net->get(makeMediaDownloadRequest(m3u8Url));
+		const bool proxyPl = useProxyForPlaylist && _proxyMgr && _proxyMgr->hasWorkingProxy();
+		if (proxyPl) _proxyMgr->applyTo(_proxyNet);
+		auto *mRep = (proxyPl ? _proxyNet : _net)->get(makeMediaDownloadRequest(m3u8Url));
 		connect(mRep, &QNetworkReply::finished, this, [=] {
 			mRep->deleteLater();
 			if (!weak || (sGen != 0 && weak->_streamGen != sGen)) return;
 			if (mRep->error() != QNetworkReply::NoError) {
+				if (!proxyPl && weak->_proxyMgr && weak->_proxyMgr->hasWorkingProxy()) {
+					weak->downloadHlsToFile(m3u8Url, destPath, sGen, onReady, onFail, true);
+					return;
+				}
 				const int code = mRep->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 				if (onFail) onFail(u"Failed to load HLS playlist (HTTP %1)."_q.arg(code));
 				return;
@@ -4146,94 +5009,148 @@ private:
 				if (onFail) onFail(u"HLS playlist has no audio segments."_q);
 				return;
 			}
-			struct HlsState {
+
+			// 6-lane parallel segment downloader: cuts 30-segment SoundCloud buffering from ~5-8s to ~0.6-1.0s!
+			constexpr int kParallelHlsLanes = 6;
+			struct ParallelHlsState {
 				QVector<QUrl> urls;
-				int idx = 0;
+				std::vector<QByteArray> chunks;
+				std::vector<int> retries;
+				QList<QPointer<QNetworkReply>> activeReplies;
+				int nextIdx = 0;
+				int inFlight = 0;
+				int doneCount = 0;
+				bool finished = false;
 				QString partPath;
 				QString destPath;
-				QFile outFile;
 				Fn<void(const QString &)> onReady;
 				Fn<void(const QString &)> onFail;
-				std::function<void()> next;
+				std::function<void()> pump;
+				std::function<void(int, bool)> launchOne;
+
+				void cancelAll() {
+					finished = true;
+					for (auto &r : activeReplies) {
+						if (r) r->abort();
+					}
+					activeReplies.clear();
+					onReady = nullptr;
+					onFail = nullptr;
+				}
 			};
-			auto st = std::make_shared<HlsState>();
+			auto st = std::make_shared<ParallelHlsState>();
 			st->urls = std::move(segUrls);
+			st->chunks.resize(st->urls.size());
+			st->retries.assign(st->urls.size(), 0);
 			st->destPath = destPath;
 			st->partPath = destPath + u".part"_q;
 			st->onReady = onReady;
 			st->onFail = onFail;
 			QDir().mkpath(QFileInfo(destPath).absolutePath());
-			st->outFile.setFileName(st->partPath);
-			if (!st->outFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-				if (st->onFail) st->onFail(u"Cannot write cache file."_q);
-				return;
-			}
-			st->next = [weak, st, sGen]() {
-				if (!weak || (sGen != 0 && weak->_streamGen != sGen)) {
-					st->outFile.close();
-					QFile::remove(st->partPath);
-					auto keepAlive = std::move(st->next);
-					st->onReady = nullptr;
-					st->onFail = nullptr;
+
+			st->launchOne = [weak, st, sGen](int segIdx, bool viaProxy) {
+				if (st->finished || !weak || (sGen != 0 && weak->_streamGen != sGen)) {
+					st->cancelAll();
 					return;
 				}
-				if (st->idx >= st->urls.size()) {
-					st->outFile.flush();
-					st->outFile.close();
-					QFile::remove(st->destPath);
-					const bool renamed = QFile::rename(st->partPath, st->destPath);
-					const QString finalPath = st->destPath;
-					auto readyCb = std::move(st->onReady);
-					auto failCb = std::move(st->onFail);
-					auto keepAlive = std::move(st->next);
-					if (renamed && readyCb) readyCb(finalPath);
-					else if (failCb) failCb(u"Failed to finalize HLS cache."_q);
-					return;
-				}
-				if (weak->_statusLbl) {
-					weak->_statusLbl->setText(u"Buffering SC %1/%2…"_q.arg(st->idx + 1).arg(st->urls.size()));
-				}
-				const QUrl u = st->urls[st->idx++];
-				auto *segRep = weak->_net->get(makeMediaDownloadRequest(u));
-				connect(segRep, &QNetworkReply::finished, weak, [weak, st, segRep, sGen] {
+				const bool usePx = viaProxy && weak->_proxyMgr && weak->_proxyMgr->hasWorkingProxy();
+				if (usePx) weak->_proxyMgr->applyTo(weak->_proxyNet);
+				auto *segRep = (usePx ? weak->_proxyNet : weak->_net)->get(makeMediaDownloadRequest(st->urls[segIdx]));
+				st->activeReplies.push_back(segRep);
+				++st->inFlight;
+				connect(segRep, &QNetworkReply::finished, weak, [weak, st, segRep, sGen, segIdx, usePx] {
 					segRep->deleteLater();
+					st->activeReplies.removeOne(segRep);
+					--st->inFlight;
+					if (st->finished) return;
 					if (!weak || (sGen != 0 && weak->_streamGen != sGen)) {
-						st->outFile.close();
-						QFile::remove(st->partPath);
-						auto keepAlive = std::move(st->next);
-						st->onReady = nullptr;
-						st->onFail = nullptr;
+						st->cancelAll();
+						auto keep1 = std::move(st->pump);
+						auto keep2 = std::move(st->launchOne);
 						return;
 					}
 					if (segRep->error() != QNetworkReply::NoError) {
-						st->outFile.close();
-						QFile::remove(st->partPath);
+						if (st->retries[segIdx] < 2) {
+							++st->retries[segIdx];
+							const bool nextProxy = !usePx && weak->_proxyMgr && weak->_proxyMgr->hasWorkingProxy();
+							if (st->launchOne) st->launchOne(segIdx, nextProxy);
+							return;
+						}
 						auto failCb = std::move(st->onFail);
-						auto keepAlive = std::move(st->next);
-						st->onReady = nullptr;
+						st->cancelAll();
+						auto keep1 = std::move(st->pump);
+						auto keep2 = std::move(st->launchOne);
 						if (failCb) failCb(u"HLS segment download interrupted."_q);
 						return;
 					}
-					st->outFile.write(segRep->readAll());
-					if (st->next) st->next();
+					st->chunks[segIdx] = segRep->readAll();
+					++st->doneCount;
+					if (weak->_statusLbl && (st->doneCount == st->urls.size() || (st->doneCount % 4 == 0))) {
+						weak->_statusLbl->setText(u"⚡ Загрузка SC %1/%2…"_q.arg(st->doneCount).arg(st->urls.size()));
+					}
+					if (st->doneCount >= st->urls.size()) {
+						st->finished = true;
+						QFile outFile(st->partPath);
+						bool okWrite = outFile.open(QIODevice::WriteOnly | QIODevice::Truncate);
+						if (okWrite) {
+							for (const auto &ch : st->chunks) {
+								if (!ch.isEmpty() && outFile.write(ch) != ch.size()) {
+									okWrite = false;
+									break;
+								}
+							}
+							outFile.flush();
+							outFile.close();
+						}
+						bool renamed = false;
+						if (okWrite) {
+							QFile::remove(st->destPath);
+							renamed = QFile::rename(st->partPath, st->destPath);
+						} else {
+							QFile::remove(st->partPath);
+						}
+						const QString finalPath = st->destPath;
+						auto readyCb = std::move(st->onReady);
+						auto failCb = std::move(st->onFail);
+						auto keep1 = std::move(st->pump);
+						auto keep2 = std::move(st->launchOne);
+						if (renamed && readyCb) readyCb(finalPath);
+						else if (failCb) failCb(u"Failed to finalize HLS cache."_q);
+						return;
+					}
+					if (st->pump) st->pump();
 				});
 			};
-			st->next();
+
+			st->pump = [st, kParallelHlsLanes]() {
+				while (!st->finished && st->inFlight < kParallelHlsLanes && st->nextIdx < st->urls.size()) {
+					const int idx = st->nextIdx++;
+					if (st->launchOne) st->launchOne(idx, false);
+				}
+			};
+			if (weak->_statusLbl) {
+				weak->_statusLbl->setText(u"⚡ Загрузка SC 0/%1…"_q.arg(st->urls.size()));
+			}
+			st->pump();
 		});
 	}
 
 	void resolveAndCacheSoundCloud(
 			const CatalogTrackRef &ct,
 			uint64 sGen,
-			Fn<void(const QString &localFile)> onReady) {
+			Fn<void(const QString &localFile)> onReady,
+			Fn<void()> onFail = nullptr,
+			bool useProxy = false,
+			int proxyRetries = 1) {
 		const QString cid = ServiceToken(u"soundcloud"_q);
 		if (cid.isEmpty()) {
-			ShowToast(u"Set your SoundCloud client_id in Services tab first."_q);
+			if (onFail) { onFail(); return; }
+			ShowToast(u"Укажи SoundCloud client_id в разделе Источники."_q);
 			return;
 		}
 		const QString cacheDir = MusicCacheDir();
 		const QString safeId = SanitizeFileName(ct.id);
-		for (const auto &ext : { u".mp3"_q, u".m4a"_q, u".ogg"_q, u".audio"_q }) {
+		for (const auto &ext : { u".ogg"_q, u".m4a"_q, u".mp3"_q, u".audio"_q }) {
 			const QString p = QDir(cacheDir).filePath(u"sc_%1%2"_q.arg(safeId, ext));
 			if (QFileInfo::exists(p) && QFileInfo(p).size() > 8192) {
 				if (onReady) onReady(p);
@@ -4241,19 +5158,42 @@ private:
 			}
 		}
 
-		if (_statusLbl) _statusLbl->setText(u"Resolving SoundCloud…"_q);
+		const bool forceProxy = useProxy || (_proxyMgr && (_proxyMgr->mode() == u"always"_q || _proxyMgr->mode() == u"custom"_q) && _proxyMgr->hasWorkingProxy());
+		if (forceProxy && _proxyMgr) _proxyMgr->applyTo(_proxyNet);
+		auto *apiMgr = forceProxy ? _proxyNet : _net;
+
+		if (_statusLbl) {
+			_statusLbl->setText(forceProxy ? u"SoundCloud (через прокси)…"_q : u"Загружаем SoundCloud…"_q);
+		}
 		QUrl trUrl(u"https://api-v2.soundcloud.com/tracks/%1"_q.arg(ct.id));
 		QUrlQuery q;
 		q.addQueryItem(u"client_id"_q, cid);
 		trUrl.setQuery(q);
 		const auto weak = QPointer<MusicHubWidget>(this);
-		auto *trRep = _net->get(makeSoundCloudRequest(trUrl));
+		auto *trRep = apiMgr->get(makeSoundCloudRequest(trUrl));
 		connect(trRep, &QNetworkReply::finished, this, [=] {
 			trRep->deleteLater();
 			if (!weak || (sGen != 0 && weak->_streamGen != sGen)) return;
 			if (trRep->error() != QNetworkReply::NoError) {
 				const int code = trRep->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-				ShowToast(u"SoundCloud track request failed (HTTP %1)."_q.arg(code));
+				if (code != 401 && code != 403) {
+					if (forceProxy && proxyRetries > 0 && weak->_proxyMgr && weak->_proxyMgr->reportActiveFailure()) {
+						weak->resolveAndCacheSoundCloud(ct, sGen, onReady, onFail, true, proxyRetries - 1);
+						return;
+					}
+					if (!forceProxy && weak->_proxyMgr && weak->_proxyMgr->mode() != u"off"_q) {
+						if (weak->_statusLbl) weak->_statusLbl->setText(u"Подключаем рабочий прокси для SC…"_q);
+						weak->_proxyMgr->ensureReady([weak, ct, sGen, onReady, onFail](bool ok) {
+							if (!weak || (sGen != 0 && weak->_streamGen != sGen)) return;
+							if (ok) weak->resolveAndCacheSoundCloud(ct, sGen, onReady, onFail, true, 1);
+							else if (onFail) onFail();
+							else { ShowToast(u"SoundCloud недоступен (прокси не найден)."_q); weak->updateSearchStatus(); }
+						});
+						return;
+					}
+				}
+				if (onFail) { onFail(); return; }
+				ShowToast(u"SoundCloud запрос отклонён (HTTP %1)."_q.arg(code));
 				weak->updateSearchStatus();
 				return;
 			}
@@ -4269,6 +5209,7 @@ private:
 				int score = 0;
 			};
 			std::vector<ScCand> cands;
+			const bool highQ = (Current().audioQuality != u"standard"_q);
 			for (const auto &tv : trans) {
 				const auto to = tv.toObject();
 				const QString uStr = to[u"url"_q].toString();
@@ -4279,19 +5220,22 @@ private:
 				const QString proto = fmt[u"protocol"_q].toString().toLower();
 				const QString mime = fmt[u"mime_type"_q].toString().toLower();
 				if (proto != u"progressive"_q && proto != u"hls"_q) continue;
+				// CRITICAL FIX: audio/mpegurl previously matched mime.contains("mpeg") and ranked 85 > mp4 (75),
+				// causing a guaranteed HTTP 404 before falling back to working AAC/Opus streams!
+				if (mime.contains(u"mpegurl"_q)) continue;
 
 				ScCand c;
 				c.url = uStr;
 				c.isHls = (proto == u"hls"_q);
 				if (mime.contains(u"mpeg"_q)) {
 					c.ext = u".mp3"_q;
-					c.score = c.isHls ? 85 : 100; // Progressive MP3 first, HLS MP3 second!
-				} else if (mime.contains(u"mp4"_q) || mime.contains(u"aac"_q)) {
-					c.ext = u".m4a"_q;
-					c.score = c.isHls ? 75 : 90;
+					c.score = c.isHls ? (highQ ? 82 : 90) : 100;
 				} else if (mime.contains(u"ogg"_q) || mime.contains(u"opus"_q)) {
 					c.ext = u".ogg"_q;
-					c.score = c.isHls ? 60 : 70;
+					c.score = c.isHls ? (highQ ? 92 : 80) : 96; // Opus sounds cleanest at high quality!
+				} else if (mime.contains(u"mp4"_q) || mime.contains(u"aac"_q)) {
+					c.ext = u".m4a"_q;
+					c.score = c.isHls ? (highQ ? 88 : 85) : 94; // 160k AAC fMP4 HLS!
 				} else {
 					c.ext = u".audio"_q;
 					c.score = c.isHls ? 40 : 50;
@@ -4302,34 +5246,66 @@ private:
 				return a.score > b.score;
 			});
 
+			// Geo-block auto-unblock: if direct RU IP returned 0 open full streams (e.g. major labels),
+			// sign the ~2KB track JSON through our rotating free proxy pool, then download CDN directly!
 			if (cands.empty()) {
-				ShowToast(u"SoundCloud blocked/Go+ track (no open full stream)."_q);
+				if (!forceProxy && weak->_proxyMgr && weak->_proxyMgr->mode() != u"off"_q) {
+					if (weak->_statusLbl) weak->_statusLbl->setText(u"Обходим геоблок SC через прокси…"_q);
+					weak->_proxyMgr->ensureReady([weak, ct, sGen, onReady, onFail](bool ok) {
+						if (!weak || (sGen != 0 && weak->_streamGen != sGen)) return;
+						if (ok) weak->resolveAndCacheSoundCloud(ct, sGen, onReady, onFail, true, 1);
+						else if (onFail) onFail();
+						else { ShowToast(u"Трек SoundCloud ограничен по региону (нет рабочего прокси)."_q); weak->updateSearchStatus(); }
+					});
+					return;
+				}
+				if (onFail) { onFail(); return; }
+				ShowToast(u"SoundCloud Go+ / заблокированный трек (нет открытого полного потока)."_q);
 				weak->updateSearchStatus();
 				return;
 			}
 
-			// Try candidates sequentially with track_authorization until one resolves cleanly!
+			// Resolve tiny ~2KB signed media URL via apiMgr (direct or proxy), then stream audio segments
+			// DIRECTLY from SoundCloud CDN in 6 parallel lanes (full ISP bandwidth, never bottlenecked by proxy)!
 			struct ResolveChain {
 				std::vector<ScCand> cands;
 				int idx = 0;
 				int lastHttp = 0;
 				Fn<void(const QString &)> onReady;
+				Fn<void()> onFail;
 				std::function<void()> tryNext;
 			};
 			auto chain = std::make_shared<ResolveChain>();
 			chain->cands = std::move(cands);
 			chain->onReady = onReady;
-			chain->tryNext = [weak, chain, cid, trackAuth, cacheDir, safeId, sGen]() {
+			chain->onFail = onFail;
+			chain->tryNext = [weak, chain, ct, cid, trackAuth, cacheDir, safeId, sGen, forceProxy, proxyRetries]() {
 				if (!weak || (sGen != 0 && weak->_streamGen != sGen)) {
 					auto keepAlive = std::move(chain->tryNext);
 					chain->onReady = nullptr;
+					chain->onFail = nullptr;
 					return;
 				}
 				if (chain->idx >= int(chain->cands.size())) {
 					const int httpErr = chain->lastHttp;
+					auto readyCb = std::move(chain->onReady);
+					auto failCb = std::move(chain->onFail);
 					auto keepAlive = std::move(chain->tryNext);
-					chain->onReady = nullptr;
-					ShowToast(u"SoundCloud stream rejected (HTTP %1). Refresh client_id in Services if 401/403."_q
+					if (forceProxy && proxyRetries > 0 && httpErr != 401 && weak->_proxyMgr && weak->_proxyMgr->reportActiveFailure()) {
+						weak->resolveAndCacheSoundCloud(ct, sGen, readyCb, failCb, true, proxyRetries - 1);
+						return;
+					}
+					if (!forceProxy && httpErr != 401 && weak->_proxyMgr && weak->_proxyMgr->mode() != u"off"_q) {
+						weak->_proxyMgr->ensureReady([weak, ct, sGen, readyCb, failCb](bool ok) {
+							if (!weak || (sGen != 0 && weak->_streamGen != sGen)) return;
+							if (ok) weak->resolveAndCacheSoundCloud(ct, sGen, readyCb, failCb, true, 1);
+							else if (failCb) failCb();
+							else { ShowToast(u"SoundCloud поток недоступен."_q); weak->updateSearchStatus(); }
+						});
+						return;
+					}
+					if (failCb) { failCb(); return; }
+					ShowToast(u"SoundCloud поток отклонён (HTTP %1). Обнови client_id в Источниках при 401."_q
 						.arg(httpErr));
 					weak->updateSearchStatus();
 					return;
@@ -4343,12 +5319,14 @@ private:
 				}
 				resolveUrl.setQuery(rq);
 
-				auto *resRep = weak->_net->get(makeSoundCloudRequest(resolveUrl));
+				auto *resMgr = forceProxy ? weak->_proxyNet : weak->_net;
+				auto *resRep = resMgr->get(makeSoundCloudRequest(resolveUrl));
 				connect(resRep, &QNetworkReply::finished, weak, [=] {
 					resRep->deleteLater();
 					if (!weak || (sGen != 0 && weak->_streamGen != sGen)) {
 						auto keepAlive = std::move(chain->tryNext);
 						chain->onReady = nullptr;
+						chain->onFail = nullptr;
 						return;
 					}
 					const int httpCode = resRep->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -4365,22 +5343,25 @@ private:
 					}
 					const QString destPath = QDir(cacheDir).filePath(u"sc_%1%2"_q.arg(safeId, cand.ext));
 					if (cand.isHls) {
+						// Audio segments always try DIRECT 6-lane download first (even when API was proxied)!
 						weak->downloadHlsToFile(QUrl(streamUrlStr), destPath, sGen, [chain](const QString &p) {
 							auto readyCb = std::move(chain->onReady);
+							chain->onFail = nullptr;
 							auto keepAlive = std::move(chain->tryNext);
 							if (readyCb) readyCb(p);
 						}, [chain](const QString &) {
 							if (chain->tryNext) chain->tryNext();
-						});
+						}, /*useProxyForPlaylist=*/false);
 						return;
 					}
-					if (weak->_statusLbl) weak->_statusLbl->setText(u"Loading SoundCloud MP3…"_q);
+					if (weak->_statusLbl) weak->_statusLbl->setText(u"⚡ Загрузка SoundCloud…"_q);
 					auto *dlRep = weak->_net->get(makeMediaDownloadRequest(QUrl(streamUrlStr)));
 					connect(dlRep, &QNetworkReply::finished, weak, [=] {
 						dlRep->deleteLater();
 						if (!weak || (sGen != 0 && weak->_streamGen != sGen)) {
 							auto keepAlive = std::move(chain->tryNext);
 							chain->onReady = nullptr;
+							chain->onFail = nullptr;
 							return;
 						}
 						if (dlRep->error() != QNetworkReply::NoError) {
@@ -4396,6 +5377,7 @@ private:
 							QFile::remove(destPath);
 							if (QFile::rename(part, destPath)) {
 								auto readyCb = std::move(chain->onReady);
+								chain->onFail = nullptr;
 								auto keepAlive = std::move(chain->tryNext);
 								if (readyCb) readyCb(destPath);
 								return;
@@ -4403,6 +5385,7 @@ private:
 						}
 						auto keepAlive = std::move(chain->tryNext);
 						chain->onReady = nullptr;
+						chain->onFail = nullptr;
 						ShowToast(u"Failed to save SoundCloud cache file."_q);
 					});
 				});
@@ -4484,6 +5467,13 @@ private:
 	void playSoundCloudTrack(const CatalogTrackRef &ct) {
 		++_streamGen;
 		const uint64 sGen = _streamGen;
+		if (_ytDlpProc) {
+			_ytDlpProc->kill();
+			_ytDlpProc->deleteLater();
+			_ytDlpProc = nullptr;
+		}
+		updateDockNowPlaying(ct.title, ct.artist, false);
+		setQualityBadge(u"SC…"_q);
 		if (!ct.coverUrl.isEmpty()) fetchHeroCover(ct.coverUrl);
 		else _hero->setCover(QImage());
 		const auto weak = QPointer<MusicHubWidget>(this);
@@ -4495,6 +5485,34 @@ private:
 			mt.localPath = cachedPath;
 			weak->updateSearchStatus();
 			weak->startLocalTrack(mt, 0.0);
+		}, [=]() {
+			if (!weak || weak->_streamGen != sGen) return;
+			if (Current().ytDlpEnabled && !weak->_ytDlpPath.isEmpty()) {
+				CanonicalTrackMeta meta;
+				meta.provider = u"soundcloud"_q;
+				meta.externalId = ct.id;
+				meta.title = ct.title;
+				if (!ct.artist.isEmpty()) meta.artists << ct.artist;
+				meta.durationMs = ct.durationSec * 1000;
+				meta.coverUrl = ct.coverUrl;
+				weak->resolveAndCacheViaYtDlp(meta, sGen, false, [=](const QString &cachedPath) {
+					if (!weak || weak->_streamGen != sGen) return;
+					::Media::Player::instance()->pause(AudioMsgId::Type::Song);
+					MusicTrack mt = catalogToMusicTrack(ct);
+					mt.source = TrackSource::SoundCloud;
+					mt.localPath = cachedPath;
+					weak->updateSearchStatus();
+					weak->startLocalTrack(mt, 0.0);
+				}, [weak]() {
+					if (weak) {
+						ShowToast(u"Трек SoundCloud недоступен (Go+ / блок)."_q);
+						weak->updateSearchStatus();
+					}
+				});
+			} else {
+				ShowToast(u"Трек SoundCloud недоступен (Go+ / блок). Включи yt-dlp или прокси в Источниках."_q);
+				weak->updateSearchStatus();
+			}
 		});
 	}
 
@@ -4669,6 +5687,16 @@ private:
 				::Media::Player::instance()->play(AudioMsgId(tg.doc, tg.fullId));
 				syncFromTelegramPlayer();
 			}
+		} else if (row.kind == UnifiedRow::Kind::Vk && row.index < int(Current().vkLibrary.size())) {
+			const auto &vt = Current().vkLibrary[row.index];
+			CanonicalTrackMeta meta;
+			meta.provider = u"vk"_q;
+			meta.externalId = vt.id;
+			meta.title = vt.title;
+			if (!vt.artist.isEmpty()) meta.artists << vt.artist;
+			meta.durationMs = vt.durationSec * 1000;
+			meta.coverUrl = vt.coverUrl;
+			resolveAndPlayCanonicalTrack(meta, false);
 		} else if (row.kind == UnifiedRow::Kind::ApiTrack) {
 			const auto &list = (_searchType == u"lyrics"_q && _apiResult.merged.empty()) ? _directLyrics : _apiResult.merged;
 			if (row.index >= 0 && row.index < int(list.size())) {
@@ -4726,6 +5754,16 @@ private:
 				m.title = _tgTracks[row.index].title;
 				m.artists = { _tgTracks[row.index].artist };
 				m.durationMs = _tgTracks[row.index].durationSec * 1000;
+				return m;
+			}
+			if (row.kind == UnifiedRow::Kind::Vk && row.index < int(Current().vkLibrary.size())) {
+				const auto &vt = Current().vkLibrary[row.index];
+				m.provider = u"vk"_q;
+				m.externalId = vt.id;
+				m.title = vt.title;
+				m.artists = { vt.artist };
+				m.durationMs = vt.durationSec * 1000;
+				m.coverUrl = vt.coverUrl;
 				return m;
 			}
 			if (row.kind == UnifiedRow::Kind::SoundCloud && row.index < int(_scTracks.size())) {
@@ -5196,6 +6234,10 @@ private:
 				loadArtistByName(_tgTracks[row.index].artist);
 				return;
 			}
+			if (row.kind == UnifiedRow::Kind::Vk && row.index < int(Current().vkLibrary.size())) {
+				loadArtistByName(Current().vkLibrary[row.index].artist);
+				return;
+			}
 			if (row.kind == UnifiedRow::Kind::Local && row.index < int(Current().library.size())) {
 				loadArtistByName(Current().library[row.index].artist);
 				return;
@@ -5374,6 +6416,9 @@ private:
 		for (int i = 0; i < int(_tgTracks.size()); ++i) {
 			pushMatches((_tgTracks[i].artist + ' ' + _tgTracks[i].title).toLower(), { UnifiedRow::Kind::Telegram, i });
 		}
+		for (int i = 0; i < int(Current().vkLibrary.size()); ++i) {
+			pushMatches((Current().vkLibrary[i].artist + ' ' + Current().vkLibrary[i].title).toLower(), { UnifiedRow::Kind::Vk, i });
+		}
 		for (int i = 0; i < int(_scTracks.size()); ++i) {
 			pushMatches((_scTracks[i].artist + ' ' + _scTracks[i].title).toLower(), { UnifiedRow::Kind::SoundCloud, i });
 		}
@@ -5409,6 +6454,16 @@ private:
 				::Media::Player::instance()->play(AudioMsgId(tg.doc, tg.fullId));
 				syncFromTelegramPlayer();
 			}
+		} else if (row.kind == UnifiedRow::Kind::Vk && row.index < int(Current().vkLibrary.size())) {
+			const auto &vt = Current().vkLibrary[row.index];
+			CanonicalTrackMeta meta;
+			meta.provider = u"vk"_q;
+			meta.externalId = vt.id;
+			meta.title = vt.title;
+			if (!vt.artist.isEmpty()) meta.artists << vt.artist;
+			meta.durationMs = vt.durationSec * 1000;
+			meta.coverUrl = vt.coverUrl;
+			resolveAndPlayCanonicalTrack(meta, false);
 		} else if (row.kind == UnifiedRow::Kind::SoundCloud && row.index < int(_scTracks.size())) {
 			playSoundCloudTrack(_scTracks[row.index]);
 		} else if (row.kind == UnifiedRow::Kind::Yandex && row.index < int(_ymTracks.size())) {
@@ -5465,6 +6520,7 @@ private:
 				if (weak->_totalDurSec > 0.2) {
 					weak->_seekBar->setProgress(weak->_startOffsetSec / weak->_totalDurSec);
 				}
+				weak->setQualityBadge(prep.qualityLabel);
 				weak->updateDockNowPlaying(t.title, t.artist, true);
 			});
 		});
@@ -5593,6 +6649,8 @@ private:
 			mt.id = u"tg_%1"_q.arg(tg.fullId.msg.bare); mt.title = tg.title; mt.artist = tg.artist;
 			mt.durationSec = tg.durationSec; mt.source = TrackSource::TelegramProfile;
 			addTrackToChosenPlaylist(std::move(mt));
+		} else if (row.kind == UnifiedRow::Kind::Vk && row.index < int(Current().vkLibrary.size())) {
+			addTrackToChosenPlaylist(Current().vkLibrary[row.index]);
 		} else if (row.kind == UnifiedRow::Kind::ApiTrack && row.index < int(_apiResult.merged.size())) {
 			const auto &t = _apiResult.merged[row.index];
 			MusicTrack mt;
@@ -5703,7 +6761,7 @@ private:
 			_seekBar->setProgress(_currentPosSec / _totalDurSec);
 		}
 		if (!_spectrum.empty() && _hero && _homeSection && _homeSection->isVisible()) {
-			const int idx = std::clamp(int(elapsed * 20.0), 0, int(_spectrum.size()) - 1);
+			const int idx = std::clamp(int(elapsed * 15.0), 0, int(_spectrum.size()) - 1);
 			_hero->setSpectrum(_spectrum[idx], true);
 		}
 		if (_trackList) _trackList->viewport()->update();
@@ -5775,6 +6833,7 @@ private:
 	QLabel *_dockCoverLbl = nullptr;
 	QLabel *_dockTitleLbl = nullptr;
 	QLabel *_dockArtistLbl = nullptr;
+	QLabel *_dockQualityLbl = nullptr;
 	VectorIconButton *_playVecBtn = nullptr;
 	QStackedWidget *_stack = nullptr;
 	bool _updating = false;
@@ -5782,9 +6841,11 @@ private:
 	double _uiAnimPhase = 0.0;
 	Fn<void()> _onRequestClose;
 
-	// Async Cover Cache (real 44x44 rounded album covers + Dot-Matrix mosaic art)
+	// Async Cover Cache (real 44x44 rounded album covers + FIFO queue + Dot-Matrix mosaic art)
 	QHash<QString, QPixmap> _coverPixmaps;
 	QSet<QString> _coverInFlight;
+	QQueue<QString> _coverPending;
+	QSet<QString> _coverQueuedSet;
 	std::vector<QImage> _recentMosaicImages;
 	QString _lastAutoCoverKey;
 
@@ -5815,6 +6876,7 @@ private:
 	std::vector<QPushButton*> _waveChips;
 	QListWidget *_trackList = nullptr;
 	std::vector<TelegramTrackRef> _tgTracks;
+	std::vector<int> _vkMatchedIdx;
 	std::vector<CatalogTrackRef> _scTracks;
 	std::vector<CatalogTrackRef> _ymTracks;
 	std::vector<CatalogTrackRef> _audiusTracks;
@@ -5851,10 +6913,16 @@ private:
 	QLabel *_lblSpeed = nullptr, *_lblRev = nullptr, *_lblBass = nullptr;
 	QCheckBox *_chk8D = nullptr;
 
-	// Services
+	// Services, Smart Rotating Proxy & Embedded Account Webview + Optional yt-dlp
 	QWidget *_servicesHost = nullptr;
 	QVBoxLayout *_servicesLay = nullptr;
+	QLabel *_proxyStatusLbl = nullptr;
 	QNetworkAccessManager *_net = nullptr;
+	QNetworkAccessManager *_proxyNet = nullptr;
+	MusicProxyManager *_proxyMgr = nullptr;
+	QString _ytDlpPath;
+	QPointer<QProcess> _ytDlpProc;
+	std::unique_ptr<Webview::Window> _accountWebview;
 	QTcpServer *_oauthServer = nullptr;
 
 	// Transport

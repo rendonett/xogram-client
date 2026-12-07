@@ -179,6 +179,8 @@ set(xogram_files
         xogram/music/music_api_client.h
         xogram/music/music_engine.cpp
         xogram/music/music_engine.h
+        xogram/music/music_proxy.cpp
+        xogram/music/music_proxy.h
         xogram/music/music_resolver.cpp
         xogram/music/music_resolver.h
         xogram/music/music_taste.cpp

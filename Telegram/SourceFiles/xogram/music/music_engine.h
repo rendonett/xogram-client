@@ -88,6 +88,7 @@ struct EqualizerConfig {
 
 struct MusicSettings {
 	std::vector<MusicTrack> library;
+	std::vector<MusicTrack> vkLibrary; // Synced VK Music library tracks (searchable in main search!)
 	std::vector<MusicPlaylist> playlists;
 	std::vector<ServiceConnection> services;
 	EqualizerConfig eq;
@@ -96,6 +97,10 @@ struct MusicSettings {
 	QStringList tgMusicChannels; // User-configured Telegram music channels (@username) for MTProto resolver
 	QString waveMood = u"any"_q; // any | chill | energetic | focus | phonk | sad
 	QString waveLanguage = u"any"_q; // any | ru | foreign
+	QString proxyMode = u"auto"_q; // auto | always | custom | off
+	QString customProxyUrl;      // e.g. http://127.0.0.1:7897 or socks5://127.0.0.1:2081
+	bool ytDlpEnabled = true;    // Optional fast yt-dlp resolver (auto-used if yt-dlp binary is installed)
+	QString audioQuality = u"high"_q; // high (FLAC/Opus/320k/48kHz) | standard
 };
 
 void Init();
@@ -141,8 +146,10 @@ void ProcessLiveSongPcm16(QByteArray &pcm16, bool isStereo, int sampleRate);
 struct PreparedPlayback {
 	bytes::vector wavBytes;
 	double totalDurationSec = 0.0;
-	// Spectrum frames at 20 Hz (each frame has 24 normalized bars 0..1)
+	// Spectrum frames at 15 Hz (each frame has 24 normalized bars 0..1)
 	std::vector<std::array<float, 24>> spectrum;
+	QString qualityLabel; // e.g. "FLAC 48k", "OPUS 160k", "AAC 256k", "MP3 320k"
+	int sampleRate = 48000;
 	bool ok = false;
 };
 [[nodiscard]] PreparedPlayback RenderTrackForPlayback(
