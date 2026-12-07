@@ -122,6 +122,7 @@ void MusicApiClient::abortActiveSearch() {
 
 QNetworkReply *MusicApiClient::getWithAuth(const QUrl &url, bool useETag) {
 	QNetworkRequest req(url);
+	req.setTransferTimeout(3500);
 	req.setRawHeader("User-Agent", "xogram-client/1.0");
 	req.setRawHeader("Accept", "application/json");
 	if (!_apiKey.isEmpty()) {
@@ -138,6 +139,7 @@ QNetworkReply *MusicApiClient::getWithAuth(const QUrl &url, bool useETag) {
 
 QNetworkReply *MusicApiClient::sendJsonWithAuth(const QUrl &url, const QByteArray &verb, const QJsonObject &body) {
 	QNetworkRequest req(url);
+	req.setTransferTimeout(4500);
 	req.setRawHeader("User-Agent", "xogram-client/1.0");
 	req.setRawHeader("Accept", "application/json");
 	req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
