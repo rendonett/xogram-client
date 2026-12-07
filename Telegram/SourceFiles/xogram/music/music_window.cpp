@@ -41,6 +41,7 @@
 #include "xogram/music/music_resolver.h"
 #include "xogram/music/music_taste.h"
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
@@ -48,6 +49,7 @@
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QHash>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
@@ -62,6 +64,7 @@
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
+#include <QtGui/QRadialGradient>
 #include <QtNetwork/QHostAddress>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
@@ -79,12 +82,14 @@
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QListWidget>
+#include <QtWidgets/QMenu>
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QScrollArea>
 #include <QtWidgets/QSlider>
 #include <QtWidgets/QStackedWidget>
+#include <QtWidgets/QStyledItemDelegate>
 #include <QtWidgets/QVBoxLayout>
 #include <QtWidgets/QWidget>
 
@@ -108,33 +113,39 @@ struct SkinColors {
 };
 
 [[nodiscard]] SkinColors ResolveSkinColors(const QString &skin) {
+	if (skin == u"Dotify Dark"_q) {
+		return {
+			QColor(0x0c, 0x0e, 0x14), QColor(0x14, 0x18, 0x24), QColor(0x1d, 0x23, 0x34),
+			QColor(0x63, 0x66, 0xf1), QColor(0xf4, 0xf6, 0xfc), QColor(0x8d, 0x97, 0xb0), QColor(0x23, 0x2a, 0x3d),
+		};
+	}
 	if (skin == u"Spotify Dark"_q) {
 		return {
-			QColor(0x12, 0x12, 0x12), QColor(0x1c, 0x1c, 0x1e), QColor(0x28, 0x28, 0x2c),
-			QColor(0x1d, 0xb9, 0x54), QColor(0xff, 0xff, 0xff), QColor(0xa7, 0xa7, 0xa7), QColor(0x2e, 0x2e, 0x32),
+			QColor(0x10, 0x10, 0x12), QColor(0x18, 0x18, 0x1c), QColor(0x25, 0x25, 0x2b),
+			QColor(0x1d, 0xb9, 0x54), QColor(0xff, 0xff, 0xff), QColor(0xa7, 0xa7, 0xb0), QColor(0x2c, 0x2c, 0x32),
 		};
 	}
 	if (skin == u"Apple Blur"_q) {
 		return {
-			QColor(0x16, 0x16, 0x1a), QColor(0x22, 0x22, 0x29), QColor(0x2e, 0x2e, 0x38),
-			QColor(0xfa, 0x2d, 0x48), QColor(0xf8, 0xf8, 0xfc), QColor(0x9e, 0x9e, 0xaa), QColor(0x34, 0x34, 0x40),
+			QColor(0x14, 0x14, 0x19), QColor(0x1f, 0x1f, 0x27), QColor(0x2c, 0x2c, 0x36),
+			QColor(0xfa, 0x2d, 0x48), QColor(0xf8, 0xf8, 0xfc), QColor(0x9e, 0x9e, 0xaa), QColor(0x32, 0x32, 0x3e),
 		};
 	}
 	if (skin == u"Liquid Glass"_q) {
 		return {
-			QColor(0x0d, 0x14, 0x20), QColor(0x16, 0x22, 0x34), QColor(0x1e, 0x2f, 0x47),
-			QColor(0x38, 0xbd, 0xf8), QColor(0xec, 0xf6, 0xff), QColor(0x8b, 0xa8, 0xc7), QColor(0x27, 0x3c, 0x58),
+			QColor(0x0b, 0x12, 0x1d), QColor(0x13, 0x1e, 0x30), QColor(0x1b, 0x2b, 0x42),
+			QColor(0x38, 0xbd, 0xf8), QColor(0xec, 0xf6, 0xff), QColor(0x8b, 0xa8, 0xc7), QColor(0x25, 0x39, 0x54),
 		};
 	}
 	if (skin == u"Neon Cyber"_q) {
 		return {
-			QColor(0x0f, 0x0b, 0x18), QColor(0x1a, 0x13, 0x2b), QColor(0x26, 0x1c, 0x3e),
-			QColor(0xe8, 0x3e, 0xff), QColor(0xf5, 0xee, 0xff), QColor(0xa2, 0x8e, 0xc4), QColor(0x34, 0x26, 0x52),
+			QColor(0x0d, 0x09, 0x16), QColor(0x18, 0x11, 0x28), QColor(0x24, 0x1a, 0x3b),
+			QColor(0xe8, 0x3e, 0xff), QColor(0xf5, 0xee, 0xff), QColor(0xa2, 0x8e, 0xc4), QColor(0x32, 0x24, 0x4f),
 		};
 	}
 	const auto st = Xogram::Appearance::ResolveUiSurfaceTheme(
 		QColor(0x4f, 0xa8, 0xff),
-		QColor(0x13, 0x16, 0x1f),
+		QColor(0x11, 0x14, 0x1d),
 		QColor(0xf0, 0xf4, 0xfc),
 		QColor(0x90, 0x9b, 0xb2));
 	const bool dark = st.surface.lightness() < 128;
@@ -142,6 +153,28 @@ struct SkinColors {
 	const QColor hover = dark ? st.surface.lighter(134) : st.surface.darker(111);
 	const QColor border = dark ? st.surface.lighter(152) : st.surface.darker(122);
 	return { st.surface, card, hover, st.accent, st.text, st.subText, border };
+}
+
+[[nodiscard]] QColor ExtractDominantColor(const QImage &img, const QColor &fallback) {
+	if (img.isNull()) return fallback;
+	const QImage small = img.scaled(24, 24, Qt::IgnoreAspectRatio, Qt::FastTransformation).convertToFormat(QImage::Format_RGB32);
+	double bestScore = -1.0;
+	QColor best = fallback;
+	for (int y = 0; y < small.height(); ++y) {
+		const auto *line = reinterpret_cast<const QRgb*>(small.constScanLine(y));
+		for (int x = 0; x < small.width(); ++x) {
+			const QColor c(line[x]);
+			int h = 0, s = 0, l = 0;
+			c.getHsl(&h, &s, &l);
+			if (l < 35 || l > 220) continue;
+			const double score = double(s) * (1.0 - std::abs(l - 125) / 140.0);
+			if (score > bestScore) {
+				bestScore = score;
+				best = c;
+			}
+		}
+	}
+	return best;
 }
 
 [[nodiscard]] QString FormatSec(int sec) {
@@ -157,26 +190,33 @@ struct SkinColors {
 [[nodiscard]] QString HubStyleSheet(const SkinColors &c) {
 	return QString::fromLatin1(R"(
 		QWidget { background: transparent; color: %4; font-size: 12px; }
-		QFrame#Card { background: %2; border: 1px solid %6; border-radius: 13px; }
-		QFrame#TransportBar { background: %2; border: 1px solid %6; border-radius: 14px; }
-		QLabel#Section { color: %5; font-size: 10px; font-weight: 700; letter-spacing: 0.8px; }
+		QFrame#Sidebar { background: %2; border: 1px solid %6; border-radius: 16px; }
+		QFrame#Card { background: %2; border: 1px solid %6; border-radius: 14px; }
+		QFrame#WaveCard { background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 %2, stop:1 %3); border: 1px solid %6; border-radius: 15px; }
+		QFrame#DockBar { background: %2; border: 1px solid %6; border-radius: 16px; }
+		QLabel#Section { color: %5; font-size: 10px; font-weight: 700; letter-spacing: 1.0px; }
 		QLabel#Muted { color: %5; font-size: 11px; }
-		QPushButton { background: %2; border: 1px solid %6; border-radius: 9px; padding: 6px 11px; color: %4; font-weight: 600; }
+		QLabel#BrandTitle { color: %4; font-size: 15px; font-weight: 800; letter-spacing: 0.4px; }
+		QLabel#BrandBadge { background: %7; color: #ffffff; font-size: 9px; font-weight: 800; padding: 2px 6px; border-radius: 6px; letter-spacing: 0.8px; }
+		QPushButton { background: %2; border: 1px solid %6; border-radius: 10px; padding: 6px 12px; color: %4; font-weight: 600; }
 		QPushButton:hover { background: %3; border-color: %7; }
-		QPushButton#NavTab { padding: 6px 13px; border-radius: 10px; font-size: 12px; border: 1px solid transparent; }
-		QPushButton#NavTab:checked { background: %7; border-color: %7; color: #ffffff; }
-		QPushButton#WaveChip { padding: 4px 11px; border-radius: 13px; font-size: 11px; }
+		QPushButton#SideNav { text-align: left; padding: 9px 12px; border-radius: 11px; font-size: 12px; font-weight: 600; border: 1px solid transparent; background: transparent; color: %5; }
+		QPushButton#SideNav:hover { background: %3; color: %4; }
+		QPushButton#SideNav:checked { background: %3; border: 1px solid %6; border-left: 3px solid %7; color: %4; font-weight: 700; }
+		QPushButton#WaveChip { padding: 4px 12px; border-radius: 13px; font-size: 11px; background: %1; border: 1px solid %6; color: %5; }
+		QPushButton#WaveChip:hover { color: %4; border-color: %7; }
 		QPushButton#WaveChip:checked { background: %7; border-color: %7; color: #ffffff; }
-		QPushButton#AccentBtn { background: %7; border-color: %7; color: #ffffff; }
+		QPushButton#AccentBtn { background: %7; border-color: %7; color: #ffffff; border-radius: 11px; }
 		QPushButton#AccentBtn:hover { background: %8; }
-		QPushButton#IconRound { border-radius: 16px; padding: 0px; font-size: 13px; }
-		QPushButton#PlayCircle { background: %7; border: none; border-radius: 18px; color: #ffffff; font-size: 14px; font-weight: 700; }
+		QPushButton#IconRound { border-radius: 16px; padding: 0px; font-size: 13px; background: transparent; border: 1px solid transparent; }
+		QPushButton#IconRound:hover { background: %3; border-color: %6; }
+		QPushButton#PlayCircle { background: %7; border: none; border-radius: 19px; color: #ffffff; font-size: 15px; font-weight: 700; }
 		QPushButton#PlayCircle:hover { background: %8; }
-		QListWidget { background: %1; border: 1px solid %6; border-radius: 11px; padding: 5px; outline: none; }
-		QListWidget::item { padding: 8px 10px; border-radius: 8px; margin-bottom: 2px; }
-		QListWidget::item:selected { background: %7; color: #ffffff; font-weight: 600; }
-		QListWidget::item:hover:!selected { background: %3; }
-		QLineEdit, QComboBox { background: %1; border: 1px solid %6; border-radius: 9px; padding: 6px 10px; color: %4; }
+		QLineEdit#SearchBar { background: %2; border: 1px solid %6; border-radius: 18px; padding: 8px 16px; font-size: 13px; color: %4; }
+		QLineEdit#SearchBar:focus { border-color: %7; background: %1; }
+		QListWidget { background: %1; border: 1px solid %6; border-radius: 14px; padding: 6px; outline: none; }
+		QListWidget::item { border-radius: 10px; }
+		QLineEdit, QComboBox { background: %1; border: 1px solid %6; border-radius: 10px; padding: 6px 10px; color: %4; }
 		QLineEdit:focus, QComboBox:focus { border-color: %7; }
 		QCheckBox { spacing: 6px; font-weight: 600; }
 		QSlider::groove:horizontal { height: 5px; background: %6; border-radius: 3px; }
@@ -184,9 +224,13 @@ struct SkinColors {
 		QSlider::groove:vertical { width: 5px; background: %6; border-radius: 3px; }
 		QSlider::handle:vertical { width: 14px; height: 14px; margin: 0 -5px; border-radius: 7px; background: %7; }
 		QScrollArea { border: none; background: transparent; }
-		QScrollBar:vertical { width: 6px; background: transparent; }
-		QScrollBar::handle:vertical { background: %6; border-radius: 3px; min-height: 24px; }
+		QScrollBar:vertical { width: 6px; background: transparent; margin: 4px 1px; }
+		QScrollBar::handle:vertical { background: %6; border-radius: 3px; min-height: 28px; }
+		QScrollBar::handle:vertical:hover { background: %7; }
 		QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+		QMenu { background: %2; border: 1px solid %6; border-radius: 10px; padding: 5px; color: %4; }
+		QMenu::item { padding: 6px 14px; border-radius: 6px; }
+		QMenu::item:selected { background: %7; color: #ffffff; }
 	)")
 		.arg(c.bg.name())
 		.arg(c.card.name())
@@ -197,6 +241,139 @@ struct SkinColors {
 		.arg(c.accent.name())
 		.arg(c.accent.lighter(115).name());
 }
+
+enum TrackItemRole : int {
+	RoleTitle = Qt::UserRole + 10,
+	RoleArtist = Qt::UserRole + 11,
+	RoleBadge = Qt::UserRole + 12,
+	RoleBadgeColor = Qt::UserRole + 13,
+	RoleDuration = Qt::UserRole + 14,
+	RoleSubtitleExtra = Qt::UserRole + 15,
+	RoleIsPlaying = Qt::UserRole + 16,
+};
+
+// ============================================================================
+// High-FPS Dotify-Style Track Row Delegate (pure QPainter, zero child widgets -> 0 lag!)
+// ============================================================================
+class TrackRowDelegate final : public QStyledItemDelegate {
+public:
+	explicit TrackRowDelegate(QObject *parent = nullptr) : QStyledItemDelegate(parent) {}
+	void setSkin(const SkinColors &c) { _skin = c; }
+
+	QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override {
+		return QSize(100, 52);
+	}
+
+	void paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &idx) const override {
+		const QString title = idx.data(RoleTitle).toString();
+		if (title.isEmpty()) {
+			QStyledItemDelegate::paint(p, opt, idx);
+			return;
+		}
+		const QString artist = idx.data(RoleArtist).toString();
+		const QString badge = idx.data(RoleBadge).toString();
+		const QColor badgeCol = idx.data(RoleBadgeColor).value<QColor>().isValid()
+			? idx.data(RoleBadgeColor).value<QColor>()
+			: _skin.accent;
+		const QString dur = idx.data(RoleDuration).toString();
+		const QString extra = idx.data(RoleSubtitleExtra).toString();
+		const bool isPlaying = idx.data(RoleIsPlaying).toBool();
+
+		p->save();
+		p->setRenderHint(QPainter::Antialiasing, true);
+
+		const QRectF r = QRectF(opt.rect).adjusted(2, 2, -2, -2);
+		const bool selected = opt.state & QStyle::State_Selected;
+		const bool hovered = opt.state & QStyle::State_MouseOver;
+
+		if (selected || isPlaying) {
+			QColor bg = _skin.accent;
+			bg.setAlpha(selected ? 46 : 26);
+			p->setBrush(bg);
+			QColor br = _skin.accent;
+			br.setAlpha(selected ? 140 : 80);
+			p->setPen(QPen(br, 1.0));
+			p->drawRoundedRect(r, 10, 10);
+		} else if (hovered) {
+			p->setBrush(_skin.surfaceHover);
+			p->setPen(Qt::NoPen);
+			p->drawRoundedRect(r, 10, 10);
+		}
+
+		// Left 36x36 rounded art tile (color-coded per provider, crisp note or equalizer icon)
+		const QRectF artR(r.left() + 8, r.top() + (r.height() - 36) * 0.5, 36, 36);
+		QLinearGradient ag(artR.topLeft(), artR.bottomRight());
+		ag.setColorAt(0.0, badgeCol.lighter(115));
+		ag.setColorAt(1.0, badgeCol.darker(155));
+		p->setPen(Qt::NoPen);
+		p->setBrush(ag);
+		p->drawRoundedRect(artR, 9, 9);
+
+		auto icF = opt.font;
+		icF.setPixelSize(isPlaying ? 14 : 15);
+		icF.setBold(true);
+		p->setFont(icF);
+		p->setPen(Qt::white);
+		p->drawText(artR, Qt::AlignCenter, isPlaying ? u"▮▮"_q : u"♫"_q);
+
+		// Duration on right
+		const double durW = dur.isEmpty() ? 0.0 : 46.0;
+		if (!dur.isEmpty()) {
+			auto df = opt.font;
+			df.setPixelSize(11);
+			p->setFont(df);
+			p->setPen(_skin.sub);
+			p->drawText(QRectF(r.right() - durW - 8, r.top(), durW, r.height()),
+				Qt::AlignRight | Qt::AlignVCenter, dur);
+		}
+
+		// Title + Artist/Badge two-line block
+		const double textX = artR.right() + 11;
+		const double textW = std::max(40.0, r.right() - textX - durW - 14);
+
+		auto tf = opt.font;
+		tf.setPixelSize(13);
+		tf.setBold(true);
+		p->setFont(tf);
+		p->setPen(isPlaying ? _skin.accent.lighter(120) : _skin.fg);
+		p->drawText(QRectF(textX, r.top() + 6, textW, 20), Qt::AlignLeft | Qt::AlignVCenter,
+			QFontMetrics(tf).elidedText(title, Qt::ElideRight, int(textW)));
+
+		double subX = textX;
+		if (!badge.isEmpty()) {
+			auto bf = opt.font;
+			bf.setPixelSize(9);
+			bf.setBold(true);
+			p->setFont(bf);
+			const double bw = QFontMetrics(bf).horizontalAdvance(badge) + 10;
+			const QRectF bR(subX, r.top() + 28, bw, 15);
+			QColor bBg = badgeCol;
+			bBg.setAlpha(48);
+			p->setBrush(bBg);
+			QColor bBr = badgeCol;
+			bBr.setAlpha(130);
+			p->setPen(QPen(bBr, 0.8));
+			p->drawRoundedRect(bR, 5, 5);
+			p->setPen(badgeCol.lighter(145));
+			p->drawText(bR, Qt::AlignCenter, badge);
+			subX += bw + 7;
+		}
+
+		const QString subText = extra.isEmpty() ? artist : (artist + u"  ·  "_q + extra);
+		const double remW = std::max(20.0, (textX + textW) - subX);
+		auto sf = opt.font;
+		sf.setPixelSize(11);
+		p->setFont(sf);
+		p->setPen(_skin.sub);
+		p->drawText(QRectF(subX, r.top() + 26, remW, 18), Qt::AlignLeft | Qt::AlignVCenter,
+			QFontMetrics(sf).elidedText(subText, Qt::ElideRight, int(remW)));
+
+		p->restore();
+	}
+
+private:
+	SkinColors _skin;
+};
 
 void ShowToast(const QString &text) {
 	if (const auto w = Core::App().activePrimaryWindow()) {
@@ -369,25 +546,34 @@ private:
 };
 
 // ============================================================================
-// Spicetify-Grade Hero Card + Real-Audio Live Visualizer (0% CPU when paused!)
+// Dotify-Grade Ambient Hero Card + Real-Audio Live Visualizer (0% CPU when paused!)
 // ============================================================================
 class HeroVisualizerWidget final : public QWidget {
 public:
 	explicit HeroVisualizerWidget(QWidget *parent) : QWidget(parent) {
-		setFixedHeight(94);
+		setFixedHeight(114);
 		_smooth.fill(0.05f);
 	}
 
 	void setSkin(const SkinColors &c) { _skin = c; update(); }
 
-	void setCover(const QImage &img) { _cover = img; update(); }
+	void setCover(const QImage &img) {
+		_cover = img;
+		_ambient = img.isNull()
+			? (_badgeColor.isValid() ? _badgeColor : _skin.accent)
+			: ExtractDominantColor(img, _skin.accent);
+		update();
+	}
 
 	void setTrackMeta(const QString &title, const QString &artist, const QString &badge, const QColor &badgeCol) {
-		if (_title == title && _artist == artist && _badge == badge) return;
+		if (_title == title && _artist == artist && _badge == badge && _badgeColor == badgeCol) return;
 		_title = title;
 		_artist = artist;
 		_badge = badge;
 		_badgeColor = badgeCol;
+		if (_cover.isNull()) {
+			_ambient = badgeCol.isValid() ? badgeCol : _skin.accent;
+		}
 		update();
 	}
 
@@ -414,34 +600,55 @@ protected:
 		p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
 		const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+		const QColor glowBase = _ambient.isValid() ? _ambient : _skin.accent;
+
+		// Multi-layer Dotify ambient gradient extracted from album art (zero blur overhead!)
+		QPainterPath cardPath;
+		cardPath.addRoundedRect(r, 16, 16);
+		p.save();
+		p.setClipPath(cardPath);
 		QLinearGradient bg(r.topLeft(), r.bottomRight());
 		bg.setColorAt(0.0, _skin.card);
-		bg.setColorAt(0.65, QColor(
-			std::clamp((_skin.card.red() * 4 + _skin.accent.red()) / 5, 0, 255),
-			std::clamp((_skin.card.green() * 4 + _skin.accent.green()) / 5, 0, 255),
-			std::clamp((_skin.card.blue() * 4 + _skin.accent.blue()) / 5, 0, 255)));
+		bg.setColorAt(0.55, QColor(
+			std::clamp((_skin.card.red() * 5 + glowBase.red() * 2) / 7, 0, 255),
+			std::clamp((_skin.card.green() * 5 + glowBase.green() * 2) / 7, 0, 255),
+			std::clamp((_skin.card.blue() * 5 + glowBase.blue() * 2) / 7, 0, 255)));
 		bg.setColorAt(1.0, QColor(
-			std::clamp((_skin.card.red() * 2 + _skin.accent.red()) / 3, 0, 255),
-			std::clamp((_skin.card.green() * 2 + _skin.accent.green()) / 3, 0, 255),
-			std::clamp((_skin.card.blue() * 2 + _skin.accent.blue()) / 3, 0, 255)));
-		p.setBrush(bg);
-		p.setPen(QPen(_skin.border, 1.0));
-		p.drawRoundedRect(r, 14, 14);
+			std::clamp((_skin.card.red() * 3 + glowBase.red() * 2) / 5, 0, 255),
+			std::clamp((_skin.card.green() * 3 + glowBase.green() * 2) / 5, 0, 255),
+			std::clamp((_skin.card.blue() * 3 + glowBase.blue() * 2) / 5, 0, 255)));
+		p.fillRect(r, bg);
 
-		// Cover art square
-		const QRectF artR(14, 15, 64, 64);
+		QRadialGradient orb(QPointF(r.left() + 62, r.center().y()), r.width() * 0.45);
+		QColor orbC = glowBase; orbC.setAlpha(62);
+		orb.setColorAt(0.0, orbC);
+		orb.setColorAt(1.0, Qt::transparent);
+		p.fillRect(r, orb);
+		p.restore();
+
+		QColor borderCol = glowBase; borderCol.setAlpha(75);
+		p.setBrush(Qt::NoBrush);
+		p.setPen(QPen(borderCol, 1.0));
+		p.drawRoundedRect(r, 16, 16);
+
+		// Cover art square (82x82 with soft shadow)
+		const QRectF artR(16, 16, 82, 82);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(0, 0, 0, 75));
+		p.drawRoundedRect(artR.translated(0, 3), 14, 14);
+
 		QPainterPath artClip;
-		artClip.addRoundedRect(artR, 12, 12);
+		artClip.addRoundedRect(artR, 13, 13);
 		p.save();
 		p.setClipPath(artClip);
 		if (!_cover.isNull()) {
-			p.drawImage(artR, _cover);
+			p.drawImage(artR, _cover.scaled(164, 164, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
 		} else {
 			QLinearGradient artG(artR.topLeft(), artR.bottomRight());
-			artG.setColorAt(0.0, _skin.accent);
-			artG.setColorAt(1.0, _badgeColor.isValid() ? _badgeColor : _skin.accent.darker(150));
+			artG.setColorAt(0.0, glowBase.lighter(120));
+			artG.setColorAt(1.0, glowBase.darker(165));
 			p.fillRect(artR, artG);
-			auto iconF = font(); iconF.setPixelSize(26); iconF.setBold(true); p.setFont(iconF);
+			auto iconF = font(); iconF.setPixelSize(30); iconF.setBold(true); p.setFont(iconF);
 			p.setPen(Qt::white);
 			p.drawText(artR, Qt::AlignCenter, _playing ? u"♫"_q : u"♪"_q);
 		}
@@ -450,23 +657,23 @@ protected:
 		// Real Audio Spectrum Visualizer
 		const auto style = Current().eq.visualizer;
 		if (style != VisualizerStyle::Off) {
-			const QRectF visR(r.left() + r.width() * 0.48, r.top() + 14, r.width() * 0.50 - 12, r.height() - 26);
+			const QRectF visR(r.left() + r.width() * 0.56, r.top() + 16, r.width() * 0.42 - 12, r.height() - 32);
 			p.setPen(Qt::NoPen);
 			if (style == VisualizerStyle::NeonBars || style == VisualizerStyle::MirrorSpectrum) {
-				const double gap = 3.5;
+				const double gap = 3.2;
 				const double bw = std::max(3.0, (visR.width() - gap * 23) / 24.0);
 				for (int i = 0; i < 24; ++i) {
 					const double v = std::clamp(double(_smooth[i]), 0.04, 1.0);
 					const double x = visR.left() + i * (bw + gap);
-					QColor col = _skin.accent;
-					col.setAlpha(int(130 + 120 * v));
+					QColor col = glowBase.lighter(130);
+					col.setAlpha(int(120 + 130 * v));
 					p.setBrush(col);
 					if (style == VisualizerStyle::MirrorSpectrum) {
-						const double h = std::max(4.0, v * visR.height() * 0.92);
-						p.drawRoundedRect(QRectF(x, visR.center().y() - h * 0.5, bw, h), 2, 2);
+						const double h = std::max(4.0, v * visR.height() * 0.94);
+						p.drawRoundedRect(QRectF(x, visR.center().y() - h * 0.5, bw, h), 2.5, 2.5);
 					} else {
 						const double h = std::max(4.0, v * visR.height());
-						p.drawRoundedRect(QRectF(x, visR.bottom() - h, bw, h), 2, 2);
+						p.drawRoundedRect(QRectF(x, visR.bottom() - h, bw, h), 2.5, 2.5);
 					}
 				}
 			} else if (style == VisualizerStyle::WaveRibbon) {
@@ -477,43 +684,45 @@ protected:
 					const double y = visR.center().y() + std::sin(u * 10.0 + _phase) * (_smooth[i] * visR.height() * 0.45);
 					if (i == 0) path.moveTo(x, y); else path.lineTo(x, y);
 				}
-				p.setPen(QPen(_skin.accent, 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+				p.setPen(QPen(glowBase.lighter(135), 2.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 				p.setBrush(Qt::NoBrush);
 				p.drawPath(path);
 			} else if (style == VisualizerStyle::CircularPulse) {
-				const QPointF c(visR.right() - 40, visR.center().y());
+				const QPointF c(visR.right() - 46, visR.center().y());
 				float avg = 0.0f; for (float v : _smooth) avg += v; avg /= 24.0f;
-				p.setPen(QPen(_skin.accent, 2.2));
+				p.setPen(QPen(glowBase.lighter(135), 2.2));
 				p.setBrush(Qt::NoBrush);
-				p.drawEllipse(c, 15.0 + avg * 18.0, 15.0 + avg * 18.0);
+				p.drawEllipse(c, 16.0 + avg * 18.0, 16.0 + avg * 18.0);
 				for (int i = 0; i < 24; ++i) {
 					const double a = (double(i) / 24.0) * 2.0 * kPi + _phase * 0.22;
 					p.drawLine(
-						QPointF(c.x() + std::cos(a) * 17.0, c.y() + std::sin(a) * 17.0),
-						QPointF(c.x() + std::cos(a) * (17.0 + _smooth[i] * 21.0), c.y() + std::sin(a) * (17.0 + _smooth[i] * 21.0)));
+						QPointF(c.x() + std::cos(a) * 18.0, c.y() + std::sin(a) * 18.0),
+						QPointF(c.x() + std::cos(a) * (18.0 + _smooth[i] * 22.0), c.y() + std::sin(a) * (18.0 + _smooth[i] * 22.0)));
 				}
 			}
 		}
 
 		// Track Metadata
-		const QRectF textR(90, 14, r.width() * 0.46 - 20, r.height() - 28);
-		auto tf = font(); tf.setPixelSize(15); tf.setBold(true); p.setFont(tf);
+		const QRectF textR(114, 18, r.width() * 0.54 - 114, r.height() - 32);
+		auto tf = font(); tf.setPixelSize(17); tf.setBold(true); p.setFont(tf);
 		p.setPen(_skin.fg);
-		p.drawText(QRectF(textR.left(), textR.top(), textR.width(), 24), Qt::AlignLeft | Qt::AlignVCenter,
-			QFontMetrics(tf).elidedText(_title.isEmpty() ? u"No track playing"_q : _title, Qt::ElideRight, int(textR.width())));
+		p.drawText(QRectF(textR.left(), textR.top(), textR.width(), 26), Qt::AlignLeft | Qt::AlignVCenter,
+			QFontMetrics(tf).elidedText(_title.isEmpty() ? u"Включи трек или Мою волну"_q : _title, Qt::ElideRight, int(textR.width())));
 
-		auto sf = font(); sf.setPixelSize(12); p.setFont(sf);
+		auto sf = font(); sf.setPixelSize(13); p.setFont(sf);
 		p.setPen(_skin.sub);
-		p.drawText(QRectF(textR.left(), textR.top() + 24, textR.width(), 20), Qt::AlignLeft | Qt::AlignVCenter,
-			QFontMetrics(sf).elidedText(_artist.isEmpty() ? u"Search any artist/track or play in Telegram"_q : _artist, Qt::ElideRight, int(textR.width())));
+		p.drawText(QRectF(textR.left(), textR.top() + 28, textR.width(), 20), Qt::AlignLeft | Qt::AlignVCenter,
+			QFontMetrics(sf).elidedText(_artist.isEmpty() ? u"Музыка продолжает играть в фоне даже при закрытии окна"_q : _artist, Qt::ElideRight, int(textR.width())));
 
 		if (!_badge.isEmpty()) {
 			auto bf = font(); bf.setPixelSize(9); bf.setBold(true); p.setFont(bf);
-			const int bw = QFontMetrics(bf).horizontalAdvance(_badge) + 14;
-			const QRectF bR(textR.left(), textR.top() + 47, bw, 17);
+			const int bw = QFontMetrics(bf).horizontalAdvance(_badge) + 16;
+			const QRectF bR(textR.left(), textR.top() + 55, bw, 19);
+			QColor bFill = _badgeColor.isValid() ? _badgeColor : glowBase;
+			bFill.setAlpha(220);
 			p.setPen(Qt::NoPen);
-			p.setBrush(_badgeColor.isValid() ? _badgeColor : _skin.accent);
-			p.drawRoundedRect(bR, 8, 8);
+			p.setBrush(bFill);
+			p.drawRoundedRect(bR, 9, 9);
 			p.setPen(Qt::white);
 			p.drawText(bR, Qt::AlignCenter, _badge);
 		}
@@ -522,6 +731,7 @@ protected:
 private:
 	SkinColors _skin;
 	QImage _cover;
+	QColor _ambient;
 	QString _title;
 	QString _artist;
 	QString _badge;
@@ -565,6 +775,7 @@ public:
 		_net = new QNetworkAccessManager(this);
 		_api = new MusicApiClient(_net, this);
 		_api->configure(Current().apiBaseUrl, Current().apiKey);
+		_trackDelegate = new TrackRowDelegate(this);
 
 		_searchDebounceTimer.setSingleShot(true);
 		_searchDebounceTimer.setInterval(300);
@@ -572,67 +783,157 @@ public:
 			if (_searchEdit) runUnifiedSearch(_searchEdit->text().trimmed());
 		});
 
-		auto *root = new QVBoxLayout(this);
-		root->setContentsMargins(16, 4, 16, 10);
-		root->setSpacing(10);
+		auto *outer = new QVBoxLayout(this);
+		outer->setContentsMargins(14, 4, 14, 10);
+		outer->setSpacing(10);
 
-		// 1. Hero Visualizer Banner
-		_hero = new HeroVisualizerWidget(this);
-		root->addWidget(_hero);
+		// Main 2-column Dotify Desktop layout: Left Sidebar (176px) + Right Stage
+		auto *body = new QHBoxLayout();
+		body->setSpacing(12);
 
-		// 2. Navigation Bar + Skin Picker
-		auto *navRow = new QHBoxLayout();
-		navRow->setSpacing(6);
+		// --- LEFT SIDEBAR (Dotify-style navigation + Wave mini-card + Skin) ---
+		auto *sidebar = new QFrame(this);
+		sidebar->setObjectName(u"Sidebar"_q);
+		sidebar->setFixedWidth(176);
+		auto *sl = new QVBoxLayout(sidebar);
+		sl->setContentsMargins(10, 12, 10, 10);
+		sl->setSpacing(6);
+
+		auto *brandRow = new QHBoxLayout();
+		brandRow->setSpacing(6);
+		auto *brandLbl = new QLabel(u"xogram"_q, sidebar);
+		brandLbl->setObjectName(u"BrandTitle"_q);
+		auto *badgeLbl = new QLabel(u"MUSIC"_q, sidebar);
+		badgeLbl->setObjectName(u"BrandBadge"_q);
+		brandRow->addWidget(brandLbl);
+		brandRow->addWidget(badgeLbl);
+		brandRow->addStretch(1);
+		sl->addLayout(brandRow);
+
+		_bgStatusLbl = new QLabel(u"○ Готов · фон активен"_q, sidebar);
+		_bgStatusLbl->setObjectName(u"Muted"_q);
+		sl->addWidget(_bgStatusLbl);
+		sl->addSpacing(6);
+
 		auto *navGroup = new QButtonGroup(this);
 		navGroup->setExclusive(true);
 		const QStringList tabNames = {
-			u"🎵 Discover & Wave"_q,
-			u"👤 Artist"_q,
-			u"☰ Playlists"_q,
-			u"🎚 EQ & FX"_q,
-			u"🔗 Services"_q,
+			u"🔍  Поиск и Волна"_q,
+			u"👤  Артист"_q,
+			u"☰  Плейлисты"_q,
+			u"🎚  Эквалайзер"_q,
+			u"⚙  Источники"_q,
 		};
 		for (int i = 0; i < tabNames.size(); ++i) {
-			auto *btn = new QPushButton(tabNames[i], this);
-			btn->setObjectName(u"NavTab"_q);
+			auto *btn = new QPushButton(tabNames[i], sidebar);
+			btn->setObjectName(u"SideNav"_q);
 			btn->setCheckable(true);
 			navGroup->addButton(btn, i);
 			connect(btn, &QPushButton::clicked, this, [=] { switchTab(i); });
-			navRow->addWidget(btn);
+			sl->addWidget(btn);
 			_navBtns.push_back(btn);
 		}
-		navRow->addStretch(1);
+		sl->addStretch(1);
 
-		_skinCombo = new QComboBox(this);
-		_skinCombo->addItems({ u"Theme Sync"_q, u"Spotify Dark"_q, u"Liquid Glass"_q, u"Apple Blur"_q, u"Neon Cyber"_q });
+		// Sidebar Quick Wave Box
+		auto *waveSide = new QFrame(sidebar);
+		waveSide->setObjectName(u"WaveCard"_q);
+		auto *wsl = new QVBoxLayout(waveSide);
+		wsl->setContentsMargins(10, 9, 10, 9);
+		wsl->setSpacing(5);
+		auto *wsTitle = new QLabel(u"МОЯ ВОЛНА"_q, waveSide);
+		wsTitle->setObjectName(u"Section"_q);
+		_queueInfoLbl = new QLabel(u"Очередь: 0 треков"_q, waveSide);
+		_queueInfoLbl->setObjectName(u"Muted"_q);
+		auto *wsStart = new QPushButton(u"▶ Запустить волну"_q, waveSide);
+		wsStart->setObjectName(u"AccentBtn"_q);
+		connect(wsStart, &QPushButton::clicked, this, [=] { startPersonalWave(); });
+		wsl->addWidget(wsTitle);
+		wsl->addWidget(_queueInfoLbl);
+		wsl->addWidget(wsStart);
+		sl->addWidget(waveSide);
+
+		auto *skinLbl = new QLabel(u"ТЕМА ПЛЕЕРА"_q, sidebar);
+		skinLbl->setObjectName(u"Section"_q);
+		sl->addWidget(skinLbl);
+		_skinCombo = new QComboBox(sidebar);
+		_skinCombo->addItems({ u"Dotify Dark"_q, u"Theme Sync"_q, u"Spotify Dark"_q, u"Liquid Glass"_q, u"Apple Blur"_q, u"Neon Cyber"_q });
 		_skinCombo->setCurrentText(Current().eq.playerSkin);
 		connect(_skinCombo, &QComboBox::currentTextChanged, this, [=](const QString &skin) {
 			Current().eq.playerSkin = skin;
 			Save();
 			applySkin();
 		});
-		navRow->addWidget(_skinCombo);
-		root->addLayout(navRow);
+		sl->addWidget(_skinCombo);
+		body->addWidget(sidebar);
 
-		// 3. Stacked Pages
+		// --- RIGHT STAGE (Ambient Hero + Stacked Pages) ---
+		auto *stage = new QVBoxLayout();
+		stage->setSpacing(10);
+		_hero = new HeroVisualizerWidget(this);
+		stage->addWidget(_hero);
+
 		_stack = new QStackedWidget(this);
 		_stack->addWidget(buildMainTab());
 		_stack->addWidget(buildArtistTab());
 		_stack->addWidget(buildPlaylistsTab());
 		_stack->addWidget(buildEqTab());
 		_stack->addWidget(buildServicesTab());
-		root->addWidget(_stack, 1);
+		stage->addWidget(_stack, 1);
+		body->addLayout(stage, 1);
+		outer->addLayout(body, 1);
 
-		// 4. Polished Spotify-Style Bottom Transport Bar (Click-Anywhere Seek + Download + Profile Pin!)
+		// --- BOTTOM DOTIFY DOCK PLAYER (68px: Now Playing + Center Transport/Seek + Quick Actions) ---
 		auto *bar = new QFrame(this);
-		bar->setObjectName(u"TransportBar"_q);
+		bar->setObjectName(u"DockBar"_q);
+		bar->setFixedHeight(68);
 		auto *bl = new QHBoxLayout(bar);
-		bl->setContentsMargins(10, 7, 10, 7);
-		bl->setSpacing(8);
+		bl->setContentsMargins(12, 8, 12, 8);
+		bl->setSpacing(10);
+
+		// Left: Mini cover + Title/Artist + Lyrics + Dislike
+		_dockCoverLbl = new QLabel(u"♫"_q, bar);
+		_dockCoverLbl->setFixedSize(44, 44);
+		_dockCoverLbl->setAlignment(Qt::AlignCenter);
+		_dockCoverLbl->setStyleSheet(u"font-size: 18px; font-weight: 700; background: rgba(99,102,241,0.35); border-radius: 10px; color: #ffffff;"_q);
+		bl->addWidget(_dockCoverLbl);
+
+		auto *dockMeta = new QVBoxLayout();
+		dockMeta->setSpacing(1);
+		_dockTitleLbl = new QLabel(u"Нет трека"_q, bar);
+		_dockTitleLbl->setStyleSheet(u"font-size: 12.5px; font-weight: 700;"_q);
+		_dockTitleLbl->setMaximumWidth(175);
+		_dockArtistLbl = new QLabel(u"Выбери трек или волну"_q, bar);
+		_dockArtistLbl->setObjectName(u"Muted"_q);
+		_dockArtistLbl->setMaximumWidth(175);
+		dockMeta->addWidget(_dockTitleLbl);
+		dockMeta->addWidget(_dockArtistLbl);
+		bl->addLayout(dockMeta);
+
+		auto *dockLyrBtn = new QPushButton(u"📜"_q, bar);
+		dockLyrBtn->setObjectName(u"IconRound"_q);
+		dockLyrBtn->setFixedSize(30, 30);
+		dockLyrBtn->setToolTip(u"Текст песни (LRCLIB)"_q);
+		connect(dockLyrBtn, &QPushButton::clicked, this, [=] { openLyricsForSelectedOrCurrent(); });
+		bl->addWidget(dockLyrBtn);
+
+		auto *dockDislikeBtn = new QPushButton(u"👎"_q, bar);
+		dockDislikeBtn->setObjectName(u"IconRound"_q);
+		dockDislikeBtn->setFixedSize(30, 30);
+		dockDislikeBtn->setToolTip(u"Дизлайк: мгновенно убрать артиста из очереди"_q);
+		connect(dockDislikeBtn, &QPushButton::clicked, this, [=] { dislikeCurrentTrack(); });
+		bl->addWidget(dockDislikeBtn);
+
+		// Center: Transport buttons + ClickSeekBar
+		auto *centerCol = new QVBoxLayout();
+		centerCol->setSpacing(2);
+		auto *ctrlRow = new QHBoxLayout();
+		ctrlRow->setSpacing(8);
+		ctrlRow->addStretch(1);
 
 		auto *prevBtn = new QPushButton(u"⏮"_q, bar);
 		prevBtn->setObjectName(u"IconRound"_q);
-		prevBtn->setFixedSize(32, 32);
+		prevBtn->setFixedSize(30, 30);
 		connect(prevBtn, &QPushButton::clicked, this, [=] { playPrevious(); });
 
 		_playBtn = new QPushButton(u"▶"_q, bar);
@@ -642,12 +943,20 @@ public:
 
 		auto *nextBtn = new QPushButton(u"⏭"_q, bar);
 		nextBtn->setObjectName(u"IconRound"_q);
-		nextBtn->setFixedSize(32, 32);
+		nextBtn->setFixedSize(30, 30);
 		connect(nextBtn, &QPushButton::clicked, this, [=] { playNext(); });
 
+		ctrlRow->addWidget(prevBtn);
+		ctrlRow->addWidget(_playBtn);
+		ctrlRow->addWidget(nextBtn);
+		ctrlRow->addStretch(1);
+		centerCol->addLayout(ctrlRow);
+
+		auto *seekRow = new QHBoxLayout();
+		seekRow->setSpacing(6);
 		_posLbl = new QLabel(u"0:00"_q, bar);
 		_posLbl->setObjectName(u"Muted"_q);
-		_posLbl->setFixedWidth(36);
+		_posLbl->setFixedWidth(34);
 		_posLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
 		_seekBar = new ClickSeekBar(bar, [=](double frac) {
@@ -666,29 +975,35 @@ public:
 
 		_durLbl = new QLabel(u"0:00"_q, bar);
 		_durLbl->setObjectName(u"Muted"_q);
-		_durLbl->setFixedWidth(36);
+		_durLbl->setFixedWidth(34);
+		seekRow->addWidget(_posLbl);
+		seekRow->addWidget(_seekBar, 1);
+		seekRow->addWidget(_durLbl);
+		centerCol->addLayout(seekRow);
+		bl->addLayout(centerCol, 1);
+
+		// Right: Radio + Download + Pin Profile
+		auto *dockRadioBtn = new QPushButton(u"📻"_q, bar);
+		dockRadioBtn->setObjectName(u"IconRound"_q);
+		dockRadioBtn->setFixedSize(32, 32);
+		dockRadioBtn->setToolTip(u"Радио по текущему треку"_q);
+		connect(dockRadioBtn, &QPushButton::clicked, this, [=] { startTrackRadioFromSelected(); });
+		bl->addWidget(dockRadioBtn);
 
 		auto *dlNowBtn = new QPushButton(u"⬇"_q, bar);
 		dlNowBtn->setObjectName(u"IconRound"_q);
 		dlNowBtn->setFixedSize(32, 32);
-		dlNowBtn->setToolTip(u"Download playing track as file"_q);
+		dlNowBtn->setToolTip(u"Сохранить трек на диск"_q);
 		connect(dlNowBtn, &QPushButton::clicked, this, [=] { downloadActiveTrack(); });
+		bl->addWidget(dlNowBtn);
 
 		auto *pinNowBtn = new QPushButton(u"★ Profile"_q, bar);
-		pinNowBtn->setToolTip(u"Pin playing track to your Telegram Profile"_q);
+		pinNowBtn->setToolTip(u"Закрепить играющий трек в профиль Telegram"_q);
 		connect(pinNowBtn, &QPushButton::clicked, this, [=] { pinActiveTrackToProfile(); });
-
-		bl->addWidget(prevBtn);
-		bl->addWidget(_playBtn);
-		bl->addWidget(nextBtn);
-		bl->addWidget(_posLbl);
-		bl->addWidget(_seekBar, 1);
-		bl->addWidget(_durLbl);
-		bl->addWidget(dlNowBtn);
 		bl->addWidget(pinNowBtn);
-		root->addWidget(bar);
+		outer->addWidget(bar);
 
-		// Subscribe LIVE to Telegram's native Media::Player::instance()
+		// Subscribe LIVE to Telegram's native Media::Player::instance() (stays alive in background!)
 		const auto mp = ::Media::Player::instance();
 		mp->updatedNotifier(
 		) | rpl::on_next([=](const ::Media::Player::TrackState &state) {
@@ -704,23 +1019,29 @@ public:
 		}, _lifetime);
 		mp->tracksFinished(
 		) | rpl::on_next([=](AudioMsgId::Type type) {
-			if (type == AudioMsgId::Type::Song && _waveActive) {
-				advanceWave();
+			if (type == AudioMsgId::Type::Song) {
+				if (!_activeCanonical.title.isEmpty()) {
+					LocalMusicStateDb::Instance().recordCompletion(_activeCanonical.artists, _activeCanonical.title);
+				}
+				if (_waveManager.isRadioActive() && _waveManager.hasNext()) {
+					if (const auto *nxt = _waveManager.advance()) {
+						resolveAndPlayCanonicalTrack(nxt->meta, false);
+						refillWaveQueueIfNeeded();
+						updateSidebarQueueInfo();
+					}
+				} else if (_waveActive) {
+					advanceWave();
+				}
 			}
 		}, _lifetime);
 
-		// Optimized 40ms visualizer tick (auto-pauses when idle -> 0% CPU lag!)
-		_tickTimer.setInterval(40);
+		// Adaptive timer: 33ms when visible, 250ms in background (0% UI repaint cost when closed!)
+		_tickTimer.setInterval(33);
 		connect(&_tickTimer, &QTimer::timeout, this, [=] { onTick(); });
 		_tickTimer.start();
 
-		if (!importXgplPath.isEmpty() && QFileInfo::exists(importXgplPath)) {
-			MusicPlaylist imported;
-			QString err;
-			if (ImportPortablePlaylistFile(importXgplPath, &imported, &err)) {
-				_selectedPlaylist = int(Current().playlists.size()) - 1;
-				initialTab = 2;
-			}
+		if (!importXgplPath.isEmpty()) {
+			importXgplAndOpen(importXgplPath, initialTab);
 		}
 
 		applySkin();
@@ -731,13 +1052,43 @@ public:
 		syncFromTelegramPlayer();
 		switchTab(initialTab);
 		searchTelegramMusic(QString());
-		setMinimumHeight(590);
+		setMinimumHeight(610);
 	}
 
 	~MusicHubWidget() override {
 		_tickTimer.stop();
 		_localAudio.reset();
 		if (_oauthServer) _oauthServer->close();
+	}
+
+	void onWindowShown() {
+		_windowOpen = true;
+		_tickTimer.setInterval(33);
+		applySkin();
+		syncFromTelegramPlayer();
+		updateSidebarQueueInfo();
+	}
+
+	void onWindowHidden() {
+		_windowOpen = false;
+		// Keep music & wave running smoothly in background with minimal 250ms polling!
+		_tickTimer.setInterval(250);
+	}
+
+	void importXgplAndOpen(const QString &importXgplPath, int &tab) {
+		if (!importXgplPath.isEmpty() && QFileInfo::exists(importXgplPath)) {
+			MusicPlaylist imported;
+			QString err;
+			if (ImportPortablePlaylistFile(importXgplPath, &imported, &err)) {
+				_selectedPlaylist = int(Current().playlists.size()) - 1;
+				refreshPlaylists();
+				tab = 2;
+			}
+		}
+	}
+
+	void openTab(int tab) {
+		switchTab(tab);
 	}
 
 private:
@@ -765,6 +1116,92 @@ private:
 		setStyleSheet(HubStyleSheet(colors));
 		_hero->setSkin(colors);
 		_seekBar->setSkin(colors);
+		if (_trackDelegate) _trackDelegate->setSkin(colors);
+		if (_trackList) _trackList->viewport()->update();
+		if (_artistTracksList) _artistTracksList->viewport()->update();
+		if (_plTracksList) _plTracksList->viewport()->update();
+	}
+
+	void updateSidebarQueueInfo() {
+		if (!_queueInfoLbl) return;
+		if (_waveManager.isRadioActive()) {
+			const int rem = int(_waveManager.upcomingCount());
+			_queueInfoLbl->setText(u"Радио активно · %1 в очереди"_q.arg(rem));
+		} else if (_waveActive && !_waveQueue.empty()) {
+			_queueInfoLbl->setText(u"Микс · %1/%2"_q.arg(std::max(1, _wavePos + 1)).arg(_waveQueue.size()));
+		} else {
+			_queueInfoLbl->setText(u"Очередь: пусто"_q);
+		}
+	}
+
+	void updateDockNowPlaying(const QString &title, const QString &artist, bool playing) {
+		if (_dockTitleLbl) {
+			_dockTitleLbl->setText(title.isEmpty() ? u"Нет трека"_q : title);
+			_dockTitleLbl->setToolTip(title);
+		}
+		if (_dockArtistLbl) {
+			_dockArtistLbl->setText(artist.isEmpty() ? u"Выбери трек или волну"_q : artist);
+			_dockArtistLbl->setToolTip(artist);
+		}
+		if (_bgStatusLbl) {
+			_bgStatusLbl->setText(playing ? u"● Играет (фон активен)"_q : u"○ На паузе"_q);
+			_bgStatusLbl->setStyleSheet(playing
+				? u"font-size: 10.5px; color: #22c55e; font-weight: 600;"_q
+				: u"font-size: 10.5px; color: #8c95ad;"_q);
+		}
+	}
+
+	void setDockCover(const QImage &img) {
+		if (!_dockCoverLbl) return;
+		if (img.isNull()) {
+			_dockCoverLbl->setPixmap(QPixmap());
+			_dockCoverLbl->setText(u"♫"_q);
+			return;
+		}
+		QImage rounded(44, 44, QImage::Format_ARGB32_Premultiplied);
+		rounded.fill(Qt::transparent);
+		QPainter p(&rounded);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+		QPainterPath clip;
+		clip.addRoundedRect(QRectF(0, 0, 44, 44), 10, 10);
+		p.setClipPath(clip);
+		p.drawImage(QRect(0, 0, 44, 44), img.scaled(44, 44, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+		_dockCoverLbl->setText(QString());
+		_dockCoverLbl->setPixmap(QPixmap::fromImage(rounded));
+	}
+
+	void showTrackContextMenu(const QPoint &pos) {
+		if (!_trackList) return;
+		const auto idx = _trackList->indexAt(pos);
+		if (!idx.isValid()) return;
+		_trackList->setCurrentIndex(idx);
+		const int r = idx.row();
+		if (r < 0 || r >= int(_rows.size())) return;
+
+		QMenu menu(this);
+		menu.addAction(u"▶  Воспроизвести"_q, this, [=] { playSelectedRow(); });
+		menu.addAction(u"+  Добавить в очередь"_q, this, [=] { enqueueSelectedRowManual(); });
+		menu.addAction(u"📻  Радио по треку"_q, this, [=] { startTrackRadioFromSelected(); });
+		menu.addSeparator();
+		menu.addAction(u"👤  Карточка артиста"_q, this, [=] { openArtistCardForSelectedRow(); });
+		menu.addAction(u"📜  Текст песни (LRCLIB)"_q, this, [=] { openLyricsForSelectedOrCurrent(); });
+		menu.addSeparator();
+		menu.addAction(u"+  В плейлист…"_q, this, [=] { addSelectedRowToPlaylist(); });
+		menu.addAction(u"⬇  Сохранить на диск"_q, this, [=] { downloadSelectedRow(); });
+		menu.addAction(u"★  Закрепить в профиль"_q, this, [=] { pinSelectedRowToProfile(); });
+		menu.addSeparator();
+		menu.addAction(u"👎  Дизлайк артиста"_q, this, [=] { dislikeCurrentTrack(); });
+		if (_rows[r].kind == UnifiedRow::Kind::Local && _rows[r].index >= 0) {
+			menu.addAction(u"🗑  Убрать из библиотеки"_q, this, [=] {
+				if (_rows[r].index < int(Current().library.size())) {
+					Current().library.erase(Current().library.begin() + _rows[r].index);
+					Save();
+					refreshCombinedList();
+				}
+			});
+		}
+		menu.exec(_trackList->viewport()->mapToGlobal(pos));
 	}
 
 	void switchTab(int idx) {
@@ -784,7 +1221,9 @@ private:
 		auto *top = new QHBoxLayout();
 		top->setSpacing(6);
 		_searchEdit = new QLineEdit(page);
-		_searchEdit->setPlaceholderText(u"Поиск треков, артистов, альбомов или по тексту песни (xogram-music-api + Telegram + Local)…"_q);
+		_searchEdit->setObjectName(u"SearchBar"_q);
+		_searchEdit->setFixedHeight(36);
+		_searchEdit->setPlaceholderText(u"🔍  Поиск треков, артистов, альбомов или по тексту песни…"_q);
 		connect(_searchEdit, &QLineEdit::textChanged, this, [=](const QString &txt) {
 			if (txt.trimmed().isEmpty()) {
 				_searchDebounceTimer.stop();
@@ -798,14 +1237,16 @@ private:
 			runUnifiedSearch(_searchEdit->text().trimmed());
 		});
 
-		auto *searchBtn = new QPushButton(u"🔍 Search"_q, page);
+		auto *searchBtn = new QPushButton(u"Найти"_q, page);
 		searchBtn->setObjectName(u"AccentBtn"_q);
+		searchBtn->setFixedHeight(36);
 		connect(searchBtn, &QPushButton::clicked, this, [=] {
 			_searchDebounceTimer.stop();
 			runUnifiedSearch(_searchEdit->text().trimmed());
 		});
 
-		auto *addFileBtn = new QPushButton(u"+ Audio"_q, page);
+		auto *addFileBtn = new QPushButton(u"+ Файл"_q, page);
+		addFileBtn->setFixedHeight(36);
 		connect(addFileBtn, &QPushButton::clicked, this, [=] {
 			const auto files = QFileDialog::getOpenFileNames(
 				this, u"Add Audio Files"_q, QString(),
@@ -816,7 +1257,8 @@ private:
 			refreshCombinedList();
 		});
 
-		auto *addDirBtn = new QPushButton(u"+ Folder"_q, page);
+		auto *addDirBtn = new QPushButton(u"+ Папка"_q, page);
+		addDirBtn->setFixedHeight(36);
 		connect(addDirBtn, &QPushButton::clicked, this, [=] {
 			const auto dir = QFileDialog::getExistingDirectory(this, u"Scan Music Folder"_q);
 			if (dir.isEmpty()) return;
@@ -840,13 +1282,12 @@ private:
 		top->addWidget(addDirBtn);
 		lay->addLayout(top);
 
-		// Search Type Tabs: Все | Треки | Артисты | Альбомы | Плейлисты | По тексту
+		// Unified Filter + Wave Strip (clean single-glance pill bar)
 		auto *typeRow = new QHBoxLayout();
 		typeRow->setSpacing(5);
-		auto *tLbl = new QLabel(u"TAB:"_q, page); tLbl->setObjectName(u"Section"_q); typeRow->addWidget(tLbl);
 		const std::vector<std::pair<QString, QString>> searchTabs = {
 			{ u"Все"_q, u"all"_q }, { u"Треки"_q, u"tracks"_q }, { u"Артисты"_q, u"artists"_q },
-			{ u"Альбомы"_q, u"albums"_q }, { u"Плейлисты"_q, u"playlists"_q }, { u"По тексту"_q, u"lyrics"_q },
+			{ u"Альбомы"_q, u"albums"_q }, { u"Плейлисты"_q, u"playlists"_q }, { u"Текст"_q, u"lyrics"_q },
 		};
 		for (const auto &[lbl, st] : searchTabs) {
 			auto *tb = new QPushButton(lbl, page);
@@ -866,69 +1307,39 @@ private:
 			_searchTypeChips.push_back(tb);
 		}
 		typeRow->addStretch(1);
-		_statusLbl = new QLabel(u"Ready"_q, page);
-		_statusLbl->setObjectName(u"Muted"_q);
-		typeRow->addWidget(_statusLbl);
-		lay->addLayout(typeRow);
-
-		// Provider Filter & Wave Controls Strip
-		auto *waveRow = new QHBoxLayout();
-		waveRow->setSpacing(5);
-		auto *wLbl = new QLabel(u"WAVE:"_q, page); wLbl->setObjectName(u"Section"_q); waveRow->addWidget(wLbl);
-
-		auto *myWaveBtn = new QPushButton(u"🌊 Моя волна"_q, page);
-		myWaveBtn->setObjectName(u"WaveChip"_q);
-		connect(myWaveBtn, &QPushButton::clicked, this, [=] { startPersonalWave(); });
-		waveRow->addWidget(myWaveBtn);
-
-		auto *radioBtn = new QPushButton(u"📻 Радио по треку"_q, page);
-		radioBtn->setObjectName(u"WaveChip"_q);
-		connect(radioBtn, &QPushButton::clicked, this, [=] { startTrackRadioFromSelected(); });
-		waveRow->addWidget(radioBtn);
 
 		_moodCombo = new QComboBox(page);
 		_moodCombo->addItems({ u"any"_q, u"chill"_q, u"energetic"_q, u"focus"_q, u"phonk"_q, u"sad"_q });
 		_moodCombo->setCurrentText(Current().waveMood);
 		_moodCombo->setToolTip(u"Настроение волны"_q);
+		_moodCombo->setFixedWidth(92);
 		connect(_moodCombo, &QComboBox::currentTextChanged, this, [=](const QString &m) {
 			Current().waveMood = m; Save();
 		});
-		waveRow->addWidget(_moodCombo);
+		typeRow->addWidget(_moodCombo);
 
 		_langCombo = new QComboBox(page);
 		_langCombo->addItems({ u"any"_q, u"ru"_q, u"foreign"_q });
 		_langCombo->setCurrentText(Current().waveLanguage);
 		_langCombo->setToolTip(u"Язык волны (any / ru / foreign)"_q);
+		_langCombo->setFixedWidth(78);
 		connect(_langCombo, &QComboBox::currentTextChanged, this, [=](const QString &l) {
 			Current().waveLanguage = l; Save();
 		});
-		waveRow->addWidget(_langCombo);
-
-		auto *dislikeBtn = new QPushButton(u"👎 Дизлайк"_q, page);
-		dislikeBtn->setObjectName(u"WaveChip"_q);
-		dislikeBtn->setToolTip(u"Мгновенно убрать треки артиста из очереди (не трогая добавленные вручную)"_q);
-		connect(dislikeBtn, &QPushButton::clicked, this, [=] { dislikeCurrentTrack(); });
-		waveRow->addWidget(dislikeBtn);
-
-		auto *lyrBtn = new QPushButton(u"📜 Текст"_q, page);
-		lyrBtn->setObjectName(u"WaveChip"_q);
-		connect(lyrBtn, &QPushButton::clicked, this, [=] { openLyricsForSelectedOrCurrent(); });
-		waveRow->addWidget(lyrBtn);
-
-		waveRow->addStretch(1);
-		lay->addLayout(waveRow);
+		typeRow->addWidget(_langCombo);
+		lay->addLayout(typeRow);
 
 		// TopResult Card (shown in "Все" tab when xogram-music-api returns a strong match)
 		_topResultFrame = new QFrame(page);
 		_topResultFrame->setObjectName(u"Card"_q);
 		_topResultFrame->setVisible(false);
 		auto *trl = new QHBoxLayout(_topResultFrame);
-		trl->setContentsMargins(10, 6, 10, 6);
-		trl->setSpacing(8);
+		trl->setContentsMargins(12, 8, 12, 8);
+		trl->setSpacing(10);
 		auto *trMeta = new QVBoxLayout();
 		trMeta->setSpacing(1);
 		_topResultTitle = new QLabel(u"Top Result"_q, _topResultFrame);
-		_topResultTitle->setStyleSheet(u"font-size: 13px; font-weight: 700;"_q);
+		_topResultTitle->setStyleSheet(u"font-size: 13.5px; font-weight: 700;"_q);
 		_topResultSub = new QLabel(QString(), _topResultFrame);
 		_topResultSub->setObjectName(u"Muted"_q);
 		trMeta->addWidget(_topResultTitle);
@@ -940,21 +1351,29 @@ private:
 		trl->addWidget(_topResultActionBtn);
 		lay->addWidget(_topResultFrame);
 
+		_trackDelegate = new TrackRowDelegate(this);
 		_trackList = new QListWidget(page);
+		_trackList->setItemDelegate(_trackDelegate);
+		_trackList->setMouseTracking(true);
+		_trackList->setSpacing(2);
 		_trackList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 		_trackList->setTextElideMode(Qt::ElideRight);
+		_trackList->setContextMenuPolicy(Qt::CustomContextMenu);
+		connect(_trackList, &QListWidget::customContextMenuRequested, this, [=](const QPoint &pos) {
+			showTrackContextMenu(pos);
+		});
 		connect(_trackList, &QListWidget::itemDoubleClicked, this, [=] { playSelectedRow(); });
 		lay->addWidget(_trackList, 1);
 
-		// Row actions (+ Explicit 30s Preview button shown ONLY when full track is NOT found!)
+		// Clean compact action strip (all extra actions also live in Right-Click menu + Dock Bar!)
 		auto *act = new QHBoxLayout();
 		act->setSpacing(6);
-		auto *playRowBtn = new QPushButton(u"▶ Play"_q, page);
+		auto *playRowBtn = new QPushButton(u"▶ Играть"_q, page);
 		playRowBtn->setObjectName(u"AccentBtn"_q);
 		connect(playRowBtn, &QPushButton::clicked, this, [=] { playSelectedRow(); });
 
-		auto *queueBtn = new QPushButton(u"+ Queue"_q, page);
-		queueBtn->setToolTip(u"Добавить в очередь вручную (защищено от dropDisliked)"_q);
+		auto *queueBtn = new QPushButton(u"+ Очередь"_q, page);
+		queueBtn->setToolTip(u"Добавить в очередь вручную (защищено от дизлайка)"_q);
 		connect(queueBtn, &QPushButton::clicked, this, [=] { enqueueSelectedRowManual(); });
 
 		_explicitPreviewBtn = new QPushButton(u"▶ Превью 30с"_q, page);
@@ -962,20 +1381,18 @@ private:
 		_explicitPreviewBtn->setToolTip(u"Явный запуск 30-секундного превью (полная версия не найдена)"_q);
 		connect(_explicitPreviewBtn, &QPushButton::clicked, this, [=] { playExplicitPreviewOnly(); });
 
-		auto *artBtn = new QPushButton(u"👤 Artist"_q, page);
+		auto *artBtn = new QPushButton(u"👤 Артист"_q, page);
 		connect(artBtn, &QPushButton::clicked, this, [=] { openArtistCardForSelectedRow(); });
 
-		auto *dlRowBtn = new QPushButton(u"⬇ Save"_q, page);
-		connect(dlRowBtn, &QPushButton::clicked, this, [=] { downloadSelectedRow(); });
-
-		auto *pinRowBtn = new QPushButton(u"★ Profile"_q, page);
-		connect(pinRowBtn, &QPushButton::clicked, this, [=] { pinSelectedRowToProfile(); });
-
-		auto *toPlBtn = new QPushButton(u"+ Playlist"_q, page);
+		auto *toPlBtn = new QPushButton(u"+ Плейлист"_q, page);
 		connect(toPlBtn, &QPushButton::clicked, this, [=] { addSelectedRowToPlaylist(); });
+
+		_statusLbl = new QLabel(u"ПКМ по треку — все действия"_q, page);
+		_statusLbl->setObjectName(u"Muted"_q);
 
 		auto *delBtn = new QPushButton(u"🗑"_q, page);
 		delBtn->setFixedWidth(34);
+		delBtn->setToolTip(u"Удалить локальный трек из библиотеки"_q);
 		connect(delBtn, &QPushButton::clicked, this, [=] {
 			const int r = _trackList->currentRow();
 			if (r < 0 || r >= int(_rows.size())) return;
@@ -990,10 +1407,9 @@ private:
 		act->addWidget(queueBtn);
 		act->addWidget(_explicitPreviewBtn);
 		act->addWidget(artBtn);
-		act->addWidget(dlRowBtn);
-		act->addWidget(pinRowBtn);
 		act->addWidget(toPlBtn);
 		act->addStretch(1);
+		act->addWidget(_statusLbl);
 		act->addWidget(delBtn);
 		lay->addLayout(act);
 		return page;
@@ -1051,6 +1467,10 @@ private:
 		lay->addWidget(card);
 
 		_artistTracksList = new QListWidget(page);
+		_artistTracksList->setItemDelegate(_trackDelegate);
+		_artistTracksList->setMouseTracking(true);
+		_artistTracksList->setSpacing(2);
+		_artistTracksList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 		connect(_artistTracksList, &QListWidget::itemDoubleClicked, this, [=] {
 			const int r = _artistTracksList->currentRow();
 			if (r >= 0 && r < int(_artistTopTracks.size())) {
@@ -1163,6 +1583,10 @@ private:
 		rl->addWidget(_plTitleLbl);
 
 		_plTracksList = new QListWidget(rightCard);
+		_plTracksList->setItemDelegate(_trackDelegate);
+		_plTracksList->setMouseTracking(true);
+		_plTracksList->setSpacing(2);
+		_plTracksList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 		connect(_plTracksList, &QListWidget::itemDoubleClicked, this, [=] { playSelectedPlaylistTrack(); });
 		rl->addWidget(_plTracksList, 1);
 
@@ -1984,9 +2408,13 @@ private:
 				ct.durationSec = o[u"duration"_q].toInt();
 				ct.previewUrl = o[u"preview"_q].toString();
 				ct.externalUrl = o[u"link"_q].toString();
-				weak->_artistTracksList->addItem(u"%1.  %2  —  %3   (%4)"_q
-					.arg(weak->_artistTopTracks.size() + 1)
-					.arg(ct.title, ct.album, FormatSec(ct.durationSec)));
+				auto *it = new QListWidgetItem(weak->_artistTracksList);
+				it->setText(u"%1 — %2"_q.arg(ct.artist, ct.title));
+				it->setData(RoleTitle, ct.title);
+				it->setData(RoleArtist, ct.album.isEmpty() ? ct.artist : ct.album);
+				it->setData(RoleBadge, u"#%1"_q.arg(weak->_artistTopTracks.size() + 1));
+				it->setData(RoleBadgeColor, QColor(0x63, 0x66, 0xf1));
+				it->setData(RoleDuration, FormatSec(ct.durationSec));
 				weak->_artistTopTracks.push_back(std::move(ct));
 			}
 		});
@@ -2329,11 +2757,35 @@ private:
 		updateTopResultBanner();
 		const auto q = _searchEdit ? _searchEdit->text().trimmed().toLower() : QString();
 
+		const QString playingTitle = (_mode == Mode::LocalEq && _localPlaying)
+			? _currentLocalTrack.title.toLower()
+			: (_tgPlaying && !_activeCanonical.title.isEmpty() ? _activeCanonical.title.toLower() : QString());
+
+		auto addRichRow = [&](const QString &title,
+				const QString &artist,
+				const QString &badge,
+				const QColor &badgeCol,
+				const QString &dur,
+				const QString &extra = QString()) {
+			auto *it = new QListWidgetItem(_trackList);
+			it->setText(u"[%1] %2 — %3"_q.arg(badge, artist, title));
+			it->setData(RoleTitle, title);
+			it->setData(RoleArtist, artist);
+			it->setData(RoleBadge, badge);
+			it->setData(RoleBadgeColor, badgeCol);
+			it->setData(RoleDuration, dur);
+			if (!extra.isEmpty()) it->setData(RoleSubtitleExtra, extra);
+			if (!playingTitle.isEmpty() && title.toLower() == playingTitle) {
+				it->setData(RoleIsPlaying, true);
+			}
+		};
+
 		if (_searchType == u"artists"_q) {
 			for (int i = 0; i < int(_apiResult.artists.size()); ++i) {
 				const auto &a = _apiResult.artists[i];
 				_rows.push_back({ UnifiedRow::Kind::ApiArtist, i });
-				_trackList->addItem(u"👤  %1   (%2 fans · %3 albums)"_q.arg(a.name).arg(a.fans).arg(a.albums));
+				addRichRow(a.name, u"%1 фанатов · %2 альбомов"_q.arg(a.fans).arg(a.albums),
+					u"ARTIST"_q, QColor(0x8b, 0x5c, 0xf6), QString());
 			}
 			_trackList->setUpdatesEnabled(true);
 			return;
@@ -2342,7 +2794,8 @@ private:
 			for (int i = 0; i < int(_apiResult.albums.size()); ++i) {
 				const auto &al = _apiResult.albums[i];
 				_rows.push_back({ UnifiedRow::Kind::ApiAlbum, i });
-				_trackList->addItem(u"💿  %1 — %2   (%3 tracks)"_q.arg(al.artist, al.title).arg(al.trackCount));
+				addRichRow(al.title, al.artist, u"ALBUM"_q, QColor(0x06, 0xb6, 0xd4),
+					u"%1 тр."_q.arg(al.trackCount));
 			}
 			_trackList->setUpdatesEnabled(true);
 			return;
@@ -2351,7 +2804,8 @@ private:
 			for (int i = 0; i < int(_apiResult.playlists.size()); ++i) {
 				const auto &pl = _apiResult.playlists[i];
 				_rows.push_back({ UnifiedRow::Kind::ApiPlaylist, i });
-				_trackList->addItem(u"☰  %1 — %2   (%3 tracks)"_q.arg(pl.title, pl.creator).arg(pl.trackCount));
+				addRichRow(pl.title, pl.creator, u"PLAYLIST"_q, QColor(0x10, 0xb9, 0x81),
+					u"%1 тр."_q.arg(pl.trackCount));
 			}
 			_trackList->setUpdatesEnabled(true);
 			return;
@@ -2360,8 +2814,9 @@ private:
 			for (int i = 0; i < int(_apiResult.merged.size()); ++i) {
 				const auto &t = _apiResult.merged[i];
 				_rows.push_back({ UnifiedRow::Kind::ApiTrack, i });
-				const QString snip = t.lyricsSnippet.isEmpty() ? QString() : (u"  ·  \""_q + t.lyricsSnippet + u"\""_q);
-				_trackList->addItem(u"📜  %1 — %2 (%3)%4"_q.arg(t.artists.join(u", "_q), t.title, FormatSec(t.durationMs / 1000), snip));
+				const QString snip = t.lyricsSnippet.isEmpty() ? QString() : (u"“"_q + t.lyricsSnippet + u"”"_q);
+				addRichRow(t.title, t.artists.join(u", "_q), u"LYRICS"_q, QColor(0xa8, 0x55, 0xf7),
+					FormatSec(t.durationMs / 1000), snip);
 			}
 			_trackList->setUpdatesEnabled(true);
 			return;
@@ -2371,34 +2826,35 @@ private:
 		for (int i = 0; i < int(_tgTracks.size()); ++i) {
 			const auto &t = _tgTracks[i];
 			_rows.push_back({ UnifiedRow::Kind::Telegram, i });
-			_trackList->addItem(u"[TG FULL]  %1 — %2   (%3)"_q.arg(t.artist, t.title, FormatSec(t.durationSec)));
+			addRichRow(t.title, t.artist, u"TG FULL"_q, QColor(0x2a, 0xab, 0xee), FormatSec(t.durationSec));
 		}
 		for (int i = 0; i < int(_apiResult.merged.size()); ++i) {
 			const auto &t = _apiResult.merged[i];
 			_rows.push_back({ UnifiedRow::Kind::ApiTrack, i });
 			const QString badges = t.sourceBadges.isEmpty() ? u"META"_q : t.sourceBadges.join(u"/"_q);
-			_trackList->addItem(u"[%1]  %2 — %3   (%4)"_q.arg(badges, t.artists.join(u", "_q), t.title, FormatSec(t.durationMs / 1000)));
+			addRichRow(t.title, t.artists.join(u", "_q), badges, QColor(0x63, 0x66, 0xf1),
+				FormatSec(t.durationMs / 1000), t.album);
 		}
 		for (int i = 0; i < int(_scTracks.size()); ++i) {
 			const auto &c = _scTracks[i];
 			_rows.push_back({ UnifiedRow::Kind::SoundCloud, i });
-			_trackList->addItem(u"[SC FULL]  %1 — %2   (%3)"_q.arg(c.artist, c.title, FormatSec(c.durationSec)));
+			addRichRow(c.title, c.artist, u"SC FULL"_q, SourceColor(TrackSource::SoundCloud), FormatSec(c.durationSec));
 		}
 		for (int i = 0; i < int(_ymTracks.size()); ++i) {
 			const auto &c = _ymTracks[i];
 			_rows.push_back({ UnifiedRow::Kind::Yandex, i });
-			_trackList->addItem(u"[YM FULL]  %1 — %2   (%3)"_q.arg(c.artist, c.title, FormatSec(c.durationSec)));
+			addRichRow(c.title, c.artist, u"YM FULL"_q, SourceColor(TrackSource::YandexMusic), FormatSec(c.durationSec));
 		}
 		for (int i = 0; i < int(_audiusTracks.size()); ++i) {
 			const auto &c = _audiusTracks[i];
 			_rows.push_back({ UnifiedRow::Kind::Audius, i });
-			_trackList->addItem(u"[AUDIUS]  %1 — %2   (%3)"_q.arg(c.artist, c.title, FormatSec(c.durationSec)));
+			addRichRow(c.title, c.artist, u"AUDIUS"_q, SourceColor(TrackSource::Audius), FormatSec(c.durationSec));
 		}
 		if (!_apiResult.ok) {
 			for (int i = 0; i < int(_catalogTracks.size()); ++i) {
 				const auto &c = _catalogTracks[i];
 				_rows.push_back({ UnifiedRow::Kind::Catalog, i });
-				_trackList->addItem(u"[CATALOG]  %1 — %2   (%3)"_q.arg(c.artist, c.title, FormatSec(c.durationSec)));
+				addRichRow(c.title, c.artist, u"CATALOG"_q, QColor(0x8b, 0x5c, 0xf6), FormatSec(c.durationSec), c.album);
 			}
 		}
 		const auto &lib = Current().library;
@@ -2406,7 +2862,7 @@ private:
 			const auto &t = lib[i];
 			if (!q.isEmpty() && !t.title.toLower().contains(q) && !t.artist.toLower().contains(q)) continue;
 			_rows.push_back({ UnifiedRow::Kind::Local, i });
-			_trackList->addItem(u"[%1]  %2 — %3   (%4)"_q.arg(SourceBadge(t.source), t.artist, t.title, FormatSec(t.durationSec)));
+			addRichRow(t.title, t.artist, SourceBadge(t.source), SourceColor(t.source), FormatSec(t.durationSec));
 		}
 		_trackList->setUpdatesEnabled(true);
 	}
@@ -2420,6 +2876,7 @@ private:
 			if (_mode == Mode::TelegramLive) {
 				_playBtn->setText(u"▶"_q);
 				_tgPlaying = false;
+				updateDockNowPlaying(QString(), QString(), false);
 			}
 			return;
 		}
@@ -2445,6 +2902,7 @@ private:
 		_tgPlaying = tgActivelyPlaying;
 		_playBtn->setText(_tgPlaying ? u"⏸"_q : u"▶"_q);
 		_hero->setTrackMeta(title, artist, u"TG LIVE · EQ"_q, QColor(0x2a, 0xab, 0xee));
+		updateDockNowPlaying(title, artist, _tgPlaying);
 
 		const int freq = std::max(1, state.frequency);
 		const int posSec = int(state.position / freq);
@@ -2785,7 +3243,10 @@ private:
 			rep->deleteLater();
 			if (!weak || rep->error() != QNetworkReply::NoError) return;
 			QImage img;
-			if (img.loadFromData(rep->readAll())) weak->_hero->setCover(img);
+			if (img.loadFromData(rep->readAll())) {
+				weak->_hero->setCover(img);
+				weak->setDockCover(img);
+			}
 		});
 	}
 
@@ -3429,6 +3890,7 @@ private:
 		const auto m = canonicalForSelectedRow();
 		if (m.title.isEmpty()) return;
 		_waveManager.enqueueManual(m);
+		updateSidebarQueueInfo();
 		ShowToast(u"+ В очереди (защищено от дизлайка): %1"_q.arg(m.title));
 	}
 
@@ -3465,6 +3927,7 @@ private:
 			}
 			weak->_waveManager.startRadio(std::move(items));
 			weak->_waveActive = true;
+			weak->updateSidebarQueueInfo();
 			ShowToast(u"🌊 Моя волна: %1 треков (%2)"_q.arg(weak->_waveManager.items().size()).arg(res.sources.join(u", "_q)));
 			if (const auto *cur = weak->_waveManager.current()) {
 				weak->resolveAndPlayCanonicalTrack(cur->meta, false);
@@ -3511,6 +3974,7 @@ private:
 			}
 			weak->_waveManager.startRadio(std::move(items));
 			weak->_waveActive = true;
+			weak->updateSidebarQueueInfo();
 			ShowToast(u"📻 Радио по «%1»: %2 треков"_q.arg(seed.title).arg(weak->_waveManager.items().size()));
 			if (const auto *cur = weak->_waveManager.current()) {
 				weak->resolveAndPlayCanonicalTrack(cur->meta, false);
@@ -3544,6 +4008,7 @@ private:
 			weak->_waveRefillInFlight = false;
 			if (res.ok && !res.tracks.empty()) {
 				weak->_waveManager.appendGenerated(res.tracks);
+				weak->updateSidebarQueueInfo();
 			}
 		});
 	}
@@ -3554,11 +4019,13 @@ private:
 		const QString artist = m.artists.join(u", "_q);
 		LocalMusicStateDb::Instance().recordDislike(m.artists, m.title);
 		const int dropped = _waveManager.dropDisliked(artist, m.title);
+		updateSidebarQueueInfo();
 		ShowToast(u"👎 Дизлайк: убрано %1 треков артиста из очереди (ручные сохранены)"_q.arg(dropped));
 		if (_waveManager.isRadioActive() && _waveManager.hasNext()) {
 			if (const auto *nxt = _waveManager.advance()) {
 				resolveAndPlayCanonicalTrack(nxt->meta, false);
 				refillWaveQueueIfNeeded();
+				updateSidebarQueueInfo();
 			}
 		} else {
 			playNext();
@@ -4005,6 +4472,7 @@ private:
 	void advanceWave() {
 		if (_waveQueue.empty()) return;
 		_wavePos = (_wavePos + 1) % int(_waveQueue.size());
+		updateSidebarQueueInfo();
 		const auto &row = _waveQueue[_wavePos];
 		_statusLbl->setText(u"🔥 Wave %1/%2"_q.arg(_wavePos + 1).arg(_waveQueue.size()));
 		if (row.kind == UnifiedRow::Kind::Telegram && row.index < int(_tgTracks.size())) {
@@ -4037,6 +4505,7 @@ private:
 		_startOffsetSec = std::max(0.0, startSec);
 		_currentPosSec = _startOffsetSec;
 		_hero->setTrackMeta(t.title, t.artist, SourceBadge(t.source), SourceColor(t.source));
+		updateDockNowPlaying(t.title, t.artist, true);
 
 		++_playGen;
 		const uint64 gen = _playGen;
@@ -4051,6 +4520,7 @@ private:
 					if (path.startsWith(MusicCacheDir())) {
 						QFile::remove(path);
 					}
+					weak->updateDockNowPlaying(t.title, t.artist, false);
 					ShowToast(u"Could not decode audio stream (cache cleared)."_q);
 					return;
 				}
@@ -4067,6 +4537,7 @@ private:
 				if (weak->_totalDurSec > 0.2) {
 					weak->_seekBar->setProgress(weak->_startOffsetSec / weak->_totalDurSec);
 				}
+				weak->updateDockNowPlaying(t.title, t.artist, true);
 			});
 		});
 	}
@@ -4078,7 +4549,10 @@ private:
 			return;
 		}
 		if (_localPlaying) {
-			_localAudio.reset(); _localPlaying = false; _playBtn->setText(u"▶"_q);
+			_localAudio.reset();
+			_localPlaying = false;
+			_playBtn->setText(u"▶"_q);
+			updateDockNowPlaying(_currentLocalTrack.title, _currentLocalTrack.artist, false);
 		} else if (!_currentLocalTrack.localPath.isEmpty()) {
 			startLocalTrack(_currentLocalTrack, _currentPosSec);
 		} else {
@@ -4094,6 +4568,7 @@ private:
 			if (const auto *nxt = _waveManager.advance()) {
 				resolveAndPlayCanonicalTrack(nxt->meta, false);
 				refillWaveQueueIfNeeded();
+				updateSidebarQueueInfo();
 				return;
 			}
 		}
@@ -4214,10 +4689,15 @@ private:
 	}
 
 	void onTick() {
-		if (!isVisible()) return;
+		// NEVER early-return when hidden: playback completion, preloading, and wave/radio
+		// auto-advance MUST keep running seamlessly in the background after closing the window!
+		const bool uiVisible = _windowOpen && isVisible();
+
 		if (_mode == Mode::TelegramLive) {
 			if (!_tgPlaying) return; // 0% CPU when paused!
-			_hero->setSpectrum(CurrentLiveSpectrum(), true);
+			if (uiVisible) {
+				_hero->setSpectrum(CurrentLiveSpectrum(), true);
+			}
 			const auto st = ::Media::Player::instance()->getState(AudioMsgId::Type::Song);
 			if (st.length > 0 && st.frequency > 0) {
 				const double pos = double(st.position) / double(st.frequency);
@@ -4237,7 +4717,7 @@ private:
 		if (!_localPlaying) return;
 		const double elapsed = _playClock.elapsed() / 1000.0;
 		_currentPosSec = _startOffsetSec + elapsed * Current().eq.speedRatio;
-		// Preload next queued track 15-20s before current ends
+		// Preload next queued track 15-20s before current ends (works in background too!)
 		if (_waveManager.shouldPreloadNext(_currentPosSec, _totalDurSec)) {
 			if (const auto *nxt = _waveManager.peekNext()) {
 				const auto key = CanonicalCacheKey(nxt->meta);
@@ -4256,6 +4736,7 @@ private:
 				if (const auto *nxt = _waveManager.advance()) {
 					resolveAndPlayCanonicalTrack(nxt->meta, false);
 					refillWaveQueueIfNeeded();
+					updateSidebarQueueInfo();
 				}
 			} else if (_waveActive) {
 				advanceWave();
@@ -4264,6 +4745,8 @@ private:
 			}
 			return;
 		}
+		// Skip all UI updates & repaints when window is closed (0% GPU/UI cost in background!)
+		if (!uiVisible) return;
 		_posLbl->setText(FormatSec(int(std::floor(_currentPosSec))));
 		if (_totalDurSec > 0.2) {
 			_seekBar->setProgress(_currentPosSec / _totalDurSec);
@@ -4294,7 +4777,13 @@ private:
 		const auto &pl = Current().playlists[_selectedPlaylist];
 		_plTitleLbl->setText(u"%1  ·  %2 tracks"_q.arg(pl.name).arg(pl.tracks.size()));
 		for (const auto &t : pl.tracks) {
-			_plTracksList->addItem(u"[%1]  %2 — %3"_q.arg(SourceBadge(t.source), t.artist, t.title));
+			auto *it = new QListWidgetItem(_plTracksList);
+			it->setText(u"[%1] %2 — %3"_q.arg(SourceBadge(t.source), t.artist, t.title));
+			it->setData(RoleTitle, t.title);
+			it->setData(RoleArtist, t.artist);
+			it->setData(RoleBadge, SourceBadge(t.source));
+			it->setData(RoleBadgeColor, SourceColor(t.source));
+			it->setData(RoleDuration, t.durationSec > 0 ? FormatSec(t.durationSec) : QString());
 		}
 	}
 
@@ -4318,10 +4807,17 @@ private:
 	}
 
 	HeroVisualizerWidget *_hero = nullptr;
+	TrackRowDelegate *_trackDelegate = nullptr;
 	std::vector<QPushButton*> _navBtns;
 	QComboBox *_skinCombo = nullptr;
+	QLabel *_bgStatusLbl = nullptr;
+	QLabel *_queueInfoLbl = nullptr;
+	QLabel *_dockCoverLbl = nullptr;
+	QLabel *_dockTitleLbl = nullptr;
+	QLabel *_dockArtistLbl = nullptr;
 	QStackedWidget *_stack = nullptr;
 	bool _updating = false;
+	bool _windowOpen = true;
 
 	// Discover tab
 	QLineEdit *_searchEdit = nullptr;
@@ -4413,6 +4909,57 @@ private:
 	rpl::lifetime _lifetime;
 };
 
+// Persistent singleton hub: lives across window open/close so music, EQ, preloading,
+// and Wave/Radio auto-advance keep playing seamlessly in the background!
+QPointer<MusicHubWidget> gPersistentHub;
+
+class PersistentHubHost final : public Ui::RpWidget {
+public:
+	PersistentHubHost(QWidget *parent, int initialTab, const QString &importXgplPath)
+	: Ui::RpWidget(parent) {
+		auto *lay = new QVBoxLayout(this);
+		lay->setContentsMargins(0, 0, 0, 0);
+		lay->setSpacing(0);
+
+		int targetTab = initialTab;
+		if (!gPersistentHub) {
+			gPersistentHub = new MusicHubWidget(nullptr, initialTab, importXgplPath);
+			if (auto *app = QCoreApplication::instance()) {
+				QObject::connect(app, &QCoreApplication::aboutToQuit, [] {
+					if (gPersistentHub) {
+						delete gPersistentHub.data();
+						gPersistentHub = nullptr;
+					}
+				});
+			}
+		} else {
+			if (auto *oldParent = gPersistentHub->parentWidget()) {
+				if (auto *oldLay = oldParent->layout()) {
+					oldLay->removeWidget(gPersistentHub);
+				}
+			}
+			gPersistentHub->importXgplAndOpen(importXgplPath, targetTab);
+			gPersistentHub->openTab(targetTab);
+		}
+		gPersistentHub->setParent(this);
+		lay->addWidget(gPersistentHub);
+		gPersistentHub->show();
+		gPersistentHub->onWindowShown();
+		setMinimumHeight(620);
+	}
+
+	~PersistentHubHost() override {
+		if (gPersistentHub && gPersistentHub->parentWidget() == this) {
+			gPersistentHub->onWindowHidden();
+			if (auto *lay = layout()) {
+				lay->removeWidget(gPersistentHub);
+			}
+			gPersistentHub->hide();
+			gPersistentHub->setParent(nullptr);
+		}
+	}
+};
+
 } // namespace
 
 void OpenPlayer(std::shared_ptr<Ui::Show> show, int initialTab, const QString &importXgplPath) {
@@ -4423,12 +4970,12 @@ void OpenPlayer(std::shared_ptr<Ui::Show> show, int initialTab, const QString &i
 		show = controller->uiShow();
 	}
 	show->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setWidth(780);
+		box->setWidth(920);
 		box->setTitle(rpl::single(u"xogram Music"_q));
 		box->addRow(
-			object_ptr<MusicHubWidget>(box, initialTab, importXgplPath),
+			object_ptr<PersistentHubHost>(box, initialTab, importXgplPath),
 			QMargins(0, 0, 0, 0));
-		box->addButton(rpl::single(u"Close"_q), [=] {
+		box->addButton(rpl::single(u"Свернуть в фон"_q), [=] {
 			box->closeBox();
 		});
 	}));
