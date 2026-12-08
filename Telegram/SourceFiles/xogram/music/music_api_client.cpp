@@ -4,6 +4,7 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #include "xogram/music/music_api_client.h"
 
+#include <QtCore/QDateTime>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QUrl>
@@ -106,6 +107,15 @@ void MusicApiClient::configure(const QString &baseUrl, const QString &apiKey) {
 	_baseUrl = baseUrl.trimmed();
 	while (_baseUrl.endsWith(QLatin1Char('/'))) _baseUrl.chop(1);
 	_apiKey = apiKey.trimmed();
+	_unreachableUntilMs = 0;
+}
+
+bool MusicApiClient::isTemporarilyUnreachable() const {
+	return _unreachableUntilMs > 0 && QDateTime::currentMSecsSinceEpoch() < _unreachableUntilMs;
+}
+
+void MusicApiClient::markUnreachable() {
+	_unreachableUntilMs = QDateTime::currentMSecsSinceEpoch() + 60000;
 }
 
 bool MusicApiClient::isConfigured() const {
@@ -122,7 +132,7 @@ void MusicApiClient::abortActiveSearch() {
 
 QNetworkReply *MusicApiClient::getWithAuth(const QUrl &url, bool useETag) {
 	QNetworkRequest req(url);
-	req.setTransferTimeout(3500);
+	req.setTransferTimeout(2200);
 	req.setRawHeader("User-Agent", "xogram-client/1.0");
 	req.setRawHeader("Accept", "application/json");
 	if (!_apiKey.isEmpty()) {
@@ -139,7 +149,7 @@ QNetworkReply *MusicApiClient::getWithAuth(const QUrl &url, bool useETag) {
 
 QNetworkReply *MusicApiClient::sendJsonWithAuth(const QUrl &url, const QByteArray &verb, const QJsonObject &body) {
 	QNetworkRequest req(url);
-	req.setTransferTimeout(4500);
+	req.setTransferTimeout(2500);
 	req.setRawHeader("User-Agent", "xogram-client/1.0");
 	req.setRawHeader("Accept", "application/json");
 	req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
@@ -157,9 +167,9 @@ void MusicApiClient::search(
 		uint64_t generation,
 		std::function<void(uint64_t gen, ApiSearchResult)> cb) {
 	abortActiveSearch();
-	if (!isConfigured()) {
+	if (!isConfigured() || isTemporarilyUnreachable()) {
 		ApiSearchResult err;
-		err.error = QStringLiteral("xogram-music-api URL not configured");
+		err.error = QStringLiteral("xogram-music-api unavailable");
 		if (cb) cb(generation, std::move(err));
 		return;
 	}
@@ -192,6 +202,7 @@ void MusicApiClient::search(
 				weak->_etagCache[urlKey] = { etag, body };
 			}
 		} else {
+			if (code == 0) weak->markUnreachable();
 			ApiSearchResult res;
 			res.error = QStringLiteral("API HTTP %1: %2").arg(code).arg(rep->errorString());
 			if (cb) cb(generation, std::move(res));
@@ -396,16 +407,19 @@ void MusicApiClient::patchImportItem(
 }
 
 void MusicApiClient::requestWave(const QJsonObject &body, std::function<void(ApiWaveResult)> cb) {
-	if (!isConfigured()) {
+	if (!isConfigured() || isTemporarilyUnreachable()) {
 		ApiWaveResult err;
-		err.error = QStringLiteral("xogram-music-api URL not configured");
+		err.error = QStringLiteral("xogram-music-api unavailable");
 		if (cb) cb(std::move(err));
 		return;
 	}
 	auto *rep = sendJsonWithAuth(QUrl(_baseUrl + QStringLiteral("/v1/wave")), "POST", body);
+	const auto weak = QPointer<MusicApiClient>(this);
 	connect(rep, &QNetworkReply::finished, this, [=] {
 		rep->deleteLater();
 		if (rep->error() != QNetworkReply::NoError) {
+			const int code = rep->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+			if (weak && code == 0) weak->markUnreachable();
 			ApiWaveResult err;
 			err.error = rep->errorString();
 			if (cb) cb(std::move(err));

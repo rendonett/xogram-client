@@ -175,11 +175,14 @@ private:
 
 	QNetworkReply *getWithAuth(const QUrl &url, bool useETag);
 	QNetworkReply *sendJsonWithAuth(const QUrl &url, const QByteArray &verb, const QJsonObject &body);
+	[[nodiscard]] bool isTemporarilyUnreachable() const;
+	void markUnreachable();
 
 	QNetworkAccessManager *_net = nullptr;
 	QString _baseUrl;
 	QString _apiKey;
 	uint64_t _searchGen = 0;
+	qint64 _unreachableUntilMs = 0;
 	QPointer<QNetworkReply> _activeSearchReply;
 	std::map<QString, ETagCacheEntry> _etagCache;
 };

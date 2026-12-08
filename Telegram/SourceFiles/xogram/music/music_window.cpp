@@ -1811,6 +1811,9 @@ private:
 	}
 
 	void setQualityBadge(const QString &label) {
+		if (!_dockLoading) {
+			_lastShownQuality = label;
+		}
 		if (!_dockQualityLbl) return;
 		if (label.isEmpty()) {
 			_dockQualityLbl->setVisible(false);
@@ -1833,6 +1836,11 @@ private:
 
 	void updateSidebarQueueInfo() {
 		if (!_bgStatusLbl) return;
+		if (_dockLoading) {
+			_bgStatusLbl->setText(u"◌ Загрузка…"_q);
+			_bgStatusLbl->setStyleSheet(u"font-size: 11px; color: #a5b4fc; font-weight: 600; padding: 4px 10px; background: rgba(99,102,241,0.16); border-radius: 11px;"_q);
+			return;
+		}
 		const bool playing = (_mode == Mode::TelegramLive) ? _tgPlaying : _localPlaying;
 		if (_waveManager.isRadioActive()) {
 			_bgStatusLbl->setText(u"● Волна · %1 в очереди"_q.arg(_waveManager.upcomingCount()));
@@ -1846,8 +1854,63 @@ private:
 		}
 	}
 
-	void updateDockNowPlaying(const QString &title, const QString &artist, bool playing) {
+	void setDockLoading(const QString &subtitle = QString(), const QString &badge = u"···"_q) {
+		if (!_dockLoading) {
+			const auto cur = ::Media::Player::instance()->current(AudioMsgId::Type::Song);
+			_loadingPrevTgDoc = cur.audio();
+			_dockLoadingDots = 3;
+			_dockLoadAnimClock.restart();
+		}
+		_dockLoading = true;
+		_dockLoadingSub = subtitle;
 		if (_dockTitleLbl) {
+			_dockTitleLbl->setStyleSheet(u"font-size: 13px; font-weight: 700; color: #c7d2fe;"_q);
+			_dockTitleLbl->setText(u"Загрузка"_q + QString(std::clamp(_dockLoadingDots, 1, 3), QLatin1Char('.')));
+			_dockTitleLbl->setToolTip(subtitle.isEmpty() ? u"Загрузка..."_q : (u"Загрузка: "_q + subtitle));
+		}
+		if (_dockArtistLbl) {
+			const QString rawSub = subtitle.isEmpty() ? u"Подготавливаем трек…"_q : subtitle;
+			_dockArtistLbl->setText(QFontMetrics(_dockArtistLbl->font()).elidedText(rawSub, Qt::ElideRight, 192));
+			_dockArtistLbl->setToolTip(rawSub);
+		}
+		setQualityBadge(badge);
+		updateSidebarQueueInfo();
+	}
+
+	void updateDockLoadingFrame() {
+		if (!_dockLoading || !_dockTitleLbl) return;
+		if (_dockLoadAnimClock.isValid() && _dockLoadAnimClock.elapsed() < 280) return;
+		_dockLoadAnimClock.restart();
+		_dockLoadingDots = (_dockLoadingDots % 3) + 1;
+		_dockTitleLbl->setText(u"Загрузка"_q + QString(_dockLoadingDots, QLatin1Char('.')));
+	}
+
+	void clearDockLoading(bool restorePrevious = false) {
+		if (!_dockLoading && !restorePrevious) return;
+		_dockLoading = false;
+		_loadingPrevTgDoc = nullptr;
+		_dockLoadingSub.clear();
+		if (_dockTitleLbl) {
+			_dockTitleLbl->setStyleSheet(u"font-size: 13px; font-weight: 700; color: #ffffff;"_q);
+		}
+		if (restorePrevious) {
+			setQualityBadge(_lastShownQuality);
+			updateDockNowPlaying(_lastShownTitle, _lastShownArtist, _lastShownPlaying);
+		} else {
+			updateSidebarQueueInfo();
+		}
+	}
+
+	void updateDockNowPlaying(const QString &title, const QString &artist, bool playing) {
+		_lastShownTitle = title;
+		_lastShownArtist = artist;
+		_lastShownPlaying = playing;
+		if (_dockLoading) {
+			setPlayIcon(playing);
+			return;
+		}
+		if (_dockTitleLbl) {
+			_dockTitleLbl->setStyleSheet(u"font-size: 13px; font-weight: 700; color: #ffffff;"_q);
 			const QString rawT = title.isEmpty() ? u"Нет трека"_q : title;
 			_dockTitleLbl->setText(QFontMetrics(_dockTitleLbl->font()).elidedText(rawT, Qt::ElideRight, 192));
 			_dockTitleLbl->setToolTip(rawT);
@@ -2095,7 +2158,7 @@ private:
 
 		_hero = new HeroVisualizerWidget(
 			_homeSection,
-			[=] { startPersonalWave(); },
+			[=] { startPersonalWave(u"Моя волна"_q); },
 			[=](QWidget *anchor) { showWaveTuneMenu(anchor); });
 		hl->addWidget(_hero);
 
@@ -2104,11 +2167,11 @@ private:
 		struct CardDef { QString title; QString sub; QColor c1, c2, c3; Fn<void()> action; };
 		const std::vector<CardDef> defs = {
 			{ u"Для вас"_q, u"Персональная волна по вкусу"_q, QColor(0x94, 0xa3, 0xb8), QColor(0x63, 0x66, 0xf1), QColor(0x38, 0xbd, 0xf8),
-				[=] { startPersonalWave(); } },
+				[=] { startPersonalWave(u"Для вас"_q); } },
 			{ u"Открытия"_q, u"Свежие треки и новинки"_q, QColor(0x10, 0xb9, 0x81), QColor(0x06, 0xb6, 0xd4), QColor(0x8b, 0x5c, 0xf6),
-				[=] { Current().waveMood = u"energetic"_q; Save(); startPersonalWave(); } },
+				[=] { Current().waveMood = u"energetic"_q; Save(); startPersonalWave(u"Открытия"_q); } },
 			{ u"Новые имена"_q, u"Андеграунд · фонк · инди"_q, QColor(0xf4, 0x3f, 0x5e), QColor(0xa8, 0x55, 0xf7), QColor(0xf5, 0x9e, 0x0b),
-				[=] { Current().waveMood = u"phonk"_q; Save(); startPersonalWave(); } },
+				[=] { Current().waveMood = u"phonk"_q; Save(); startPersonalWave(u"Новые имена"_q); } },
 			{ u"Вкус по треку"_q, u"Мгновенное радио по текущему"_q, QColor(0xec, 0x48, 0x99), QColor(0x63, 0x66, 0xf1), QColor(0x22, 0xc5, 0x5e),
 				[=] { startTrackRadioFromSelected(); } },
 		};
@@ -4438,6 +4501,9 @@ private:
 		if (artist.isEmpty()) artist = u"Telegram Player"_q;
 
 		_tgPlaying = tgActivelyPlaying;
+		if (_dockLoading && doc != _loadingPrevTgDoc) {
+			clearDockLoading(false);
+		}
 		if (_hero) _hero->setTrackMeta(title, artist, u"TG LIVE · EQ"_q, QColor(0x2a, 0xab, 0xee));
 		const auto mime = doc->mimeString().toLower();
 		const auto fn = doc->filename().toLower();
@@ -4446,8 +4512,16 @@ private:
 		else if (mime.contains(u"opus"_q) || fn.endsWith(u".opus"_q)) qBadge = u"OPUS"_q;
 		else if (mime.contains(u"mp4"_q) || mime.contains(u"aac"_q) || fn.endsWith(u".m4a"_q)) qBadge = u"AAC"_q;
 		else if (mime.contains(u"mpeg"_q) || fn.endsWith(u".mp3"_q)) qBadge = u"MP3"_q;
-		setQualityBadge(Current().eq.enabled ? (qBadge + u" · EQ"_q) : (qBadge + u" · TG"_q));
-		updateDockNowPlaying(title, artist, _tgPlaying);
+		const QString fullBadge = Current().eq.enabled ? (qBadge + u" · EQ"_q) : (qBadge + u" · TG"_q);
+		if (!_dockLoading) {
+			setQualityBadge(fullBadge);
+			updateDockNowPlaying(title, artist, _tgPlaying);
+		} else {
+			_lastShownTitle = title;
+			_lastShownArtist = artist;
+			_lastShownPlaying = _tgPlaying;
+			_lastShownQuality = fullBadge;
+		}
 		autoLookupCoverForPlayingTrack(artist, title);
 
 		const int freq = std::max(1, state.frequency);
@@ -4466,6 +4540,7 @@ private:
 	// Cascade: Local SQLite Cache -> Local Library -> Telegram MTProto (+SearchRanker) -> User OAuth Full -> NotFound
 	// ============================================================================
 	void reportFullTrackNotFound(const CanonicalTrackMeta &meta) {
+		clearDockLoading(true);
 		_lastUnresolvedPreviewTrack = meta;
 		if (_statusLbl) _statusLbl->setText(u"⚠ Полная версия не найдена"_q);
 		if (_explicitPreviewBtn) {
@@ -4563,10 +4638,13 @@ private:
 		}
 		args << searchSpec;
 
-		if (!preloadOnly && _statusLbl) {
-			_statusLbl->setText(attempt == 0
-				? u"⚡ yt-dlp: загружаем фулл…"_q
-				: u"⚡ yt-dlp: пробуем резервный источник…"_q);
+		if (!preloadOnly) {
+			setDockLoading(u"yt-dlp · "_q + meta.title, u"YT"_q);
+			if (_statusLbl) {
+				_statusLbl->setText(attempt == 0
+					? u"⚡ yt-dlp: загружаем фулл…"_q
+					: u"⚡ yt-dlp: пробуем резервный источник…"_q);
+			}
 		}
 
 		auto *proc = new QProcess(this);
@@ -4615,8 +4693,10 @@ private:
 				_ytDlpProc = nullptr;
 			}
 			if (_explicitPreviewBtn) _explicitPreviewBtn->setVisible(false);
-			updateDockNowPlaying(meta.title, meta.artists.join(u", "_q), false);
-			setQualityBadge(u"…"_q);
+			const QString sub = meta.artists.isEmpty()
+				? meta.title
+				: (meta.artists.first() + u" — "_q + meta.title);
+			setDockLoading(sub, u"ПОИСК"_q);
 			if (!meta.coverUrl.isEmpty()) fetchHeroCover(meta.coverUrl);
 		}
 		const uint64 sGen = preloadOnly ? 0 : _streamGen;
@@ -4926,11 +5006,16 @@ private:
 			return;
 		}
 		_statusLbl->setText(u"Loading preview…"_q);
+		setDockLoading(u"Превью · "_q + ct.title, u"30s"_q);
 		auto *reply = _net->get(QNetworkRequest(QUrl(ct.previewUrl)));
 		const auto weak = QPointer<MusicHubWidget>(this);
 		connect(reply, &QNetworkReply::finished, this, [=] {
 			reply->deleteLater();
-			if (!weak || reply->error() != QNetworkReply::NoError) return;
+			if (!weak) return;
+			if (reply->error() != QNetworkReply::NoError) {
+				weak->clearDockLoading(true);
+				return;
+			}
 			const auto tmp = QDir::temp().filePath(u"xogram-preview-%1.mp3"_q.arg(ct.id.isEmpty() ? u"0"_q : ct.id));
 			QFile f(tmp);
 			if (f.open(QIODevice::WriteOnly)) {
@@ -5088,6 +5173,9 @@ private:
 					if (weak->_statusLbl && (st->doneCount == st->urls.size() || (st->doneCount % 4 == 0))) {
 						weak->_statusLbl->setText(u"⚡ Загрузка SC %1/%2…"_q.arg(st->doneCount).arg(st->urls.size()));
 					}
+					if (sGen != 0 && weak->_dockLoading && (st->doneCount == st->urls.size() || (st->doneCount % 3 == 0))) {
+						weak->setQualityBadge(u"SC %1/%2"_q.arg(st->doneCount).arg(st->urls.size()));
+					}
 					if (st->doneCount >= st->urls.size()) {
 						st->finished = true;
 						QFile outFile(st->partPath);
@@ -5183,16 +5271,18 @@ private:
 					}
 					if (!forceProxy && weak->_proxyMgr && weak->_proxyMgr->mode() != u"off"_q) {
 						if (weak->_statusLbl) weak->_statusLbl->setText(u"Подключаем рабочий прокси для SC…"_q);
+						if (sGen != 0) weak->setDockLoading(u"Прокси · "_q + ct.title, u"PROXY"_q);
 						weak->_proxyMgr->ensureReady([weak, ct, sGen, onReady, onFail](bool ok) {
 							if (!weak || (sGen != 0 && weak->_streamGen != sGen)) return;
 							if (ok) weak->resolveAndCacheSoundCloud(ct, sGen, onReady, onFail, true, 1);
 							else if (onFail) onFail();
-							else { ShowToast(u"SoundCloud недоступен (прокси не найден)."_q); weak->updateSearchStatus(); }
+							else { weak->clearDockLoading(true); ShowToast(u"SoundCloud недоступен (прокси не найден)."_q); weak->updateSearchStatus(); }
 						});
 						return;
 					}
 				}
 				if (onFail) { onFail(); return; }
+				weak->clearDockLoading(true);
 				ShowToast(u"SoundCloud запрос отклонён (HTTP %1)."_q.arg(code));
 				weak->updateSearchStatus();
 				return;
@@ -5251,15 +5341,17 @@ private:
 			if (cands.empty()) {
 				if (!forceProxy && weak->_proxyMgr && weak->_proxyMgr->mode() != u"off"_q) {
 					if (weak->_statusLbl) weak->_statusLbl->setText(u"Обходим геоблок SC через прокси…"_q);
+					if (sGen != 0) weak->setDockLoading(u"Прокси · "_q + ct.title, u"PROXY"_q);
 					weak->_proxyMgr->ensureReady([weak, ct, sGen, onReady, onFail](bool ok) {
 						if (!weak || (sGen != 0 && weak->_streamGen != sGen)) return;
 						if (ok) weak->resolveAndCacheSoundCloud(ct, sGen, onReady, onFail, true, 1);
 						else if (onFail) onFail();
-						else { ShowToast(u"Трек SoundCloud ограничен по региону (нет рабочего прокси)."_q); weak->updateSearchStatus(); }
+						else { weak->clearDockLoading(true); ShowToast(u"Трек SoundCloud ограничен по региону (нет рабочего прокси)."_q); weak->updateSearchStatus(); }
 					});
 					return;
 				}
 				if (onFail) { onFail(); return; }
+				weak->clearDockLoading(true);
 				ShowToast(u"SoundCloud Go+ / заблокированный трек (нет открытого полного потока)."_q);
 				weak->updateSearchStatus();
 				return;
@@ -5300,11 +5392,12 @@ private:
 							if (!weak || (sGen != 0 && weak->_streamGen != sGen)) return;
 							if (ok) weak->resolveAndCacheSoundCloud(ct, sGen, readyCb, failCb, true, 1);
 							else if (failCb) failCb();
-							else { ShowToast(u"SoundCloud поток недоступен."_q); weak->updateSearchStatus(); }
+							else { weak->clearDockLoading(true); ShowToast(u"SoundCloud поток недоступен."_q); weak->updateSearchStatus(); }
 						});
 						return;
 					}
 					if (failCb) { failCb(); return; }
+					weak->clearDockLoading(true);
 					ShowToast(u"SoundCloud поток отклонён (HTTP %1). Обнови client_id в Источниках при 401."_q
 						.arg(httpErr));
 					weak->updateSearchStatus();
@@ -5412,6 +5505,7 @@ private:
 			if (!weak || (sGen != 0 && weak->_streamGen != sGen)) return;
 			if (dlRep->error() != QNetworkReply::NoError) {
 				const int code = dlRep->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+				weak->clearDockLoading(true);
 				ShowToast(u"Audius stream failed (HTTP %1)."_q.arg(code));
 				weak->updateSearchStatus();
 				return;
@@ -5434,6 +5528,7 @@ private:
 	void playAudiusTrack(const CatalogTrackRef &ct) {
 		++_streamGen;
 		const uint64 sGen = _streamGen;
+		setDockLoading(ct.artist + u" — "_q + ct.title, u"AU"_q);
 		if (!ct.coverUrl.isEmpty()) fetchHeroCover(ct.coverUrl);
 		else _hero->setCover(QImage());
 		const auto weak = QPointer<MusicHubWidget>(this);
@@ -5472,8 +5567,7 @@ private:
 			_ytDlpProc->deleteLater();
 			_ytDlpProc = nullptr;
 		}
-		updateDockNowPlaying(ct.title, ct.artist, false);
-		setQualityBadge(u"SC…"_q);
+		setDockLoading(ct.artist + u" — "_q + ct.title, u"SC"_q);
 		if (!ct.coverUrl.isEmpty()) fetchHeroCover(ct.coverUrl);
 		else _hero->setCover(QImage());
 		const auto weak = QPointer<MusicHubWidget>(this);
@@ -5505,11 +5599,13 @@ private:
 					weak->startLocalTrack(mt, 0.0);
 				}, [weak]() {
 					if (weak) {
+						weak->clearDockLoading(true);
 						ShowToast(u"Трек SoundCloud недоступен (Go+ / блок)."_q);
 						weak->updateSearchStatus();
 					}
 				});
 			} else {
+				weak->clearDockLoading(true);
 				ShowToast(u"Трек SoundCloud недоступен (Go+ / блок). Включи yt-dlp или прокси в Источниках."_q);
 				weak->updateSearchStatus();
 			}
@@ -5556,6 +5652,7 @@ private:
 			infoRep->deleteLater();
 			if (!weak || (sGen != 0 && weak->_streamGen != sGen)) return;
 			if (infoRep->error() != QNetworkReply::NoError) {
+				weak->clearDockLoading(true);
 				ShowToast(u"Yandex download-info request failed."_q);
 				weak->updateSearchStatus();
 				return;
@@ -5579,6 +5676,7 @@ private:
 				}
 			}
 			if (bestInfoUrl.isEmpty()) {
+				weak->clearDockLoading(true);
 				ShowToast(u"No unencrypted MP3/AAC stream available for this track."_q);
 				weak->updateSearchStatus();
 				return;
@@ -5588,6 +5686,7 @@ private:
 				xmlRep->deleteLater();
 				if (!weak || (sGen != 0 && weak->_streamGen != sGen)) return;
 				if (xmlRep->error() != QNetworkReply::NoError) {
+					weak->clearDockLoading(true);
 					ShowToast(u"Failed to fetch Yandex stream descriptor."_q);
 					weak->updateSearchStatus();
 					return;
@@ -5602,6 +5701,7 @@ private:
 				const QString ts = tag(u"ts"_q);
 				const QString s = tag(u"s"_q);
 				if (host.isEmpty() || path.isEmpty() || ts.isEmpty() || s.isEmpty()) {
+					weak->clearDockLoading(true);
 					ShowToast(u"Invalid Yandex stream descriptor XML."_q);
 					weak->updateSearchStatus();
 					return;
@@ -5616,6 +5716,7 @@ private:
 					dlRep->deleteLater();
 					if (!weak || (sGen != 0 && weak->_streamGen != sGen)) return;
 					if (dlRep->error() != QNetworkReply::NoError) {
+						weak->clearDockLoading(true);
 						ShowToast(u"Yandex audio download failed."_q);
 						weak->updateSearchStatus();
 						return;
@@ -5640,6 +5741,7 @@ private:
 	void playYandexTrack(const CatalogTrackRef &ct) {
 		++_streamGen;
 		const uint64 sGen = _streamGen;
+		setDockLoading(ct.artist + u" — "_q + ct.title, u"YM"_q);
 		if (!ct.coverUrl.isEmpty()) fetchHeroCover(ct.coverUrl);
 		else _hero->setCover(QImage());
 		const auto weak = QPointer<MusicHubWidget>(this);
@@ -5683,6 +5785,8 @@ private:
 				_hero->setCover(QImage());
 				setDockCover(QImage());
 				_lastAutoCoverKey.clear();
+				setDockLoading(tg.artist + u" — "_q + tg.title, u"TG"_q);
+				_loadingPrevTgDoc = nullptr;
 				_localAudio.reset(); _localPlaying = false; _mode = Mode::TelegramLive;
 				::Media::Player::instance()->play(AudioMsgId(tg.doc, tg.fullId));
 				syncFromTelegramPlayer();
@@ -5814,7 +5918,8 @@ private:
 		ShowToast(u"+ В очереди (защищено от дизлайка): %1"_q.arg(m.title));
 	}
 
-	void startPersonalWave() {
+	void startPersonalWave(const QString &sourceLabel = u"Моя волна"_q) {
+		setDockLoading(u"Подбираем «%1»…"_q.arg(sourceLabel), u"WAVE"_q);
 		if (!_api || !_api->isConfigured()) {
 			startSmartWave(QString());
 			return;
@@ -5830,7 +5935,7 @@ private:
 		body[u"excludes"_q] = exArr;
 		body[u"limit"_q] = 20;
 
-		if (_statusLbl) _statusLbl->setText(u"Собираем Мою волну…"_q);
+		if (_statusLbl) _statusLbl->setText(u"Собираем «%1»…"_q.arg(sourceLabel));
 		const auto weak = QPointer<MusicHubWidget>(this);
 		_api->requestWave(body, [=](ApiWaveResult res) {
 			if (!weak) return;
@@ -5847,9 +5952,11 @@ private:
 			weak->_waveManager.startRadio(std::move(items));
 			weak->_waveActive = true;
 			weak->updateSidebarQueueInfo();
-			ShowToast(u"Моя волна: %1 треков (%2)"_q.arg(weak->_waveManager.items().size()).arg(res.sources.join(u", "_q)));
+			ShowToast(u"%1: %2 треков (%3)"_q.arg(sourceLabel).arg(weak->_waveManager.items().size()).arg(res.sources.join(u", "_q)));
 			if (const auto *cur = weak->_waveManager.current()) {
 				weak->resolveAndPlayCanonicalTrack(cur->meta, false);
+			} else {
+				weak->clearDockLoading(true);
 			}
 		});
 	}
@@ -5857,9 +5964,10 @@ private:
 	void startTrackRadioFromSelected() {
 		const auto seed = canonicalForSelectedRow();
 		if (seed.title.isEmpty()) {
-			startPersonalWave();
+			startPersonalWave(u"Вкус по треку"_q);
 			return;
 		}
+		setDockLoading(u"Радио · "_q + seed.title, u"RADIO"_q);
 		if (!_api || !_api->isConfigured()) {
 			startSmartWave(u"__SIMILAR__"_q);
 			return;
@@ -5897,6 +6005,8 @@ private:
 			ShowToast(u"Радио по «%1»: %2 треков"_q.arg(seed.title).arg(weak->_waveManager.items().size()));
 			if (const auto *cur = weak->_waveManager.current()) {
 				weak->resolveAndPlayCanonicalTrack(cur->meta, false);
+			} else {
+				weak->clearDockLoading(true);
 			}
 		});
 	}
@@ -6436,13 +6546,20 @@ private:
 		std::shuffle(fallback.begin(), fallback.end(), rng);
 		_waveQueue = std::move(matched);
 		for (const auto &f : fallback) _waveQueue.push_back(f);
-		if (_waveQueue.empty()) return;
+		if (_waveQueue.empty()) {
+			clearDockLoading(true);
+			ShowToast(u"Пока нет треков для волны — открой поиск или подключи источники."_q);
+			return;
+		}
 		_wavePos = -1;
 		advanceWave();
 	}
 
 	void advanceWave() {
-		if (_waveQueue.empty()) return;
+		if (_waveQueue.empty()) {
+			clearDockLoading(true);
+			return;
+		}
 		_wavePos = (_wavePos + 1) % int(_waveQueue.size());
 		updateSidebarQueueInfo();
 		const auto &row = _waveQueue[_wavePos];
@@ -6450,6 +6567,8 @@ private:
 		if (row.kind == UnifiedRow::Kind::Telegram && row.index < int(_tgTracks.size())) {
 			const auto &tg = _tgTracks[row.index];
 			if (tg.doc) {
+				setDockLoading(tg.artist + u" — "_q + tg.title, u"TG"_q);
+				_loadingPrevTgDoc = nullptr;
 				_localAudio.reset(); _localPlaying = false; _mode = Mode::TelegramLive;
 				::Media::Player::instance()->play(AudioMsgId(tg.doc, tg.fullId));
 				syncFromTelegramPlayer();
@@ -6487,7 +6606,7 @@ private:
 		_startOffsetSec = std::max(0.0, startSec);
 		_currentPosSec = _startOffsetSec;
 		if (_hero) _hero->setTrackMeta(t.title, t.artist, SourceBadge(t.source), SourceColor(t.source));
-		updateDockNowPlaying(t.title, t.artist, true);
+		setDockLoading(t.artist.isEmpty() ? t.title : (t.artist + u" — "_q + t.title), u"DSP"_q);
 		if (!t.coverUrl.isEmpty()) fetchHeroCover(t.coverUrl);
 		else autoLookupCoverForPlayingTrack(t.artist, t.title);
 
@@ -6504,7 +6623,7 @@ private:
 					if (path.startsWith(MusicCacheDir())) {
 						QFile::remove(path);
 					}
-					weak->updateDockNowPlaying(t.title, t.artist, false);
+					weak->clearDockLoading(true);
 					ShowToast(u"Could not decode audio stream (cache cleared)."_q);
 					return;
 				}
@@ -6520,6 +6639,7 @@ private:
 				if (weak->_totalDurSec > 0.2) {
 					weak->_seekBar->setProgress(weak->_startOffsetSec / weak->_totalDurSec);
 				}
+				weak->clearDockLoading(false);
 				weak->setQualityBadge(prep.qualityLabel);
 				weak->updateDockNowPlaying(t.title, t.artist, true);
 			});
@@ -6680,6 +6800,7 @@ private:
 
 		if (uiVisible) {
 			_uiAnimPhase += 0.12;
+			if (_dockLoading) updateDockLoadingFrame();
 			for (auto *b : _animButtons) b->stepAnimation();
 			if (_homeSection && _homeSection->isVisible()) {
 				for (auto *c : _vibeCards) c->stepAnimation();
@@ -6834,6 +6955,15 @@ private:
 	QLabel *_dockTitleLbl = nullptr;
 	QLabel *_dockArtistLbl = nullptr;
 	QLabel *_dockQualityLbl = nullptr;
+	bool _dockLoading = false;
+	QString _dockLoadingSub;
+	int _dockLoadingDots = 3;
+	QElapsedTimer _dockLoadAnimClock;
+	DocumentData *_loadingPrevTgDoc = nullptr;
+	QString _lastShownTitle;
+	QString _lastShownArtist;
+	QString _lastShownQuality;
+	bool _lastShownPlaying = false;
 	VectorIconButton *_playVecBtn = nullptr;
 	QStackedWidget *_stack = nullptr;
 	bool _updating = false;
