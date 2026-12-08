@@ -197,6 +197,24 @@ void EnsureLoaded() {
 		eq.visualizer = VisualizerStyle(std::clamp(eo[u"visualizer"_q].toInt(0), 0, 4));
 		eq.playerSkin = eo[u"playerSkin"_q].toString(u"Theme Sync"_q);
 	}
+	if (o.contains(u"theme"_q)) {
+		const auto to = o[u"theme"_q].toObject();
+		auto &th = st.settings.theme;
+		th.themeId = to[u"themeId"_q].toString(u"obsidian_dot"_q);
+		th.syncWithXogramTheme = to[u"syncWithXogramTheme"_q].toBool(false);
+		th.dynamicCoverColor = to[u"dynamicCoverColor"_q].toBool(true);
+		th.useCustomAccent = to[u"useCustomAccent"_q].toBool(false);
+		const QColor ca(to[u"customAccent"_q].toString());
+		if (ca.isValid()) th.customAccent = ca;
+		th.heroEffect = to[u"heroEffect"_q].toString(u"auto"_q);
+		th.topBarViz = to[u"topBarViz"_q].toString(u"dot_matrix"_q);
+		th.glowIntensity = std::clamp(to[u"glowIntensity"_q].toInt(75), 0, 100);
+		th.cornerRadius = std::clamp(to[u"cornerRadius"_q].toInt(14), 4, 24);
+		th.blurIntensity = std::clamp(to[u"blurIntensity"_q].toInt(75), 0, 100);
+		th.ambientParticles = to[u"ambientParticles"_q].toBool(true);
+		th.beatPulse = to[u"beatPulse"_q].toBool(true);
+		th.hoverShimmer = to[u"hoverShimmer"_q].toBool(true);
+	}
 	st.settings.apiBaseUrl = o[u"apiBaseUrl"_q].toString().trimmed();
 	st.settings.apiKey = o[u"apiKey"_q].toString().trimmed();
 	st.settings.waveMood = o[u"waveMood"_q].toString(u"any"_q);
@@ -353,6 +371,23 @@ void Save() {
 	eo[u"visualizer"_q] = int(s.eq.visualizer);
 	eo[u"playerSkin"_q] = s.eq.playerSkin;
 	root[u"eq"_q] = eo;
+
+	QJsonObject to;
+	to[u"themeId"_q] = s.theme.themeId;
+	to[u"syncWithXogramTheme"_q] = s.theme.syncWithXogramTheme;
+	to[u"dynamicCoverColor"_q] = s.theme.dynamicCoverColor;
+	to[u"useCustomAccent"_q] = s.theme.useCustomAccent;
+	to[u"customAccent"_q] = s.theme.customAccent.name(QColor::HexRgb);
+	to[u"heroEffect"_q] = s.theme.heroEffect;
+	to[u"topBarViz"_q] = s.theme.topBarViz;
+	to[u"glowIntensity"_q] = s.theme.glowIntensity;
+	to[u"cornerRadius"_q] = s.theme.cornerRadius;
+	to[u"blurIntensity"_q] = s.theme.blurIntensity;
+	to[u"ambientParticles"_q] = s.theme.ambientParticles;
+	to[u"beatPulse"_q] = s.theme.beatPulse;
+	to[u"hoverShimmer"_q] = s.theme.hoverShimmer;
+	root[u"theme"_q] = to;
+
 	root[u"apiBaseUrl"_q] = s.apiBaseUrl;
 	root[u"apiKey"_q] = s.apiKey;
 	root[u"waveMood"_q] = s.waveMood;

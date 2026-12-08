@@ -36,6 +36,7 @@ public:
 	void playInLoop(float64 volumeOverride = -1) {
 		playWithLooping(true, volumeOverride);
 	}
+	void setVolume(float64 volume);
 
 	bool isLooping() const {
 		return _looping;

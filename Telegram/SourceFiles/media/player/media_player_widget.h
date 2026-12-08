@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "base/object_ptr.h"
+#include "base/timer.h"
 #include "data/data_audio_msg_id.h"
 #include "ui/rp_widget.h"
 
@@ -109,6 +110,8 @@ private:
 	void handleSongUpdate(const TrackState &state);
 	void handleSongChange();
 	void handlePlaylistUpdate();
+	void syncFromExternalPlayback();
+	void updateVizTimerState();
 
 	void updateTimeText(const TrackState &state);
 	void updateTimeLabel();
@@ -161,6 +164,12 @@ private:
 	std::unique_ptr<View::PlaybackProgress> _playbackProgress;
 	std::unique_ptr<OrderController> _orderController;
 	std::unique_ptr<SpeedController> _speedController;
+
+	bool _externalActive = false;
+	QString _externalLastTextKey;
+	double _externalProgress = 0.0;
+	double _vizPhase = 0.0;
+	base::Timer _vizTimer;
 
 	rpl::lifetime _playlistChangesLifetime;
 

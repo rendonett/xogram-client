@@ -36,9 +36,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/shadow.h"
 #include "ui/wrap/fade_wrap.h"
 #include "window/window_session_controller.h"
+#include "xogram/music/music_engine.h"
 #include "xogram/music/music_window.h"
 
 #include "styles/style_media_player.h"
+
+#include <QtGui/QLinearGradient>
+#include <cmath>
 
 namespace Media {
 namespace Player {
@@ -112,20 +116,34 @@ Widget::Widget(
 		_playbackSlider->setValue(value);
 	});
 	_playbackSlider->setChangeProgressCallback([=](float64 value) {
-		if (_type != AudioMsgId::Type::Song && _type != AudioMsgId::Type::Voice) {
+		if (!_externalActive && _type != AudioMsgId::Type::Song && _type != AudioMsgId::Type::Voice) {
 			return;
 		}
-		_playbackProgress->setValue(value, false);
+		if (_externalActive) {
+			_externalProgress = value;
+			_playbackSlider->setValue(value);
+		} else {
+			_playbackProgress->setValue(value, false);
+		}
 		handleSeekProgress(value);
 	});
 	_playbackSlider->setChangeFinishedCallback([=](float64 value) {
-		if (_type != AudioMsgId::Type::Song && _type != AudioMsgId::Type::Voice) {
+		if (!_externalActive && _type != AudioMsgId::Type::Song && _type != AudioMsgId::Type::Voice) {
 			return;
 		}
-		_playbackProgress->setValue(value, false);
+		if (_externalActive) {
+			_externalProgress = value;
+			_playbackSlider->setValue(value);
+		} else {
+			_playbackProgress->setValue(value, false);
+		}
 		handleSeekFinished(value);
 	});
 	_playPause->setClickedCallback([=] {
+		if (_externalActive && !_voiceIsActive) {
+			Xogram::Music::ControlExternalTogglePlayPause();
+			return;
+		}
 		instance()->playPauseCancelClicked(_type);
 	});
 
@@ -190,6 +208,10 @@ Widget::Widget(
 		instance()->stops(AudioMsgId::Type::Voice)
 	) | rpl::on_next([=] {
 		_voiceIsActive = false;
+		if (Xogram::Music::CurrentExternalPlayback().active) {
+			syncFromExternalPlayback();
+			return;
+		}
 		const auto currentSong = instance()->current(AudioMsgId::Type::Song);
 		const auto songState = instance()->getState(AudioMsgId::Type::Song);
 		if (currentSong == songState.id && !IsStoppedOrStopping(songState.state)) {
@@ -232,7 +254,29 @@ Widget::Widget(
 	_orderController->setOtherDropdownCheck(otherDropdownCheck);
 	_speedController->setOtherDropdownCheck(otherDropdownCheck);
 
+	_vizTimer.setCallback([=] {
+		if (!isVisible()) {
+			_vizTimer.cancel();
+			return;
+		}
+		_vizPhase += 0.095;
+		update();
+	});
+
+	Xogram::Music::ExternalPlaybackUpdates(
+	) | rpl::on_next([=] {
+		syncFromExternalPlayback();
+	}, lifetime());
+
+	Xogram::Music::ThemeSettingsUpdates(
+	) | rpl::on_next([=] {
+		updateVizTimerState();
+		update();
+		rightControls()->update();
+	}, lifetime());
+
 	setType(AudioMsgId::Type::Song);
+	syncFromExternalPlayback();
 	_playPause->finishTransform();
 }
 
@@ -286,16 +330,32 @@ void Widget::setupRightControls() {
 	raw->paintRequest(
 	) | rpl::on_next([=](QRect clip) {
 		auto p = QPainter(raw);
-		const auto &icon = st::mediaPlayerControlsFade;
-		const auto fade = QRect(0, 0, icon.width(), raw->height());
-		if (fade.intersects(clip)) {
-			icon.fill(p, fade);
+		const auto &th = Xogram::Music::Current().theme;
+		const bool hasViz = (th.topBarViz != u"off"_q);
+		if (!hasViz) {
+			const auto &icon = st::mediaPlayerControlsFade;
+			const auto fade = QRect(0, 0, icon.width(), raw->height());
+			if (fade.intersects(clip)) {
+				icon.fill(p, fade);
+			}
+			const auto fill = clip.intersected(
+				{ icon.width(), 0, raw->width() - icon.width(), raw->height() });
+			if (!fill.isEmpty()) {
+				p.fillRect(fill, st::mediaPlayerBg);
+			}
+			return;
 		}
-		const auto fill = clip.intersected(
-			{ icon.width(), 0, raw->width() - icon.width(), raw->height() });
-		if (!fill.isEmpty()) {
-			p.fillRect(fill, st::mediaPlayerBg);
-		}
+		// Soft translucent fade so top-bar audio visualizer stays visible behind right controls
+		// while keeping time & icons crisp and legible!
+		const QColor bg = st::mediaPlayerBg->c;
+		QLinearGradient g(0, 0, raw->width(), 0);
+		QColor c0(bg.red(), bg.green(), bg.blue(), 0);
+		QColor c1(bg.red(), bg.green(), bg.blue(), 175);
+		QColor c2(bg.red(), bg.green(), bg.blue(), 215);
+		g.setColorAt(0.0, c0);
+		g.setColorAt(0.22, c1);
+		g.setColorAt(1.0, c2);
+		p.fillRect(clip, g);
 	}, raw->lifetime());
 	_rightControls->show(anim::type::instant);
 }
@@ -323,6 +383,13 @@ void Widget::setShowItemCallback(
 
 void Widget::stopAndClose() {
 	_voiceIsActive = false;
+	if (_externalActive) {
+		Xogram::Music::ControlExternalStopAndClose();
+		if (_closeCallback) {
+			_closeCallback();
+		}
+		return;
+	}
 	if (_type == AudioMsgId::Type::Voice) {
 		const auto songData = instance()->current(AudioMsgId::Type::Song);
 		const auto songState = instance()->getState(AudioMsgId::Type::Song);
@@ -398,7 +465,9 @@ void Widget::handleSeekProgress(float64 progress) {
 		_seekPositionMs = positionMs;
 		updateTimeLabel();
 
-		instance()->startSeeking(_type);
+		if (!_externalActive) {
+			instance()->startSeeking(_type);
+		}
 	}
 }
 
@@ -407,6 +476,10 @@ void Widget::handleSeekFinished(float64 progress) {
 
 	_seekPositionMs = -1;
 
+	if (_externalActive) {
+		Xogram::Music::ControlExternalSeek(progress);
+		return;
+	}
 	instance()->finishSeeking(_type, progress);
 }
 
@@ -458,11 +531,44 @@ void Widget::updateControlsWrapVisibility() {
 
 void Widget::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	auto fill = e->rect().intersected(
-		QRect(0, 0, width(), st::mediaPlayerHeight + st::lineWidth));
-	if (!fill.isEmpty()) {
-		p.fillRect(fill, st::mediaPlayerBg);
+	const auto full = QRect(0, 0, width(), st::mediaPlayerHeight + st::lineWidth);
+	const auto fill = e->rect().intersected(full);
+	if (fill.isEmpty()) return;
+
+	const auto ext = Xogram::Music::CurrentExternalPlayback();
+	const bool isExt = _externalActive && ext.active && !_voiceIsActive;
+	double progress = 0.0;
+	bool playing = false;
+	bool loading = false;
+	std::array<float, 24> spec{};
+	QColor coverAccent;
+	if (isExt) {
+		progress = _externalProgress;
+		playing = ext.playing;
+		loading = ext.loading;
+		spec = ext.spectrum;
+		coverAccent = ext.accentColor;
+	} else {
+		const auto st = instance()->getState(_type);
+		playing = ShowPauseIcon(st.state);
+		loading = st.id.audio() && st.id.audio()->loading();
+		if (st.length > 0) {
+			progress = std::clamp(double(st.position) / double(st.length), 0.0, 1.0);
+		}
+		if (playing) {
+			spec = Xogram::Music::CurrentLiveSpectrum();
+		}
 	}
+	Xogram::Music::PaintTopBarVisualization(
+		p,
+		full,
+		progress,
+		playing,
+		loading,
+		_vizPhase,
+		spec,
+		st::mediaPlayerBg->c,
+		coverAccent);
 }
 
 void Widget::enterEventHook(QEnterEvent *e) {
@@ -529,6 +635,10 @@ void Widget::mouseReleaseEvent(QMouseEvent *e) {
 		if (_labelsOver != downLabels) {
 			return;
 		}
+		if (_externalActive && !_voiceIsActive) {
+			Xogram::Music::OpenPlayer(_controller->uiShow(), 0);
+			return;
+		}
 		if ((_type == AudioMsgId::Type::Voice)
 				|| _lastSongFromAnotherSession) {
 			const auto current = instance()->current(_type);
@@ -559,11 +669,12 @@ void Widget::updateOverLabelsState(QPoint pos) {
 void Widget::updateOverLabelsState(bool over) {
 	_labelsOver = over;
 	const auto pressShowsItem = _labelsOver
-		&& ((_type == AudioMsgId::Type::Voice)
+		&& (_externalActive
+			|| (_type == AudioMsgId::Type::Voice)
 			|| (_type == AudioMsgId::Type::Song)
 			|| _lastSongFromAnotherSession);
 	setCursor(pressShowsItem ? style::cur_pointer : style::cur_default);
-	_togglePlaylistRequests.fire(over && (_type == AudioMsgId::Type::Song));
+	_togglePlaylistRequests.fire(over && !_externalActive && (_type == AudioMsgId::Type::Song));
 }
 
 void Widget::updatePlayPrevNextPositions() {
@@ -692,6 +803,17 @@ void Widget::setType(AudioMsgId::Type type) {
 
 void Widget::handleSongUpdate(const TrackState &state) {
 	checkForTypeChange();
+	if (_externalActive && !_voiceIsActive) {
+		if (state.id.type() == AudioMsgId::Type::Song && ShowPauseIcon(state.state)) {
+			// User actively resumed a native Telegram song outside xogram Music — yield bar back to TG!
+			_externalActive = false;
+			_externalLastTextKey.clear();
+			_lastSongId = AudioMsgId();
+			handleSongChange();
+		} else {
+			return;
+		}
+	}
 	if (state.id.type() != _type || !state.id.audio()) {
 		return;
 	}
@@ -716,6 +838,7 @@ void Widget::handleSongUpdate(const TrackState &state) {
 		: tr::lng_shortcuts_media_play(tr::now));
 
 	updateTimeText(state);
+	updateVizTimerState();
 }
 
 void Widget::updateTimeText(const TrackState &state) {
@@ -760,6 +883,9 @@ void Widget::updateTimeLabel() {
 }
 
 void Widget::handleSongChange() {
+	if (_externalActive && !_voiceIsActive) {
+		return;
+	}
 	const auto current = instance()->current(_type);
 	const auto document = current.audio();
 	_lastSongFromAnotherSession = document
@@ -789,6 +915,16 @@ void Widget::handleSongChange() {
 }
 
 void Widget::handlePlaylistUpdate() {
+	if (_externalActive && !_voiceIsActive) {
+		createPrevNextButtons();
+		_previousTrack->setIconOverride(nullptr);
+		_previousTrack->setRippleColorOverride(nullptr);
+		_previousTrack->setPointerCursor(true);
+		_nextTrack->setIconOverride(nullptr);
+		_nextTrack->setRippleColorOverride(nullptr);
+		_nextTrack->setPointerCursor(true);
+		return;
+	}
 	const auto previousEnabled = instance()->previousAvailable(_type);
 	const auto nextEnabled = instance()->nextAvailable(_type);
 	if (!previousEnabled && !nextEnabled) {
@@ -809,12 +945,20 @@ void Widget::createPrevNextButtons() {
 		_previousTrack.create(this, st::mediaPlayerPreviousButton);
 		_previousTrack->show();
 		_previousTrack->setClickedCallback([=]() {
+			if (_externalActive && !_voiceIsActive) {
+				Xogram::Music::ControlExternalPrevious();
+				return;
+			}
 			instance()->previous(_type);
 		});
 		_previousTrack->setAccessibleName(tr::lng_shortcuts_media_previous(tr::now));
 		_nextTrack.create(this, st::mediaPlayerNextButton);
 		_nextTrack->show();
 		_nextTrack->setClickedCallback([=]() {
+			if (_externalActive && !_voiceIsActive) {
+				Xogram::Music::ControlExternalNext();
+				return;
+			}
 			instance()->next(_type);
 		});
 		_nextTrack->setAccessibleName(tr::lng_shortcuts_media_next(tr::now));
@@ -830,6 +974,106 @@ void Widget::destroyPrevNextButtons() {
 		_nextTrack.destroy();
 		updatePlayPrevNextPositions();
 	}
+}
+
+void Widget::updateVizTimerState() {
+	const auto &th = Xogram::Music::Current().theme;
+	if (th.topBarViz == u"off"_q) {
+		_vizTimer.cancel();
+		return;
+	}
+	bool active = false;
+	if (_externalActive && !_voiceIsActive) {
+		const auto ext = Xogram::Music::CurrentExternalPlayback();
+		active = ext.active && (ext.playing || ext.loading);
+	} else {
+		const auto st = instance()->getState(_type);
+		active = ShowPauseIcon(st.state) || (st.id.audio() && st.id.audio()->loading());
+	}
+	if (active) {
+		if (!_vizTimer.isActive()) {
+			_vizTimer.callEach(33);
+		}
+	} else {
+		_vizTimer.cancel();
+	}
+}
+
+void Widget::syncFromExternalPlayback() {
+	const auto ext = Xogram::Music::CurrentExternalPlayback();
+	if (!ext.active || _voiceIsActive) {
+		if (_externalActive) {
+			_externalActive = false;
+			_externalLastTextKey.clear();
+			_lastSongId = AudioMsgId();
+			handleSongChange();
+			updateControlsVisibility();
+			handleSongUpdate(instance()->getState(_type));
+			updateLabelsGeometry();
+		}
+		updateVizTimerState();
+		update();
+		return;
+	}
+
+	const bool becameActive = !_externalActive;
+	_externalActive = true;
+	_type = AudioMsgId::Type::Song;
+	_lastSongFromAnotherSession = false;
+
+	_lastDurationMs = crl::time(std::max(0.0, ext.durationSec) * 1000.0);
+	_externalProgress = (ext.durationSec > 0.2)
+		? std::clamp(ext.positionSec / ext.durationSec, 0.0, 1.0)
+		: 0.0;
+	if (_seekPositionMs < 0) {
+		_playbackSlider->setValue(_externalProgress);
+	}
+	_playbackSlider->setDisabled(ext.loading || ext.durationSec <= 0.2);
+
+	QString boldPart, tailPart;
+	if (ext.loading) {
+		boldPart = u"Загрузка..."_q;
+		tailPart = ext.loadingText.isEmpty() ? QString() : (u" · "_q + ext.loadingText);
+	} else {
+		boldPart = ext.artist.isEmpty() ? u"xogram Music"_q : ext.artist;
+		tailPart = ext.title.isEmpty() ? QString() : (u" – "_q + ext.title);
+		if (!ext.sourceBadge.isEmpty()) {
+			tailPart += u"  ["_q + ext.sourceBadge + u"]"_q;
+		}
+	}
+	const QString textKey = boldPart + QLatin1Char('|') + tailPart;
+	if (textKey != _externalLastTextKey) {
+		_externalLastTextKey = textKey;
+		TextWithEntities te;
+		te.text = boldPart + tailPart;
+		if (!boldPart.isEmpty()) {
+			te.entities.push_back(EntityInText(EntityType::Bold, 0, boldPart.size()));
+		}
+		_nameLabel->setMarkedText(te);
+		updateLabelsGeometry();
+	}
+
+	_playPause->setState(ext.playing
+		? PlayButton::State::Pause
+		: PlayButton::State::Play);
+	_playPause->setAccessibleName(ext.playing
+		? tr::lng_shortcuts_media_pause(tr::now)
+		: tr::lng_shortcuts_media_play(tr::now));
+
+	_time = ext.loading
+		? u"···"_q
+		: Ui::FormatDurationText(qint64(std::floor(std::max(0.0, ext.positionSec))));
+	if (_seekPositionMs < 0) {
+		updateTimeLabel();
+	}
+
+	if (becameActive) {
+		handlePlaylistUpdate();
+		updateControlsVisibility();
+		updateOverLabelsState(_labelsOver);
+	}
+	updateVizTimerState();
+	update();
 }
 
 } // namespace Player

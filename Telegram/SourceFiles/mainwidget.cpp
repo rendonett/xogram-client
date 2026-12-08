@@ -71,6 +71,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/player/media_player_instance.h"
 #include "media/player/media_player_panel.h"
 #include "media/player/media_player_widget.h"
+#include "xogram/music/music_window.h"
 #include "mtproto/mtproto_dc_options.h"
 #include "settings/sections/settings_premium.h"
 #include "storage/storage_account.h"
@@ -333,7 +334,22 @@ MainWidget::MainWidget(
 
 	Media::Player::instance()->closePlayerRequests(
 	) | rpl::on_next([=] {
-		closeBothPlayers();
+		if (!Xogram::Music::CurrentExternalPlayback().active) {
+			closeBothPlayers();
+		}
+	}, lifetime());
+
+	Xogram::Music::ExternalPlaybackUpdates(
+	) | rpl::on_next([=] {
+		const auto ext = Xogram::Music::CurrentExternalPlayback();
+		if (ext.active) {
+			createPlayer();
+		} else {
+			const auto st = Media::Player::instance()->getState(Media::Player::instance()->getActiveType());
+			if (!st.id || Media::Player::IsStoppedOrStopping(st.state)) {
+				closeBothPlayers();
+			}
+		}
 	}, lifetime());
 
 	Media::Player::instance()->updatedNotifier(
@@ -974,6 +990,9 @@ void MainWidget::createPlayer() {
 			[this] { playerHeightUpdated(); },
 			_player->lifetime());
 		_player->entity()->setCloseCallback([=] {
+			if (Xogram::Music::CurrentExternalPlayback().active) {
+				Xogram::Music::ControlExternalStopAndClose();
+			}
 			Media::Player::instance()->stopAndClose();
 		});
 		_player->entity()->setShowItemCallback([=](
@@ -1034,7 +1053,8 @@ void MainWidget::playerHeightUpdated() {
 	}
 	if (!_playerHeight && _player->isHidden()) {
 		const auto state = Media::Player::instance()->getState(Media::Player::instance()->getActiveType());
-		if (!state.id || Media::Player::IsStoppedOrStopping(state.state)) {
+		if ((!state.id || Media::Player::IsStoppedOrStopping(state.state))
+				&& !Xogram::Music::CurrentExternalPlayback().active) {
 			_player.destroyDelayed();
 		}
 	}

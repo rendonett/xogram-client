@@ -4,10 +4,15 @@
 // https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE
 #pragma once
 
+#include <QtCore/QRect>
 #include <QtCore/QString>
+#include <QtGui/QColor>
+
+#include <array>
 #include <memory>
 
 class HistoryItem;
+class QPainter;
 
 namespace Ui {
 class PopupMenu;
@@ -21,7 +26,7 @@ class SessionController;
 namespace Xogram::Music {
 
 // Opens the standalone "xogram Music" player window
-// (tab 0 = Library, 1 = Playlists (.xgpl), 2 = 10-Band EQ & FX, 3 = Connected Services).
+// (tab 0 = Home/Search, 1 = Artist, 2 = Playlists, 3 = Appearance/Themes, 4 = EQ & FX, 5 = Services).
 void OpenPlayer(
 	std::shared_ptr<Ui::Show> show = nullptr,
 	int initialTab = 0,
@@ -32,5 +37,48 @@ void OpenPlayer(
 void FillMessageMenu(
 	not_null<Ui::PopupMenu*> menu,
 	not_null<HistoryItem*> item);
+
+// ============================================================================
+// Bidirectional Bridge: Telegram's Top Player Bar <-> xogram Music Hub
+// Lets users control SoundCloud/VK/Yandex/Wave/Local tracks directly from
+// Telegram's top bar after minimizing xogram Music!
+// ============================================================================
+struct ExternalPlaybackState {
+	bool active = false;
+	bool playing = false;
+	bool loading = false;
+	QString title;
+	QString artist;
+	QString loadingText;
+	QString sourceBadge;
+	QString qualityLabel;
+	double positionSec = 0.0;
+	double durationSec = 0.0;
+	QColor accentColor;
+	std::array<float, 24> spectrum{};
+};
+
+[[nodiscard]] ExternalPlaybackState CurrentExternalPlayback();
+[[nodiscard]] rpl::producer<> ExternalPlaybackUpdates();
+[[nodiscard]] rpl::producer<> ThemeSettingsUpdates();
+
+void ControlExternalTogglePlayPause();
+void ControlExternalNext();
+void ControlExternalPrevious();
+void ControlExternalSeek(double progress01);
+void ControlExternalStopAndClose();
+
+// Renders the theme-styled live audio visualization inside Telegram's top player bar
+// (and inside the live preview strip in xogram Music's Appearance tab).
+void PaintTopBarVisualization(
+	QPainter &p,
+	const QRect &rect,
+	double progress01,
+	bool playing,
+	bool loading,
+	double phase,
+	const std::array<float, 24> &spectrum,
+	const QColor &baseBg,
+	const QColor &coverAccent = QColor());
 
 } // namespace Xogram::Music

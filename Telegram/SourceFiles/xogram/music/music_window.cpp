@@ -24,6 +24,7 @@
 #include "media/player/media_player_instance.h"
 #include "storage/localimageloader.h"
 #include "storage/storage_media_prepare.h"
+#include "styles/palette.h"
 #include "styles/style_boxes.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
@@ -77,6 +78,7 @@
 #include <QtNetwork/QTcpServer>
 #include <QtWidgets/QButtonGroup>
 #include <QtWidgets/QCheckBox>
+#include <QtWidgets/QColorDialog>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QFileDialog>
@@ -108,46 +110,202 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 
 struct SkinColors {
+	QString themeId = u"obsidian_dot"_q;
+	bool isLight = false;
 	QColor bg;
 	QColor rail;
 	QColor card;
 	QColor surfaceHover;
 	QColor accent;
+	QColor accent2;
 	QColor fg;
 	QColor sub;
 	QColor border;
+	QColor dockBg;
+	int radius = 14;
+	int glowPct = 75;
+	int blurPct = 75;
+	QString heroEffect = u"auto"_q;
+	bool ambientParticles = true;
+	bool beatPulse = true;
+	bool hoverShimmer = true;
+	bool dynamicCoverColor = true;
 };
 
-[[nodiscard]] SkinColors ResolveSkinColors(const QString &skin) {
-	if (skin == u"Spotify Dark"_q) {
-		return {
-			QColor(0x09, 0x0a, 0x0c), QColor(0x05, 0x05, 0x07), QColor(0x13, 0x15, 0x19), QColor(0x1d, 0x20, 0x26),
-			QColor(0x1d, 0xb9, 0x54), QColor(0xff, 0xff, 0xff), QColor(0x94, 0x99, 0xa8), QColor(0x23, 0x26, 0x2f),
-		};
+[[nodiscard]] double ColorLum(const QColor &c) {
+	return (0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()) / 255.0;
+}
+
+[[nodiscard]] QColor MixColor(const QColor &a, const QColor &b, double t) {
+	t = std::clamp(t, 0.0, 1.0);
+	return QColor(
+		int(std::lround(a.red() * (1.0 - t) + b.red() * t)),
+		int(std::lround(a.green() * (1.0 - t) + b.green() * t)),
+		int(std::lround(a.blue() * (1.0 - t) + b.blue() * t)),
+		int(std::lround(a.alpha() * (1.0 - t) + b.alpha() * t)));
+}
+
+[[nodiscard]] QColor EnsureReadable(QColor fg, const QColor &bg, bool isLight) {
+	const QColor target = isLight ? QColor(0x10, 0x12, 0x18) : QColor(0xf8, 0xf9, 0xfc);
+	for (int i = 0; i < 6; ++i) {
+		if (std::abs(ColorLum(fg) - ColorLum(bg)) >= 0.42) break;
+		fg = MixColor(fg, target, 0.35);
 	}
-	if (skin == u"Apple Blur"_q) {
-		return {
-			QColor(0x0a, 0x0a, 0x0e), QColor(0x06, 0x06, 0x09), QColor(0x15, 0x15, 0x1c), QColor(0x21, 0x21, 0x2c),
-			QColor(0xfa, 0x2d, 0x48), QColor(0xf8, 0xf8, 0xfc), QColor(0x98, 0x99, 0xa8), QColor(0x26, 0x26, 0x33),
-		};
+	return fg;
+}
+
+[[nodiscard]] SkinColors BaseThemePalette(const QString &themeId) {
+	SkinColors c;
+	c.themeId = themeId;
+	if (themeId == u"liquid_glass"_q) {
+		c.bg = QColor(0x07, 0x0c, 0x16);
+		c.rail = QColor(0x05, 0x09, 0x12);
+		c.card = QColor(0x11, 0x1b, 0x2c);
+		c.surfaceHover = QColor(0x19, 0x29, 0x42);
+		c.accent = QColor(0x38, 0xbd, 0xf8);
+		c.accent2 = QColor(0x81, 0x8c, 0xf8);
+		c.fg = QColor(0xf0, 0xf7, 0xff);
+		c.sub = QColor(0x8c, 0xa4, 0xc4);
+		c.border = QColor(0x38, 0x58, 0x82);
+		c.dockBg = QColor(0x0d, 0x16, 0x26, 224);
+		return c;
 	}
-	if (skin == u"Liquid Glass"_q) {
-		return {
-			QColor(0x07, 0x0b, 0x12), QColor(0x04, 0x07, 0x0c), QColor(0x11, 0x19, 0x26), QColor(0x1a, 0x26, 0x38),
-			QColor(0x38, 0xbd, 0xf8), QColor(0xee, 0xf6, 0xff), QColor(0x88, 0xa0, 0xbc), QColor(0x20, 0x30, 0x45),
-		};
+	if (themeId == u"vinyl_studio"_q) {
+		c.bg = QColor(0x0f, 0x0d, 0x0c);
+		c.rail = QColor(0x0a, 0x08, 0x07);
+		c.card = QColor(0x1a, 0x16, 0x13);
+		c.surfaceHover = QColor(0x26, 0x20, 0x1b);
+		c.accent = QColor(0xf5, 0x9e, 0x0b);
+		c.accent2 = QColor(0xfb, 0x71, 0x85);
+		c.fg = QColor(0xfa, 0xf3, 0xe8);
+		c.sub = QColor(0xa6, 0x97, 0x88);
+		c.border = QColor(0x3a, 0x2f, 0x24);
+		c.dockBg = QColor(0x17, 0x13, 0x10, 238);
+		return c;
 	}
-	if (skin == u"Neon Cyber"_q) {
-		return {
-			QColor(0x09, 0x06, 0x0f), QColor(0x05, 0x03, 0x09), QColor(0x15, 0x0f, 0x22), QColor(0x21, 0x18, 0x34),
-			QColor(0xe8, 0x3e, 0xff), QColor(0xf6, 0xf0, 0xff), QColor(0x9d, 0x8b, 0xbc), QColor(0x2d, 0x20, 0x45),
-		};
+	if (themeId == u"cyber_synth"_q) {
+		c.bg = QColor(0x06, 0x06, 0x12);
+		c.rail = QColor(0x04, 0x04, 0x0c);
+		c.card = QColor(0x11, 0x0e, 0x24);
+		c.surfaceHover = QColor(0x1d, 0x16, 0x3a);
+		c.accent = QColor(0x22, 0xd3, 0xee);
+		c.accent2 = QColor(0xe8, 0x3e, 0xff);
+		c.fg = QColor(0xf4, 0xf2, 0xff);
+		c.sub = QColor(0x9a, 0x8d, 0xc4);
+		c.border = QColor(0x3b, 0x28, 0x6b);
+		c.dockBg = QColor(0x0d, 0x0b, 0x1e, 236);
+		return c;
 	}
-	// Default: Dotify Obsidian (pure OLED dark + crisp white contrast + luminous ambient blur)
-	return {
-		QColor(0x07, 0x07, 0x09), QColor(0x04, 0x04, 0x06), QColor(0x12, 0x13, 0x18), QColor(0x1b, 0x1d, 0x25),
-		QColor(0xff, 0xff, 0xff), QColor(0xf6, 0xf7, 0xfb), QColor(0x8a, 0x8f, 0x9e), QColor(0x22, 0x24, 0x2e),
-	};
+	if (themeId == u"aurora_mist"_q) {
+		c.bg = QColor(0x09, 0x0b, 0x12);
+		c.rail = QColor(0x06, 0x08, 0x0e);
+		c.card = QColor(0x13, 0x18, 0x26);
+		c.surfaceHover = QColor(0x1c, 0x24, 0x38);
+		c.accent = QColor(0x34, 0xd3, 0x99);
+		c.accent2 = QColor(0xa7, 0x8b, 0xfa);
+		c.fg = QColor(0xf3, 0xf8, 0xfb);
+		c.sub = QColor(0x8e, 0xa2, 0xb8);
+		c.border = QColor(0x26, 0x36, 0x4a);
+		c.dockBg = QColor(0x10, 0x16, 0x24, 224);
+		return c;
+	}
+	if (themeId == u"paper_minimal"_q) {
+		c.isLight = true;
+		c.bg = QColor(0xf4, 0xf4, 0xf7);
+		c.rail = QColor(0xea, 0xeb, 0xf0);
+		c.card = QColor(0xff, 0xff, 0xff);
+		c.surfaceHover = QColor(0xe6, 0xe8, 0xef);
+		c.accent = QColor(0xff, 0x4d, 0x2e);
+		c.accent2 = QColor(0x63, 0x66, 0xf1);
+		c.fg = QColor(0x11, 0x13, 0x1a);
+		c.sub = QColor(0x5e, 0x64, 0x75);
+		c.border = QColor(0xd8, 0xdc, 0xe6);
+		c.dockBg = QColor(0xff, 0xff, 0xff, 238);
+		return c;
+	}
+	// Default: Obsidian Dot (Nothing / Dotify OLED)
+	c.themeId = u"obsidian_dot"_q;
+	c.bg = QColor(0x07, 0x07, 0x09);
+	c.rail = QColor(0x04, 0x04, 0x06);
+	c.card = QColor(0x12, 0x13, 0x18);
+	c.surfaceHover = QColor(0x1b, 0x1d, 0x25);
+	c.accent = QColor(0xff, 0xff, 0xff);
+	c.accent2 = QColor(0x63, 0x66, 0xf1);
+	c.fg = QColor(0xf6, 0xf7, 0xfb);
+	c.sub = QColor(0x8a, 0x8f, 0x9e);
+	c.border = QColor(0x22, 0x24, 0x2e);
+	c.dockBg = QColor(0x11, 0x12, 0x18, 240);
+	return c;
+}
+
+[[nodiscard]] SkinColors ResolveSkinColors(const MusicThemeConfig &th, const QColor &coverAmbient = QColor()) {
+	SkinColors c = BaseThemePalette(th.themeId);
+
+	// Optional binding to xogram's Appearance / Telegram theme (exact same pattern as Notes!)
+	if (th.syncWithXogramTheme) {
+		const auto &app = Xogram::Appearance::Current();
+		QColor xBg, xRail, xFg, xSub, xAccent;
+		if (app.palette.enabled) {
+			xBg = app.palette.windowBg;
+			xRail = app.palette.folderRailBg;
+			xFg = app.palette.primaryText;
+			xSub = app.palette.secondaryText;
+			xAccent = app.palette.accent;
+		} else {
+			xBg = st::windowBg->c;
+			xFg = st::windowFg->c;
+			xSub = st::windowSubTextFg->c;
+			xAccent = st::windowActiveTextFg->c;
+			xRail = MixColor(xBg, xFg, (ColorLum(xBg) > 0.45) ? 0.04 : 0.06);
+		}
+		xBg.setAlpha(255);
+		xRail.setAlpha(255);
+		c.isLight = (ColorLum(xBg) > 0.45);
+		c.bg = xBg;
+		c.rail = xRail;
+		c.fg = EnsureReadable(xFg, c.bg, c.isLight);
+		c.sub = MixColor(c.fg, c.bg, 0.44);
+		c.card = MixColor(c.bg, c.fg, c.isLight ? 0.04 : 0.065);
+		c.surfaceHover = MixColor(c.bg, c.fg, c.isLight ? 0.08 : 0.11);
+		c.border = MixColor(c.bg, c.fg, 0.14);
+		c.accent = xAccent.isValid() ? xAccent : c.accent;
+		c.accent2 = c.accent.lighter(128);
+		c.dockBg = MixColor(c.bg, c.fg, c.isLight ? 0.02 : 0.055);
+		c.dockBg.setAlpha(236);
+	}
+
+	if (th.useCustomAccent && th.customAccent.isValid()) {
+		c.accent = th.customAccent;
+		int h = 0, s = 0, l = 0;
+		c.accent.getHsl(&h, &s, &l);
+		c.accent2 = QColor::fromHsl((h + 44) % 360, std::min(255, s + 20), std::clamp(l + 15, 70, 210));
+	} else if (th.dynamicCoverColor && coverAmbient.isValid()) {
+		if (c.themeId == u"obsidian_dot"_q) {
+			c.accent2 = coverAmbient;
+		} else {
+			c.accent = MixColor(c.accent, coverAmbient, 0.42);
+			c.accent2 = MixColor(c.accent2, coverAmbient.lighter(125), 0.55);
+		}
+	}
+
+	c.radius = std::clamp(th.cornerRadius, 4, 24);
+	c.glowPct = std::clamp(th.glowIntensity, 0, 100);
+	c.blurPct = std::clamp(th.blurIntensity, 0, 100);
+	c.heroEffect = th.heroEffect;
+	c.ambientParticles = th.ambientParticles;
+	c.beatPulse = th.beatPulse;
+	c.hoverShimmer = th.hoverShimmer;
+	c.dynamicCoverColor = th.dynamicCoverColor;
+	return c;
+}
+
+[[nodiscard]] QString EffectiveHeroEffect(const SkinColors &c) {
+	if (!c.heroEffect.isEmpty() && c.heroEffect != u"auto"_q) return c.heroEffect;
+	if (c.themeId == u"vinyl_studio"_q) return u"vinyl"_q;
+	if (c.themeId == u"liquid_glass"_q || c.themeId == u"aurora_mist"_q) return u"aurora"_q;
+	if (c.themeId == u"cyber_synth"_q) return u"cyber_bars"_q;
+	if (c.themeId == u"paper_minimal"_q) return u"circular"_q;
+	return u"dot_matrix"_q;
 }
 
 [[nodiscard]] QColor ExtractDominantColor(const QImage &img, const QColor &fallback) {
@@ -245,7 +403,7 @@ struct SkinColors {
 // Crisp Antialiased Vector Glyphs (zero ugly system emojis!)
 // ============================================================================
 enum class Glyph {
-	Logo, Home, Search, Artist, Library, Eq, Settings,
+	Logo, Home, Search, Artist, Library, Theme, Eq, Settings,
 	Play, Pause, Prev, Next, Lyrics, Dislike, Radio, Download, Pin, Tune, Close,
 };
 
@@ -311,6 +469,25 @@ void DrawGlyph(QPainter &p, Glyph g, const QRectF &box, const QColor &col, doubl
 		folder.lineTo(cx - s * 0.92, cy + s * 0.76);
 		folder.closeSubpath();
 		p.drawPath(folder);
+		break;
+	}
+	case Glyph::Theme: {
+		// Crisp 4-point sparkle + micro-star (Themes & FX)
+		QPainterPath sp;
+		const double rx = s * 0.88;
+		const double ry = s * 0.88;
+		const double ox = cx - s * 0.12;
+		const double oy = cy + s * 0.06;
+		sp.moveTo(ox, oy - ry);
+		sp.quadTo(ox, oy, ox + rx, oy);
+		sp.quadTo(ox, oy, ox, oy + ry);
+		sp.quadTo(ox, oy, ox - rx, oy);
+		sp.quadTo(ox, oy, ox, oy - ry);
+		sp.closeSubpath();
+		p.drawPath(sp);
+		p.setBrush(col);
+		p.setPen(Qt::NoPen);
+		p.drawEllipse(QPointF(cx + s * 0.68, cy - s * 0.66), 2.2, 2.2);
 		break;
 	}
 	case Glyph::Eq: {
@@ -444,6 +621,18 @@ public:
 		if (_glyph != g) { _glyph = g; update(); }
 	}
 
+	void setSkin(const SkinColors &c) {
+		_skin = c;
+		update();
+	}
+
+	void setBassPulse(float pulse) {
+		if (_solidCircle && std::abs(pulse - _bassPulse) > 0.01f) {
+			_bassPulse = pulse;
+			update();
+		}
+	}
+
 	void stepAnimation() {
 		const float target = _hovered ? 1.0f : 0.0f;
 		const float next = _hoverT + (target - _hoverT) * 0.28f;
@@ -464,53 +653,74 @@ protected:
 		QPainter p(this);
 		p.setRenderHint(QPainter::Antialiasing, true);
 		const QRectF r = QRectF(rect()).adjusted(1, 1, -1, -1);
+		const QColor fgBase = _skin.fg.isValid() ? _skin.fg : Qt::white;
+		const QColor accBase = _skin.accent.isValid() ? _skin.accent : Qt::white;
+		const bool light = _skin.isLight;
 
 		if (_solidCircle) {
-			const double scale = 1.0 + _hoverT * 0.04;
+			const double scale = 1.0 + _hoverT * 0.05 + (_skin.beatPulse ? _bassPulse * 0.045 : 0.0);
 			const QRectF cr(
-				r.center().x() - r.width() * 0.5 * scale,
-				r.center().y() - r.height() * 0.5 * scale,
-				r.width() * scale,
-				r.height() * scale);
+				r.center().x() - r.width() * 0.46 * scale,
+				r.center().y() - r.height() * 0.46 * scale,
+				r.width() * 0.92 * scale,
+				r.height() * 0.92 * scale);
+			if (_skin.beatPulse && _bassPulse > 0.04f && _skin.glowPct > 0) {
+				QColor halo = (_skin.themeId == u"obsidian_dot"_q) ? _skin.accent2 : accBase;
+				if (!halo.isValid()) halo = QColor(0x63, 0x66, 0xf1);
+				halo.setAlpha(int(std::clamp(_bassPulse * 115.0f * (_skin.glowPct / 100.0f), 0.0f, 130.0f)));
+				p.setPen(Qt::NoPen);
+				p.setBrush(halo);
+				p.drawEllipse(cr.adjusted(-2.5, -2.5, 2.5, 2.5));
+			}
+			const QColor circleCol = (light || _skin.themeId == u"cyber_synth"_q || _skin.themeId == u"vinyl_studio"_q)
+				? accBase
+				: fgBase;
+			const QColor glyphCol = (ColorLum(circleCol) > 0.55) ? QColor(0x07, 0x07, 0x09) : Qt::white;
 			p.setPen(Qt::NoPen);
-			p.setBrush(QColor(255, 255, 255, int(235 + 20 * _hoverT)));
+			p.setBrush(circleCol);
 			p.drawEllipse(cr);
-			DrawGlyph(p, _glyph, cr.adjusted(5, 5, -5, -5), QColor(0x07, 0x07, 0x09), 2.0);
+			DrawGlyph(p, _glyph, cr.adjusted(5, 5, -5, -5), glyphCol, 2.0);
 			return;
 		}
 
 		if (_glassRing) {
-			p.setBrush(QColor(255, 255, 255, int(20 + _hoverT * 24)));
-			p.setPen(QPen(QColor(255, 255, 255, int(34 + _hoverT * 42)), 1.0));
+			QColor ringBg = fgBase; ringBg.setAlpha(int((light ? 16 : 22) + _hoverT * 24));
+			QColor ringBorder = fgBase; ringBorder.setAlpha(int((light ? 42 : 36) + _hoverT * 46));
+			p.setBrush(ringBg);
+			p.setPen(QPen(ringBorder, 1.0));
 			p.drawEllipse(r);
-			DrawGlyph(p, _glyph, r.adjusted(7, 7, -7, -7), QColor(255, 255, 255, int(210 + _hoverT * 45)), 1.8);
+			QColor gc = fgBase; gc.setAlpha(int(210 + _hoverT * 45));
+			DrawGlyph(p, _glyph, r.adjusted(7, 7, -7, -7), gc, 1.8);
 			return;
 		}
 
 		const bool active = isChecked();
-		const int bgAlpha = active ? 32 : int(_hoverT * 24);
+		const int bgAlpha = active ? (light ? 24 : 32) : int(_hoverT * (light ? 18 : 24));
 		if (bgAlpha > 0) {
+			QColor bg = active ? accBase : fgBase;
+			bg.setAlpha(bgAlpha);
 			p.setPen(Qt::NoPen);
-			p.setBrush(QColor(255, 255, 255, bgAlpha));
-			p.drawRoundedRect(r, 12, 12);
+			p.setBrush(bg);
+			p.drawRoundedRect(r, std::min(12, _skin.radius), std::min(12, _skin.radius));
 		}
 		if (active) {
 			p.setPen(Qt::NoPen);
-			p.setBrush(Qt::white);
+			p.setBrush(accBase);
 			p.drawRoundedRect(QRectF(1.0, r.center().y() - 9.0, 2.8, 18.0), 1.4, 1.4);
 		}
-		const QColor iconCol = active
-			? Qt::white
-			: QColor(255, 255, 255, int(145 + _hoverT * 105));
+		QColor iconCol = active ? accBase : fgBase;
+		if (!active) iconCol.setAlpha(int((light ? 165 : 145) + _hoverT * 90));
 		DrawGlyph(p, _glyph, r.adjusted(6, 6, -6, -6), iconCol, active ? 1.95 : 1.7);
 	}
 
 private:
 	Glyph _glyph;
+	SkinColors _skin;
 	bool _solidCircle = false;
 	bool _glassRing = false;
 	bool _hovered = false;
 	float _hoverT = 0.0f;
+	float _bassPulse = 0.0f;
 };
 
 [[nodiscard]] QString FormatSec(int sec) {
@@ -524,49 +734,77 @@ private:
 }
 
 [[nodiscard]] QString HubStyleSheet(const SkinColors &c) {
-	return QString::fromLatin1(R"(
-		QWidget { background: transparent; color: %3; font-size: 12px; }
-		QFrame#RootCanvas { background: %1; border-radius: 14px; }
-		QFrame#LeftRail { background: %2; border-right: 1px solid rgba(255,255,255,0.06); }
-		QFrame#Card { background: rgba(255,255,255,0.045); border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; }
-		QLabel#Section { color: %4; font-size: 10px; font-weight: 700; letter-spacing: 1.1px; }
-		QLabel#SectionTitle { color: %3; font-size: 17px; font-weight: 800; letter-spacing: -0.2px; }
-		QLabel#Muted { color: %4; font-size: 11px; }
-		QPushButton { background: rgba(255,255,255,0.065); border: 1px solid rgba(255,255,255,0.10); border-radius: 11px; padding: 6px 13px; color: %3; font-weight: 600; }
-		QPushButton:hover { background: rgba(255,255,255,0.13); border-color: rgba(255,255,255,0.24); }
-		QPushButton#WaveChip { padding: 4px 14px; min-height: 20px; max-height: 28px; border-radius: 13px; font-size: 11.5px; background: rgba(255,255,255,0.055); border: 1px solid rgba(255,255,255,0.08); color: %4; }
-		QPushButton#WaveChip:hover { color: %3; background: rgba(255,255,255,0.11); }
-		QPushButton#WaveChip:checked { background: #ffffff; border-color: #ffffff; color: #070709; font-weight: 700; }
-		QPushButton#AccentBtn { background: #ffffff; border: none; color: #070709; border-radius: 14px; font-weight: 700; padding: 7px 16px; }
-		QPushButton#AccentBtn:hover { background: #e8ecf8; }
-		QPushButton#GlassPill { background: rgba(255,255,255,0.075); border: 1px solid rgba(255,255,255,0.12); min-height: 20px; max-height: 28px; border-radius: 13px; color: %3; font-weight: 600; padding: 4px 13px; font-size: 11.5px; }
-		QPushButton#GlassPill:hover { background: rgba(255,255,255,0.15); border-color: rgba(255,255,255,0.24); }
-		QLineEdit, QComboBox { background: rgba(255,255,255,0.055); border: 1px solid rgba(255,255,255,0.10); border-radius: 10px; padding: 6px 10px; color: %3; }
-		QLineEdit:focus, QComboBox:focus { border-color: rgba(255,255,255,0.28); }
-		QLineEdit#SearchBar { background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.12); border-radius: 19px; padding: 6px 18px; font-size: 13px; color: %3; selection-background-color: rgba(255,255,255,0.24); }
-		QLineEdit#SearchBar:focus { border-color: rgba(255,255,255,0.34); background: rgba(255,255,255,0.10); }
+	const QString rgbBase = c.isLight ? u"0,0,0"_q : u"255,255,255"_q;
+	const QColor accBg = (c.themeId == u"obsidian_dot"_q && !c.isLight) ? QColor(0xff, 0xff, 0xff) : c.accent;
+	const QString accFg = (ColorLum(accBg) > 0.55) ? u"#070709"_q : u"#ffffff"_q;
+	const QString menuBg = c.isLight ? u"#ffffff"_q : MixColor(c.bg, c.fg, 0.07).name();
+	const int rCard = (c.themeId == u"cyber_synth"_q) ? std::min(c.radius, 8) : c.radius;
+	const int rBtn = std::max(6, rCard - 3);
+	const QString cardBg = (c.themeId == u"liquid_glass"_q)
+		? u"rgba(255,255,255,0.068)"_q
+		: (c.isLight ? u"rgba(255,255,255,0.82)"_q : u"rgba(%1,0.048)"_q.arg(rgbBase));
+	const QString cardBorder = (c.themeId == u"cyber_synth"_q)
+		? u"rgba(%1,%2,%3,0.34)"_q.arg(c.accent.red()).arg(c.accent.green()).arg(c.accent.blue())
+		: (c.isLight ? u"rgba(0,0,0,0.09)"_q : u"rgba(255,255,255,0.09)"_q);
+	const QString railBg = (c.themeId == u"liquid_glass"_q || c.themeId == u"aurora_mist"_q)
+		? u"rgba(%1,%2,%3,0.68)"_q.arg(c.rail.red()).arg(c.rail.green()).arg(c.rail.blue())
+		: c.rail.name();
+
+	QString css = QString::fromLatin1(R"(
+		QWidget { background: transparent; color: $FG$; font-size: 12px; }
+		QFrame#LeftRail { background: $RAIL$; border-right: 1px solid rgba($RGB$,0.08); }
+		QFrame#Card { background: $CARD_BG$; border: 1px solid $CARD_BORDER$; border-radius: $RCARD$px; }
+		QLabel#Section { color: $SUB$; font-size: 10px; font-weight: 700; letter-spacing: 1.1px; }
+		QLabel#SectionTitle { color: $FG$; font-size: 17px; font-weight: 800; letter-spacing: -0.2px; }
+		QLabel#Muted { color: $SUB$; font-size: 11px; }
+		QPushButton { background: rgba($RGB$,0.07); border: 1px solid rgba($RGB$,0.12); border-radius: $RBTN$px; padding: 6px 13px; color: $FG$; font-weight: 600; }
+		QPushButton:hover { background: rgba($RGB$,0.14); border-color: rgba($RGB$,0.26); }
+		QPushButton#WaveChip { padding: 4px 14px; min-height: 20px; max-height: 28px; border-radius: 13px; font-size: 11.5px; background: rgba($RGB$,0.06); border: 1px solid rgba($RGB$,0.10); color: $SUB$; }
+		QPushButton#WaveChip:hover { color: $FG$; background: rgba($RGB$,0.12); }
+		QPushButton#WaveChip:checked { background: $ACC_BG$; border-color: $ACC_BG$; color: $ACC_FG$; font-weight: 700; }
+		QPushButton#AccentBtn { background: $ACC_BG$; border: none; color: $ACC_FG$; border-radius: $RCARD$px; font-weight: 700; padding: 7px 16px; }
+		QPushButton#AccentBtn:hover { background: $ACC_HOV$; }
+		QPushButton#GlassPill { background: rgba($RGB$,0.08); border: 1px solid rgba($RGB$,0.14); min-height: 20px; max-height: 28px; border-radius: 13px; color: $FG$; font-weight: 600; padding: 4px 13px; font-size: 11.5px; }
+		QPushButton#GlassPill:hover { background: rgba($RGB$,0.16); border-color: rgba($RGB$,0.26); }
+		QLineEdit, QComboBox { background: rgba($RGB$,0.06); border: 1px solid rgba($RGB$,0.12); border-radius: $RBTN$px; padding: 6px 10px; color: $FG$; }
+		QLineEdit:focus, QComboBox:focus { border-color: $ACC_BG$; }
+		QLineEdit#SearchBar { background: rgba($RGB$,0.075); border: 1px solid rgba($RGB$,0.13); border-radius: 17px; padding: 6px 18px; font-size: 13px; color: $FG$; selection-background-color: $ACC_BG$; selection-color: $ACC_FG$; }
+		QLineEdit#SearchBar:focus { border-color: $ACC_BG$; background: rgba($RGB$,0.11); }
 		QListWidget { background: transparent; border: none; outline: none; }
-		QListWidget::item { border-radius: 10px; }
-		QComboBox QAbstractItemView { background: #14151c; border: 1px solid rgba(255,255,255,0.12); selection-background-color: rgba(255,255,255,0.14); color: #ffffff; }
-		QCheckBox { spacing: 6px; font-weight: 600; color: %3; }
-		QSlider::groove:horizontal { height: 4px; background: rgba(255,255,255,0.14); border-radius: 2px; }
-		QSlider::handle:horizontal { width: 13px; height: 13px; margin: -5px 0; border-radius: 6px; background: #ffffff; }
-		QSlider::groove:vertical { width: 4px; background: rgba(255,255,255,0.14); border-radius: 2px; }
-		QSlider::handle:vertical { width: 13px; height: 13px; margin: 0 -5px; border-radius: 6px; background: #ffffff; }
+		QListWidget::item { border-radius: $RBTN$px; }
+		QComboBox QAbstractItemView { background: $MENU_BG$; border: 1px solid rgba($RGB$,0.14); selection-background-color: rgba($RGB$,0.16); color: $FG$; }
+		QCheckBox { spacing: 8px; font-weight: 600; color: $FG$; }
+		QCheckBox::indicator { width: 16px; height: 16px; border-radius: 5px; border: 1.5px solid rgba($RGB$,0.34); background: rgba($RGB$,0.06); }
+		QCheckBox::indicator:hover { border-color: $ACC_BG$; }
+		QCheckBox::indicator:checked { background: $ACC_BG$; border-color: $ACC_BG$; }
+		QSlider::groove:horizontal { height: 4px; background: rgba($RGB$,0.16); border-radius: 2px; }
+		QSlider::sub-page:horizontal { background: $ACC_BG$; border-radius: 2px; }
+		QSlider::handle:horizontal { width: 13px; height: 13px; margin: -5px 0; border-radius: 6px; background: $ACC_BG$; }
+		QSlider::groove:vertical { width: 4px; background: rgba($RGB$,0.16); border-radius: 2px; }
+		QSlider::handle:vertical { width: 13px; height: 13px; margin: 0 -5px; border-radius: 6px; background: $ACC_BG$; }
 		QScrollArea { border: none; background: transparent; }
 		QScrollBar:vertical { width: 5px; background: transparent; margin: 4px 1px; }
-		QScrollBar::handle:vertical { background: rgba(255,255,255,0.16); border-radius: 2px; min-height: 28px; }
-		QScrollBar::handle:vertical:hover { background: rgba(255,255,255,0.36); }
+		QScrollBar::handle:vertical { background: rgba($RGB$,0.18); border-radius: 2px; min-height: 28px; }
+		QScrollBar::handle:vertical:hover { background: rgba($RGB$,0.38); }
 		QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-		QMenu { background: #14151c; border: 1px solid rgba(255,255,255,0.12); border-radius: 12px; padding: 6px; color: #f6f7fb; }
+		QMenu { background: $MENU_BG$; border: 1px solid rgba($RGB$,0.14); border-radius: 12px; padding: 6px; color: $FG$; }
 		QMenu::item { padding: 7px 14px; border-radius: 7px; }
-		QMenu::item:selected { background: rgba(255,255,255,0.14); color: #ffffff; }
-		QMenu::separator { height: 1px; background: rgba(255,255,255,0.08); margin: 4px 8px; }
-	)")
-		.arg(c.bg.name())
-		.arg(c.rail.name())
-		.arg(c.fg.name())
-		.arg(c.sub.name());
+		QMenu::item:selected { background: rgba($RGB$,0.14); color: $FG$; }
+		QMenu::separator { height: 1px; background: rgba($RGB$,0.09); margin: 4px 8px; }
+	)");
+	css.replace(u"$FG$"_q, c.fg.name());
+	css.replace(u"$RAIL$"_q, railBg);
+	css.replace(u"$RGB$"_q, rgbBase);
+	css.replace(u"$CARD_BG$"_q, cardBg);
+	css.replace(u"$CARD_BORDER$"_q, cardBorder);
+	css.replace(u"$RCARD$"_q, QString::number(rCard));
+	css.replace(u"$SUB$"_q, c.sub.name());
+	css.replace(u"$RBTN$"_q, QString::number(rBtn));
+	css.replace(u"$ACC_BG$"_q, accBg.name());
+	css.replace(u"$ACC_FG$"_q, accFg);
+	css.replace(u"$ACC_HOV$"_q, accBg.lighter(c.isLight ? 112 : 90).name());
+	css.replace(u"$MENU_BG$"_q, menuBg);
+	return css;
 }
 
 enum TrackItemRole : int {
@@ -620,26 +858,63 @@ public:
 		const QRectF r = QRectF(opt.rect).adjusted(2, 2, -2, -2);
 		const bool selected = opt.state & QStyle::State_Selected;
 		const bool hovered = opt.state & QStyle::State_MouseOver;
+		const double rad = (_skin.themeId == u"cyber_synth"_q)
+			? std::min(7.0, double(_skin.radius))
+			: std::clamp(double(_skin.radius) - 2.0, 5.0, 16.0);
+		const QColor baseTint = _skin.isLight ? QColor(0, 0, 0) : QColor(255, 255, 255);
+		const QColor accCol = _skin.accent.isValid() ? _skin.accent : QColor(0x63, 0x66, 0xf1);
 
 		if (selected || isPlaying) {
-			p->setBrush(QColor(255, 255, 255, selected ? 24 : 15));
-			p->setPen(QPen(QColor(255, 255, 255, selected ? 44 : 26), 1.0));
-			p->drawRoundedRect(r, 11, 11);
+			QColor bg = (_skin.themeId == u"cyber_synth"_q || _skin.themeId == u"liquid_glass"_q)
+				? accCol
+				: baseTint;
+			bg.setAlpha(selected ? (_skin.isLight ? 24 : 26) : (_skin.isLight ? 18 : 18));
+			QColor br = (_skin.themeId == u"cyber_synth"_q) ? accCol : baseTint;
+			br.setAlpha(selected ? (_skin.themeId == u"cyber_synth"_q ? 130 : 48) : 34);
+			p->setBrush(bg);
+			p->setPen(QPen(br, 1.0));
+			p->drawRoundedRect(r, rad, rad);
+			if (isPlaying) {
+				p->setPen(Qt::NoPen);
+				p->setBrush(accCol);
+				p->drawRoundedRect(QRectF(r.left() + 1.5, r.top() + 10, 2.8, r.height() - 20), 1.4, 1.4);
+			}
 		} else if (hovered) {
-			p->setBrush(QColor(255, 255, 255, 14));
-			p->setPen(Qt::NoPen);
-			p->drawRoundedRect(r, 11, 11);
+			QColor bg = baseTint;
+			bg.setAlpha(_skin.isLight ? 12 : 15);
+			p->setBrush(bg);
+			if (_skin.themeId == u"liquid_glass"_q || _skin.themeId == u"cyber_synth"_q) {
+				QColor br = (_skin.themeId == u"cyber_synth"_q) ? accCol : baseTint;
+				br.setAlpha(_skin.themeId == u"cyber_synth"_q ? 75 : 28);
+				p->setPen(QPen(br, 0.9));
+			} else {
+				p->setPen(Qt::NoPen);
+			}
+			p->drawRoundedRect(r, rad, rad);
+			if (_skin.hoverShimmer) {
+				const double sx = r.left() + std::fmod(_animPhase * 42.0, r.width() + 90.0) - 45.0;
+				QLinearGradient sh(sx - 35, r.top(), sx + 35, r.bottom());
+				QColor sc = _skin.isLight ? QColor(255, 255, 255, 85) : QColor(255, 255, 255, 24);
+				sh.setColorAt(0.0, Qt::transparent);
+				sh.setColorAt(0.5, sc);
+				sh.setColorAt(1.0, Qt::transparent);
+				p->save();
+				QPainterPath cp; cp.addRoundedRect(r, rad, rad);
+				p->setClipPath(cp);
+				p->fillRect(r, sh);
+				p->restore();
+			}
 		}
 
 		// Left 44x44 rounded album cover (real async cover art or subtle gradient monogram)
-		const QRectF artR(r.left() + 6, r.top() + (r.height() - 44) * 0.5, 44, 44);
+		const QRectF artR(r.left() + 7, r.top() + (r.height() - 44) * 0.5, 44, 44);
 		const QPixmap pix = (_covers && !coverUrl.isEmpty()) ? _covers->value(coverUrl) : QPixmap();
 		if (!pix.isNull()) {
 			p->drawPixmap(artR.toRect(), pix);
 		} else {
 			QLinearGradient ag(artR.topLeft(), artR.bottomRight());
 			ag.setColorAt(0.0, badgeCol.darker(110));
-			ag.setColorAt(1.0, QColor(0x14, 0x15, 0x1c));
+			ag.setColorAt(1.0, _skin.isLight ? QColor(0x2b, 0x2f, 0x3a) : QColor(0x14, 0x15, 0x1c));
 			p->setPen(QPen(QColor(255, 255, 255, 18), 0.8));
 			p->setBrush(ag);
 			p->drawRoundedRect(artR, 9, 9);
@@ -647,7 +922,7 @@ public:
 			icF.setPixelSize(16);
 			icF.setBold(true);
 			p->setFont(icF);
-			p->setPen(QColor(255, 255, 255, 210));
+			p->setPen(QColor(255, 255, 255, 215));
 			p->drawText(artR, Qt::AlignCenter, title.left(1).toUpper());
 		}
 
@@ -656,7 +931,7 @@ public:
 			p->setPen(Qt::NoPen);
 			p->setBrush(QColor(0, 0, 0, 145));
 			p->drawRoundedRect(artR, 9, 9);
-			p->setBrush(Qt::white);
+			p->setBrush(_skin.themeId == u"cyber_synth"_q ? accCol : Qt::white);
 			for (int b = 0; b < 3; ++b) {
 				const double bh = 6.0 + 11.0 * (0.5 + 0.5 * std::sin(_animPhase * 2.2 + b * 1.9));
 				const double bx = artR.center().x() - 7.5 + b * 6.0;
@@ -688,7 +963,10 @@ public:
 		tf.setPixelSize(12.8);
 		tf.setBold(true);
 		p->setFont(tf);
-		p->setPen(isPlaying ? QColor(0x6e, 0xe7, 0xb7) : _skin.fg);
+		const QColor playingCol = _skin.isLight
+			? accCol.darker(115)
+			: ((_skin.themeId == u"obsidian_dot"_q) ? QColor(0x6e, 0xe7, 0xb7) : accCol.lighter(128));
+		p->setPen(isPlaying ? playingCol : _skin.fg);
 		p->drawText(QRectF(textX, r.top() + 7, textW, 20), Qt::AlignLeft | Qt::AlignVCenter,
 			QFontMetrics(tf).elidedText(title, Qt::ElideRight, int(textW)));
 
@@ -701,11 +979,11 @@ public:
 			const double bw = QFontMetrics(bf).horizontalAdvance(badge) + 8;
 			const QRectF bR(subX, r.top() + 30, bw, 14);
 			QColor bBg = badgeCol;
-			bBg.setAlpha(42);
+			bBg.setAlpha(_skin.isLight ? 34 : 42);
 			p->setBrush(bBg);
 			p->setPen(Qt::NoPen);
 			p->drawRoundedRect(bR, 4, 4);
-			p->setPen(badgeCol.lighter(150));
+			p->setPen(_skin.isLight ? badgeCol.darker(125) : badgeCol.lighter(150));
 			p->drawText(bR, Qt::AlignCenter, badge);
 			subX += bw + 6;
 		}
@@ -831,15 +1109,19 @@ protected:
 		const QRectF bgR(pad, cy - trackH * 0.5, trackW, trackH);
 
 		p.setPen(Qt::NoPen);
-		p.setBrush(QColor(255, 255, 255, 36));
+		QColor trackBg = _skin.isLight ? QColor(0, 0, 0, 32) : QColor(255, 255, 255, 36);
+		p.setBrush(trackBg);
 		p.drawRoundedRect(bgR, trackH * 0.5, trackH * 0.5);
 
-		const QColor fillCol = _tint.isValid() ? _tint.lighter(135) : Qt::white;
+		const QColor fillCol = (_skin.dynamicCoverColor && _tint.isValid())
+			? _tint.lighter(_skin.isLight ? 95 : 130)
+			: (_skin.accent.isValid() ? _skin.accent : Qt::white);
+		const QColor tipCol = _skin.isLight ? fillCol.darker(115) : Qt::white;
 		const double fillW = trackW * _progress;
 		if (fillW > 0.5) {
 			QLinearGradient g(bgR.left(), 0, bgR.left() + fillW, 0);
 			g.setColorAt(0.0, fillCol);
-			g.setColorAt(1.0, Qt::white);
+			g.setColorAt(1.0, tipCol);
 			p.setBrush(g);
 			p.drawRoundedRect(QRectF(pad, cy - trackH * 0.5, fillW, trackH), trackH * 0.5, trackH * 0.5);
 		}
@@ -847,12 +1129,12 @@ protected:
 		if (_hovered || _dragging || _progress > 0.002) {
 			const double r = _dragging ? 6.5 : (_hovered ? 5.5 : 3.8);
 			const QPointF center(pad + fillW, cy);
-			if (_hovered || _dragging) {
-				QColor glow = fillCol; glow.setAlpha(85);
+			if (_hovered || _dragging || _skin.themeId == u"cyber_synth"_q) {
+				QColor glow = fillCol; glow.setAlpha(95);
 				p.setBrush(glow);
 				p.drawEllipse(center, r + 3.5, r + 3.5);
 			}
-			p.setBrush(Qt::white);
+			p.setBrush(tipCol);
 			p.setPen(Qt::NoPen);
 			p.drawEllipse(center, r, r);
 		}
@@ -903,7 +1185,142 @@ private:
 };
 
 // ============================================================================
-// Dotify / Nothing-Style Living Dot-Matrix Hero + Real Blurred Cover Backdrop
+// Living Theme-Aware Root Backdrop Canvas (Aurora Orbs / 3D Cyber Grid / Paper Grid / Bokeh)
+// ============================================================================
+class RootBackdropCanvas final : public QFrame {
+public:
+	explicit RootBackdropCanvas(QWidget *parent = nullptr) : QFrame(parent) {
+		setObjectName(u"RootCanvas"_q);
+	}
+
+	void setSkin(const SkinColors &c) { _skin = c; update(); }
+	void setCoverAmbient(const QColor &col) {
+		if (_coverCol != col) { _coverCol = col; update(); }
+	}
+	void stepAmbient(double phase, float bassPulse) {
+		_phase = phase;
+		_bass = _bass * 0.78f + bassPulse * 0.22f;
+		// Repaint backdrop only on animated themes or when ambient particles/pulse are enabled
+		if (_skin.ambientParticles
+			|| _skin.themeId == u"liquid_glass"_q
+			|| _skin.themeId == u"aurora_mist"_q
+			|| _skin.themeId == u"cyber_synth"_q) {
+			update();
+		}
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		const QRectF r = rect();
+		QPainterPath clip;
+		clip.addRoundedRect(r, _skin.radius, _skin.radius);
+		p.setClipPath(clip);
+
+		p.fillRect(r, _skin.bg.isValid() ? _skin.bg : QColor(0x07, 0x07, 0x09));
+
+		const double glowScale = _skin.glowPct / 100.0;
+		const double bassBoost = _skin.beatPulse ? (1.0 + double(_bass) * 0.45) : 1.0;
+		const QColor a1 = (_skin.dynamicCoverColor && _coverCol.isValid()) ? _coverCol : _skin.accent;
+		const QColor a2 = _skin.accent2.isValid() ? _skin.accent2 : a1.lighter(130);
+
+		if (_skin.themeId == u"liquid_glass"_q || _skin.themeId == u"aurora_mist"_q) {
+			// Drifting luminous aurora orbs behind glass surfaces
+			const double o1x = r.width() * (0.28 + 0.12 * std::sin(_phase * 0.24));
+			const double o1y = r.height() * (0.22 + 0.10 * std::cos(_phase * 0.19));
+			QRadialGradient g1(QPointF(o1x, o1y), r.width() * 0.52 * bassBoost);
+			QColor c1 = a1; c1.setAlpha(int((_skin.themeId == u"aurora_mist"_q ? 72 : 58) * glowScale));
+			g1.setColorAt(0.0, c1);
+			g1.setColorAt(1.0, Qt::transparent);
+			p.fillRect(r, g1);
+
+			const double o2x = r.width() * (0.78 + 0.11 * std::cos(_phase * 0.21));
+			const double o2y = r.height() * (0.68 + 0.12 * std::sin(_phase * 0.27));
+			QRadialGradient g2(QPointF(o2x, o2y), r.width() * 0.48 * bassBoost);
+			QColor c2 = a2; c2.setAlpha(int((_skin.themeId == u"aurora_mist"_q ? 68 : 50) * glowScale));
+			g2.setColorAt(0.0, c2);
+			g2.setColorAt(1.0, Qt::transparent);
+			p.fillRect(r, g2);
+		} else if (_skin.themeId == u"cyber_synth"_q) {
+			// Synthwave horizon glow + subtle perspective grid + fine scanlines
+			const double hy = r.height() * 0.56;
+			QRadialGradient hg(QPointF(r.width() * 0.56, hy), r.width() * 0.55);
+			QColor c1 = a2; c1.setAlpha(int(56 * glowScale * bassBoost));
+			hg.setColorAt(0.0, c1);
+			hg.setColorAt(0.55, QColor(a1.red(), a1.green(), a1.blue(), int(22 * glowScale)));
+			hg.setColorAt(1.0, Qt::transparent);
+			p.fillRect(r, hg);
+
+			// Perspective floor grid at bottom
+			p.save();
+			QColor gridCol = a1; gridCol.setAlpha(int(26 * glowScale));
+			p.setPen(QPen(gridCol, 0.8));
+			const double gridTop = r.height() * 0.72;
+			const double vanishX = r.width() * 0.54;
+			for (int i = 0; i <= 6; ++i) {
+				const double t = double(i) / 6.0;
+				const double y = gridTop + t * t * (r.height() - gridTop);
+				p.drawLine(QPointF(58, y), QPointF(r.width(), y));
+			}
+			for (int k = -7; k <= 7; ++k) {
+				const double bx = vanishX + k * 95.0;
+				const double tx = vanishX + k * 24.0;
+				p.drawLine(QPointF(tx, gridTop), QPointF(bx, r.height()));
+			}
+			// Subtle CRT scanlines
+			p.setPen(QColor(255, 255, 255, 5));
+			for (int y = 0; y < int(r.height()); y += 4) {
+				p.drawLine(58, y, int(r.width()), y);
+			}
+			p.restore();
+		} else if (_skin.themeId == u"vinyl_studio"_q) {
+			// Warm analog studio lamp vignette
+			QRadialGradient lamp(QPointF(r.width() * 0.82, r.height() * 0.16), r.width() * 0.65);
+			QColor warm = a1; warm.setAlpha(int(48 * glowScale * bassBoost));
+			lamp.setColorAt(0.0, warm);
+			lamp.setColorAt(0.6, QColor(a2.red(), a2.green(), a2.blue(), int(16 * glowScale)));
+			lamp.setColorAt(1.0, Qt::transparent);
+			p.fillRect(r, lamp);
+		} else if (_skin.themeId == u"paper_minimal"_q) {
+			// Crisp editorial dot grid (Teenage Engineering aesthetic)
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(0, 0, 0, 14));
+			for (int y = 20; y < int(r.height()); y += 26) {
+				for (int x = 76; x < int(r.width()); x += 26) {
+					p.drawEllipse(QPointF(x, y), 0.9, 0.9);
+				}
+			}
+		}
+
+		// Floating ambient stardust / bokeh particles reacting to bass
+		if (_skin.ambientParticles && !_skin.isLight && glowScale > 0.05) {
+			p.setPen(Qt::NoPen);
+			for (int i = 0; i < 18; ++i) {
+				const double seed = double(i) * 1.6180339;
+				const double fx = std::fmod(seed * 73.1 + _phase * (0.008 + (i % 3) * 0.004), 1.0);
+				const double fy = std::fmod(seed * 41.7 - _phase * (0.012 + (i % 4) * 0.005) + 100.0, 1.0);
+				const double px = 64.0 + fx * std::max(10.0, r.width() - 72.0);
+				const double py = fy * r.height();
+				const double rad = (1.2 + (i % 4) * 0.9) * (1.0 + double(_bass) * 0.65);
+				QColor pc = (i % 2 == 0) ? a1 : a2;
+				pc.setAlpha(int((24 + (i % 5) * 10) * glowScale * (0.65 + 0.35 * std::sin(_phase * 0.9 + seed * 5.0))));
+				p.setBrush(pc);
+				p.drawEllipse(QPointF(px, py), rad, rad);
+			}
+		}
+	}
+
+private:
+	SkinColors _skin;
+	QColor _coverCol;
+	double _phase = 0.0;
+	float _bass = 0.0f;
+};
+
+// ============================================================================
+// Multi-Architecture 60 FPS Hero Widget
+// Supports: Dot-Matrix Metaball | Rotating Vinyl | Silk Aurora | 3D Cyber Bars | Circular Pulse
 // ============================================================================
 class HeroVisualizerWidget final : public QWidget {
 public:
@@ -913,24 +1330,38 @@ public:
 	, _onTune(std::move(onTune)) {
 		setFixedHeight(176);
 		_smooth.fill(0.05f);
+		_peaks.fill(0.05f);
 
-		// Pure white high-contrast pill [ ▶ Слушать ] + circular frosted Tune button
 		_listenBtn = new QPushButton(u"  ▶   Слушать"_q, this);
 		_listenBtn->setCursor(Qt::PointingHandCursor);
 		_listenBtn->setFixedSize(124, 38);
-		_listenBtn->setStyleSheet(u"QPushButton { background: #ffffff; color: #070709; border: none; border-radius: 19px; font-size: 13px; font-weight: 800; padding: 0 14px; } QPushButton:hover { background: #e8ecf8; }"_q);
 		connect(_listenBtn, &QPushButton::clicked, this, [=] { if (_onListen) _onListen(); });
 
 		_tuneBtn = new VectorIconButton(Glyph::Tune, 38, false, this, /*glassRing=*/true);
-		_tuneBtn->setToolTip(u"Настроить настроение и язык волны"_q);
+		_tuneBtn->setToolTip(u"Настроить настроение, тему и язык волны"_q);
 		connect(_tuneBtn, &QPushButton::clicked, this, [=] { if (_onTune) _onTune(_tuneBtn); });
 	}
 
-	void setSkin(const SkinColors &c) { _skin = c; update(); }
+	void setSkin(const SkinColors &c) {
+		_skin = c;
+		if (_tuneBtn) _tuneBtn->setSkin(c);
+		if (_listenBtn) {
+			const QColor btnBg = (c.themeId == u"obsidian_dot"_q && !c.isLight) ? QColor(0xff, 0xff, 0xff) : c.accent;
+			const QString btnFg = (ColorLum(btnBg) > 0.55) ? u"#070709"_q : u"#ffffff"_q;
+			const QColor btnHov = btnBg.lighter(c.isLight ? 112 : 90);
+			const int rad = (c.themeId == u"cyber_synth"_q) ? 8 : 19;
+			_listenBtn->setStyleSheet(
+				u"QPushButton { background: %1; color: %2; border: none; border-radius: %3px; font-size: 13px; font-weight: 800; padding: 0 14px; } "
+				"QPushButton:hover { background: %4; }"_q
+					.arg(btnBg.name(), btnFg).arg(rad).arg(btnHov.name()));
+		}
+		update();
+	}
 
 	void setCover(const QImage &img) {
 		_cover = img;
 		_blurredBackdrop = img.isNull() ? QImage() : FastBlurImage(img, 8, 2);
+		_vinylLabelCache = img.isNull() ? QPixmap() : MakeRoundedCoverPixmap(img, 56, 28);
 		_ambient = img.isNull()
 			? QColor(0x9a, 0xa8, 0xff)
 			: ExtractDominantColor(img, QColor(0x9a, 0xa8, 0xff));
@@ -952,26 +1383,42 @@ public:
 	void setSpectrum(const std::array<float, 24> &bars, bool playing) {
 		_playing = playing;
 		float energy = 0.0f;
+		float bass = 0.0f;
 		for (int i = 0; i < 24; ++i) {
 			const float target = playing ? bars[i] : 0.04f;
 			_smooth[i] = _smooth[i] * 0.62f + target * 0.38f;
+			if (_smooth[i] > _peaks[i]) _peaks[i] = _smooth[i];
+			else _peaks[i] = std::max(0.03f, _peaks[i] - 0.015f);
 			energy += _smooth[i];
+			if (i < 5) bass += _smooth[i];
 		}
 		_audioEnergy = _audioEnergy * 0.72f + (energy / 24.0f) * 0.28f;
-		_phase += playing ? 0.055 : 0.022;
+		_bassPulse = _bassPulse * 0.65f + (bass / 5.0f) * 0.35f;
+		_phase += playing ? 0.055 : 0.020;
+		const double targetSpin = playing ? 1.85 : 0.0;
+		_vinylSpeed += (targetSpin - _vinylSpeed) * 0.08;
+		_vinylAngle = std::fmod(_vinylAngle + _vinylSpeed, 360.0);
 		if (_tuneBtn) _tuneBtn->stepAnimation();
 		update();
 	}
 
 	void stepIdle() {
-		_phase += 0.022;
+		_phase += 0.020;
 		_audioEnergy *= 0.90f;
+		_bassPulse *= 0.88f;
+		_vinylSpeed *= 0.92;
+		_vinylAngle = std::fmod(_vinylAngle + _vinylSpeed, 360.0);
+		for (int i = 0; i < 24; ++i) {
+			_smooth[i] *= 0.92f;
+			_peaks[i] = std::max(0.03f, _peaks[i] - 0.012f);
+		}
 		if (_tuneBtn) _tuneBtn->stepAnimation();
 		update();
 	}
 
 	[[nodiscard]] QImage blurredBackdrop() const { return _blurredBackdrop; }
 	[[nodiscard]] QColor ambientColor() const { return _ambient; }
+	[[nodiscard]] float bassPulse() const { return _bassPulse; }
 
 protected:
 	void resizeEvent(QResizeEvent *) override {
@@ -985,88 +1432,297 @@ protected:
 		p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
 		const QRectF r = rect();
-		const QColor glow = _ambient.isValid() ? _ambient : QColor(0xa5, 0xb4, 0xfc);
+		const double rad = (_skin.themeId == u"cyber_synth"_q) ? std::min(8.0, double(_skin.radius)) : double(_skin.radius) + 2.0;
+		const double glowScale = _skin.glowPct / 100.0;
+		const double blurOpacity = (_skin.blurPct / 100.0) * (_skin.isLight ? 0.22 : 0.38);
+		const QColor glow = (_skin.dynamicCoverColor && _ambient.isValid())
+			? _ambient
+			: (_skin.accent2.isValid() ? _skin.accent2 : _skin.accent);
+		const QColor glow2 = _skin.accent.isValid() ? _skin.accent : glow;
 
-		// 1. Real pre-blurred album cover ambient backdrop + soft vignette into obsidian
 		QPainterPath clip;
-		clip.addRoundedRect(r, 16, 16);
+		clip.addRoundedRect(r, rad, rad);
 		p.save();
 		p.setClipPath(clip);
-		p.fillRect(r, QColor(0x09, 0x09, 0x0d));
 
-		if (!_blurredBackdrop.isNull()) {
-			p.setOpacity(0.32);
+		// 1. Theme base backdrop
+		const QColor baseBg = _skin.isLight
+			? QColor(0xff, 0xff, 0xff, 232)
+			: (_skin.themeId == u"liquid_glass"_q ? QColor(14, 24, 42, 165) : MixColor(_skin.bg, _skin.fg, 0.03));
+		p.fillRect(r, baseBg);
+
+		if (!_blurredBackdrop.isNull() && blurOpacity > 0.01) {
+			p.setOpacity(blurOpacity);
 			p.drawImage(r, _blurredBackdrop);
 			p.setOpacity(1.0);
 		}
 
-		// Soft luminous ambient halo behind the dot-matrix sculpture
-		const QPointF blobCenter(r.width() * 0.76, r.height() * 0.48);
-		QRadialGradient halo(blobCenter, r.height() * 0.95);
-		QColor h1 = glow.lighter(125); h1.setAlpha(int(68 + _audioEnergy * 65));
-		QColor h2 = glow; h2.setAlpha(24);
-		halo.setColorAt(0.0, h1);
-		halo.setColorAt(0.55, h2);
-		halo.setColorAt(1.0, Qt::transparent);
-		p.fillRect(r, halo);
+		// Ambient luminous halo behind right sculpture
+		if (glowScale > 0.02) {
+			const double beatMul = _skin.beatPulse ? (1.0 + double(_bassPulse) * 0.55) : 1.0;
+			const QPointF blobCenter(r.width() * 0.76, r.height() * 0.48);
+			QRadialGradient halo(blobCenter, r.height() * 0.98 * beatMul);
+			QColor h1 = glow.lighter(_skin.isLight ? 105 : 125);
+			h1.setAlpha(int(((_skin.isLight ? 52 : 76) + _audioEnergy * 70.0) * glowScale));
+			QColor h2 = glow2; h2.setAlpha(int(26 * glowScale));
+			halo.setColorAt(0.0, h1);
+			halo.setColorAt(0.55, h2);
+			halo.setColorAt(1.0, Qt::transparent);
+			p.fillRect(r, halo);
+		}
 
-		// Smooth dark vignette from left and bottom so typography pops with pure contrast
-		QLinearGradient vig(r.topLeft(), r.bottomLeft());
-		vig.setColorAt(0.0, QColor(7, 7, 10, 45));
-		vig.setColorAt(0.65, QColor(7, 7, 10, 125));
-		vig.setColorAt(1.0, QColor(7, 7, 10, 235));
-		p.fillRect(r, vig);
+		// Theme-specific contrast scrim / glass specular top edge
+		if (!_skin.isLight) {
+			QLinearGradient vig(r.topLeft(), r.bottomLeft());
+			vig.setColorAt(0.0, QColor(_skin.bg.red(), _skin.bg.green(), _skin.bg.blue(), _skin.themeId == u"liquid_glass"_q ? 20 : 48));
+			vig.setColorAt(0.68, QColor(_skin.bg.red(), _skin.bg.green(), _skin.bg.blue(), _skin.themeId == u"liquid_glass"_q ? 85 : 132));
+			vig.setColorAt(1.0, QColor(_skin.bg.red(), _skin.bg.green(), _skin.bg.blue(), _skin.themeId == u"liquid_glass"_q ? 175 : 230));
+			p.fillRect(r, vig);
+		}
+		if (_skin.themeId == u"liquid_glass"_q) {
+			QLinearGradient spec(r.topLeft(), QPointF(r.left(), r.top() + 42));
+			spec.setColorAt(0.0, QColor(255, 255, 255, 34));
+			spec.setColorAt(1.0, Qt::transparent);
+			p.fillRect(QRectF(r.left(), r.top(), r.width(), 42), spec);
+		}
 
-		// 2. Signature Dotify / Nothing Living Dot-Matrix Organic Metaball Sculpture (60 FPS!)
+		// 2. Right-side 60 FPS Living Sculpture (switched cleanly by theme / user Hero effect!)
+		const QString fx = EffectiveHeroEffect(_skin);
 		const double fieldW = r.width() * 0.42;
 		const double fieldX = r.width() - fieldW - 14.0;
 		const double fieldY = 10.0;
 		const double fieldH = r.height() - 20.0;
+		const QPointF scCenter(fieldX + fieldW * 0.56, r.height() * 0.5);
 
-		const double pulse = 1.0 + double(_audioEnergy) * 0.55;
-		const double c1x = 0.34 + 0.08 * std::sin(_phase * 0.9);
-		const double c1y = 0.56 + 0.10 * std::cos(_phase * 0.7);
-		const double c2x = 0.68 + 0.09 * std::cos(_phase * 0.65);
-		const double c2y = 0.34 + 0.11 * std::sin(_phase * 0.85);
-		const double c3x = 0.58 + 0.10 * std::sin(_phase * 1.15 + 1.4);
-		const double c3y = 0.68 + 0.09 * std::cos(_phase * 0.95 + 0.8);
+		if (fx == u"vinyl"_q) {
+			// --- ROTATING ANALOG VINYL RECORD WITH COVER LABEL & TONEARM ---
+			const double discR = 64.0 + (_skin.beatPulse ? double(_bassPulse) * 4.5 : 0.0);
+			p.save();
+			p.translate(scCenter);
+			// Warm vinyl shadow
+			QRadialGradient sh(QPointF(0, 4), discR * 1.18);
+			sh.setColorAt(0.65, QColor(0, 0, 0, 145));
+			sh.setColorAt(1.0, Qt::transparent);
+			p.setPen(Qt::NoPen);
+			p.setBrush(sh);
+			p.drawEllipse(QPointF(0, 3), discR * 1.15, discR * 1.15);
 
-		constexpr int cols = 34;
-		constexpr int rows = 18;
-		const double stepX = fieldW / double(cols);
-		const double stepY = fieldH / double(rows);
+			p.rotate(_vinylAngle);
+			// Vinyl body
+			QRadialGradient vg(QPointF(0, 0), discR);
+			vg.setColorAt(0.0, QColor(0x1f, 0x1c, 0x1a));
+			vg.setColorAt(0.55, QColor(0x0d, 0x0c, 0x0c));
+			vg.setColorAt(0.95, QColor(0x18, 0x16, 0x15));
+			vg.setColorAt(1.0, QColor(0x32, 0x2b, 0x24));
+			p.setBrush(vg);
+			p.setPen(QPen(QColor(255, 255, 255, 34), 1.0));
+			p.drawEllipse(QPointF(0, 0), discR, discR);
 
-		p.setPen(Qt::NoPen);
-		for (int gy = 0; gy < rows; ++gy) {
-			const double ny = (gy + 0.5) / double(rows);
-			for (int gx = 0; gx < cols; ++gx) {
-				const double nx = (gx + 0.5) / double(cols);
-				const double d1 = (nx - c1x) * (nx - c1x) * 1.4 + (ny - c1y) * (ny - c1y);
-				const double d2 = (nx - c2x) * (nx - c2x) * 1.4 + (ny - c2y) * (ny - c2y);
-				const double d3 = (nx - c3x) * (nx - c3x) * 1.6 + (ny - c3y) * (ny - c3y);
+			// Concentric micro-grooves
+			p.setBrush(Qt::NoBrush);
+			for (int g = 0; g < 9; ++g) {
+				const double gr = 32.0 + g * 3.5;
+				p.setPen(QPen(QColor(255, 255, 255, (g % 2 == 0) ? 22 : 11), 0.7));
+				p.drawEllipse(QPointF(0, 0), gr, gr);
+			}
+			// Anisotropic spinning vinyl sheen cones
+			QConicalGradient sheen(QPointF(0, 0), 35.0);
+			sheen.setColorAt(0.0, QColor(255, 255, 255, 0));
+			sheen.setColorAt(0.12, QColor(255, 240, 210, 48));
+			sheen.setColorAt(0.24, QColor(255, 255, 255, 0));
+			sheen.setColorAt(0.62, QColor(255, 240, 210, 38));
+			sheen.setColorAt(0.74, QColor(255, 255, 255, 0));
+			sheen.setColorAt(1.0, QColor(255, 255, 255, 0));
+			p.setPen(Qt::NoPen);
+			p.setBrush(sheen);
+			p.drawEllipse(QPointF(0, 0), discR - 2.0, discR - 2.0);
 
-				const double f = (0.048 * pulse) / (d1 + 0.018)
-					+ (0.052 * pulse) / (d2 + 0.018)
-					+ (0.036 * pulse) / (d3 + 0.022);
+			// Center label (real album art or warm accent label!)
+			if (!_vinylLabelCache.isNull()) {
+				p.drawPixmap(QRect(-26, -26, 52, 52), _vinylLabelCache);
+			} else {
+				QRadialGradient lg(QPointF(0, 0), 26.0);
+				lg.setColorAt(0.0, glow2.lighter(120));
+				lg.setColorAt(1.0, glow.darker(130));
+				p.setBrush(lg);
+				p.drawEllipse(QPointF(0, 0), 26.0, 26.0);
+			}
+			// Spindle hole
+			p.setBrush(_skin.bg);
+			p.setPen(QPen(QColor(255, 255, 255, 90), 1.0));
+			p.drawEllipse(QPointF(0, 0), 4.2, 4.2);
+			p.restore();
 
-				if (f < 1.18) continue;
-				const double strength = std::clamp((f - 1.18) / 2.2, 0.0, 1.0);
-				const double rad = 1.05 + strength * 2.15;
-				const int alpha = int(42 + strength * 213);
-				QColor dc = (strength > 0.55)
-					? QColor(255, 255, 255, alpha)
-					: QColor(
-						std::clamp((255 * 2 + glow.red()) / 3, 0, 255),
-						std::clamp((255 * 2 + glow.green()) / 3, 0, 255),
-						std::clamp((255 * 2 + glow.blue()) / 3, 0, 255),
-						alpha);
-				p.setBrush(dc);
-				p.drawEllipse(QPointF(fieldX + (gx + 0.5) * stepX, fieldY + (gy + 0.5) * stepY), rad, rad);
+			// Stylized brushed-metal tonearm swinging in when playing
+			const QPointF pivot(scCenter.x() + discR + 18.0, scCenter.y() - discR + 14.0);
+			const double armTilt = _playing ? 0.34 : 0.08;
+			const QPointF tip(pivot.x() - std::sin(armTilt) * 68.0, pivot.y() + std::cos(armTilt) * 68.0);
+			p.setPen(QPen(QColor(245, 235, 220, 170), 2.6, Qt::SolidLine, Qt::RoundCap));
+			p.drawLine(pivot, tip);
+			p.setBrush(glow2);
+			p.setPen(Qt::NoPen);
+			p.drawEllipse(pivot, 6.0, 6.0);
+		} else if (fx == u"aurora"_q) {
+			// --- SILK MULTI-LAYER AURORA RIBBONS (seamless feathered curves, zero hard edges!) ---
+			const QColor layerCols[3] = { glow, glow2, _skin.isLight ? glow.darker(120) : QColor(255, 255, 255) };
+			const double startX = r.left() + r.width() * 0.24;
+			const double spanW = r.right() - startX + 20.0;
+			for (int layer = 0; layer < 3; ++layer) {
+				QPainterPath wave, crest;
+				const double baseY = r.height() * (0.48 + layer * 0.13);
+				wave.moveTo(startX, r.bottom() + 10.0);
+				for (int i = 0; i <= 32; ++i) {
+					const double t = double(i) / 32.0;
+					const double x = startX + t * spanW;
+					const int bIdx = std::min(23, int(t * 24.0));
+					const double env = std::sin(std::clamp(t * 1.15, 0.0, 1.0) * kPi * 0.65);
+					const double amp = (12.0 + double(_smooth[bIdx]) * (42.0 - layer * 8.0)) * env;
+					const double y = baseY
+						+ std::sin(t * 5.2 + _phase * (1.1 + layer * 0.35) + layer * 1.4) * amp
+						+ std::cos(t * 2.8 - _phase * 0.7) * 8.0 * env;
+					wave.lineTo(x, y);
+					if (i == 0) crest.moveTo(x, y);
+					else crest.lineTo(x, y);
+				}
+				wave.lineTo(r.right() + 20.0, r.bottom() + 10.0);
+				wave.closeSubpath();
+
+				// Feather smoothly from transparent on the left into lush aurora on the right
+				QLinearGradient wg(QPointF(startX, baseY - 20), QPointF(r.right(), r.bottom()));
+				QColor cZero = layerCols[layer]; cZero.setAlpha(0);
+				QColor cMid = layerCols[layer]; cMid.setAlpha(int((76 - layer * 16) * std::max(0.35, glowScale)));
+				QColor cBot = layerCols[layer]; cBot.setAlpha(6);
+				wg.setColorAt(0.0, cZero);
+				wg.setColorAt(0.28, cMid);
+				wg.setColorAt(1.0, cBot);
+				p.setPen(Qt::NoPen);
+				p.setBrush(wg);
+				p.drawPath(wave);
+
+				QLinearGradient cg(QPointF(startX, 0), QPointF(r.right(), 0));
+				QColor cr0 = layerCols[layer]; cr0.setAlpha(0);
+				QColor cr1 = layerCols[layer]; cr1.setAlpha(std::min(220, cMid.alpha() + 85));
+				cg.setColorAt(0.0, cr0);
+				cg.setColorAt(0.25, cr1);
+				cg.setColorAt(1.0, cr1);
+				p.setPen(QPen(QBrush(cg), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+				p.setBrush(Qt::NoBrush);
+				p.drawPath(crest);
+			}
+		} else if (fx == u"cyber_bars"_q) {
+			// --- 3D MIRROR NEON CYBER SPECTRUM + PEAK-HOLD DOTS + HUD BRACKETS ---
+			const int bars = 24;
+			const double bw = (fieldW - 12.0) / double(bars);
+			const double midY = r.height() * 0.56;
+			p.setPen(Qt::NoPen);
+			for (int i = 0; i < bars; ++i) {
+				const double val = std::clamp(double(_smooth[i]) + 0.08 + 0.06 * std::sin(_phase * 1.6 + i * 0.45), 0.06, 1.0);
+				const double hUp = val * 62.0;
+				const double hDn = hUp * 0.42;
+				const double bx = fieldX + 6.0 + i * bw;
+				const QColor bc = MixColor(glow2, glow, double(i) / double(bars - 1));
+				QLinearGradient bg(bx, midY - hUp, bx, midY);
+				bg.setColorAt(0.0, bc.lighter(135));
+				bg.setColorAt(1.0, bc);
+				p.setBrush(bg);
+				p.drawRoundedRect(QRectF(bx, midY - hUp, std::max(2.5, bw - 3.2), hUp), 2.0, 2.0);
+
+				QColor ref = bc; ref.setAlpha(68);
+				p.setBrush(ref);
+				p.drawRoundedRect(QRectF(bx, midY + 2.5, std::max(2.5, bw - 3.2), hDn), 1.5, 1.5);
+
+				// Peak-hold glowing dot
+				const double py = midY - std::max(hUp, double(_peaks[i]) * 64.0) - 5.0;
+				p.setBrush(Qt::white);
+				p.drawEllipse(QPointF(bx + (bw - 3.2) * 0.5, py), 1.7, 1.7);
+			}
+			// Horizon neon laser line
+			QLinearGradient hl(fieldX, midY, r.right() - 12, midY);
+			hl.setColorAt(0.0, Qt::transparent);
+			hl.setColorAt(0.5, glow2);
+			hl.setColorAt(1.0, glow);
+			p.setPen(QPen(QBrush(hl), 1.2));
+			p.drawLine(QPointF(fieldX, midY + 1.0), QPointF(r.right() - 12, midY + 1.0));
+		} else if (fx == u"circular"_q) {
+			// --- RADIAL 24-RAY PULSE RING (Clean for Paper Minimal & Circular Mode!) ---
+			const double baseR = 38.0 + (_skin.beatPulse ? double(_bassPulse) * 6.0 : 0.0);
+			p.setPen(QPen(QColor(glow2.red(), glow2.green(), glow2.blue(), _skin.isLight ? 55 : 70), 1.5));
+			p.setBrush(Qt::NoBrush);
+			p.drawEllipse(scCenter, baseR - 4.0, baseR - 4.0);
+			for (int i = 0; i < 24; ++i) {
+				const double a = (double(i) / 24.0) * 2.0 * kPi + _phase * 0.25;
+				const double len = 8.0 + double(_smooth[i]) * 30.0 + 4.0 * std::sin(_phase * 1.4 + i);
+				const QPointF p1(scCenter.x() + std::cos(a) * baseR, scCenter.y() + std::sin(a) * baseR);
+				const QPointF p2(scCenter.x() + std::cos(a) * (baseR + len), scCenter.y() + std::sin(a) * (baseR + len));
+				const QColor rc = MixColor(glow2, glow, double(i) / 23.0);
+				p.setPen(QPen(rc, 2.8, Qt::SolidLine, Qt::RoundCap));
+				p.drawLine(p1, p2);
+			}
+			if (!_vinylLabelCache.isNull()) {
+				p.drawPixmap(QRect(int(scCenter.x() - 26), int(scCenter.y() - 26), 52, 52), _vinylLabelCache);
+			}
+		} else {
+			// --- SIGNATURE DOTIFY / NOTHING LIVING DOT-MATRIX METABALL SCULPTURE ---
+			const double pulse = 1.0 + (_skin.beatPulse ? double(_audioEnergy) * 0.60 : 0.0);
+			const double c1x = 0.34 + 0.08 * std::sin(_phase * 0.9);
+			const double c1y = 0.56 + 0.10 * std::cos(_phase * 0.7);
+			const double c2x = 0.68 + 0.09 * std::cos(_phase * 0.65);
+			const double c2y = 0.34 + 0.11 * std::sin(_phase * 0.85);
+			const double c3x = 0.58 + 0.10 * std::sin(_phase * 1.15 + 1.4);
+			const double c3y = 0.68 + 0.09 * std::cos(_phase * 0.95 + 0.8);
+
+			constexpr int cols = 34;
+			constexpr int rows = 18;
+			const double stepX = fieldW / double(cols);
+			const double stepY = fieldH / double(rows);
+
+			p.setPen(Qt::NoPen);
+			for (int gy = 0; gy < rows; ++gy) {
+				const double ny = (gy + 0.5) / double(rows);
+				for (int gx = 0; gx < cols; ++gx) {
+					const double nx = (gx + 0.5) / double(cols);
+					const double d1 = (nx - c1x) * (nx - c1x) * 1.4 + (ny - c1y) * (ny - c1y);
+					const double d2 = (nx - c2x) * (nx - c2x) * 1.4 + (ny - c2y) * (ny - c2y);
+					const double d3 = (nx - c3x) * (nx - c3x) * 1.6 + (ny - c3y) * (ny - c3y);
+
+					const double f = (0.048 * pulse) / (d1 + 0.018)
+						+ (0.052 * pulse) / (d2 + 0.018)
+						+ (0.036 * pulse) / (d3 + 0.022);
+
+					if (f < 1.18) continue;
+					const double strength = std::clamp((f - 1.18) / 2.2, 0.0, 1.0);
+					const double dotR = 1.05 + strength * 2.15;
+					const int alpha = int(42 + strength * 213);
+					QColor coreCol = _skin.isLight ? _skin.fg : QColor(255, 255, 255);
+					QColor dc = (strength > 0.55)
+						? QColor(coreCol.red(), coreCol.green(), coreCol.blue(), alpha)
+						: QColor(
+							std::clamp((coreCol.red() * 2 + glow.red()) / 3, 0, 255),
+							std::clamp((coreCol.green() * 2 + glow.green()) / 3, 0, 255),
+							std::clamp((coreCol.blue() * 2 + glow.blue()) / 3, 0, 255),
+							alpha);
+					p.setBrush(dc);
+					p.drawEllipse(QPointF(fieldX + (gx + 0.5) * stepX, fieldY + (gy + 0.5) * stepY), dotR, dotR);
+				}
 			}
 		}
 		p.restore();
 
-		// 3. Time-aware Bold Editorial Typography ("Доброй ночи, это для тебя")
+		// Outer subtle frame / cyber HUD corner brackets
+		if (_skin.themeId == u"cyber_synth"_q) {
+			p.setPen(QPen(QColor(glow2.red(), glow2.green(), glow2.blue(), 145), 1.5));
+			const double cl = 14.0;
+			p.drawLine(QPointF(r.left() + 1, r.top() + cl), QPointF(r.left() + 1, r.top() + 1));
+			p.drawLine(QPointF(r.left() + 1, r.top() + 1), QPointF(r.left() + cl, r.top() + 1));
+			p.drawLine(QPointF(r.right() - cl, r.bottom() - 1), QPointF(r.right() - 1, r.bottom() - 1));
+			p.drawLine(QPointF(r.right() - 1, r.bottom() - cl), QPointF(r.right() - 1, r.bottom() - 1));
+		} else if (_skin.themeId == u"liquid_glass"_q || _skin.isLight) {
+			p.setBrush(Qt::NoBrush);
+			p.setPen(QPen(_skin.isLight ? QColor(0, 0, 0, 20) : QColor(255, 255, 255, 36), 1.0));
+			p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), rad, rad);
+		}
+
+		// 3. Time-aware Bold Editorial Typography
 		const int hr = QTime::currentTime().hour();
 		QString greet = u"Добрый вечер,"_q;
 		if (hr < 6) greet = u"Доброй ночи,"_q;
@@ -1078,23 +1734,24 @@ protected:
 		hf.setBold(true);
 		hf.setLetterSpacing(QFont::AbsoluteSpacing, -0.5);
 		p.setFont(hf);
-		p.setPen(Qt::white);
+		p.setPen(_skin.fg.isValid() ? _skin.fg : Qt::white);
 		p.drawText(QRectF(22, 16, r.width() * 0.58, 36), Qt::AlignLeft | Qt::AlignVCenter, greet);
 
 		const QString line2a = u"это для "_q;
 		const QString line2b = u"тебя"_q;
 		const int w2a = QFontMetrics(hf).horizontalAdvance(line2a);
-		p.setPen(Qt::white);
+		p.setPen(_skin.fg.isValid() ? _skin.fg : Qt::white);
 		p.drawText(QRectF(22, 50, w2a + 6, 36), Qt::AlignLeft | Qt::AlignVCenter, line2a);
-		p.setPen(QColor(0x90, 0x95, 0xa6));
+		p.setPen((_skin.themeId == u"cyber_synth"_q || _skin.themeId == u"vinyl_studio"_q || _skin.themeId == u"paper_minimal"_q)
+			? glow2
+			: (_skin.sub.isValid() ? _skin.sub : QColor(0x90, 0x95, 0xa6)));
 		p.drawText(QRectF(22 + w2a, 50, 220, 36), Qt::AlignLeft | Qt::AlignVCenter, line2b);
 
-		// Subtitle: current playing track or "Мой вкус · Моя волна"
 		auto sf = font();
 		sf.setPixelSize(12.5);
 		sf.setWeight(QFont::Medium);
 		p.setFont(sf);
-		p.setPen(QColor(0x94, 0x99, 0xab));
+		p.setPen(_skin.sub.isValid() ? _skin.sub : QColor(0x94, 0x99, 0xab));
 		const QString sub = _title.isEmpty()
 			? u"Мой вкус · персональная волна и живой поиск"_q
 			: (_playing ? u"Сейчас играет: %1 — %2"_q.arg(_artist, _title) : u"На паузе: %1 — %2"_q.arg(_artist, _title));
@@ -1110,19 +1767,24 @@ private:
 	SkinColors _skin;
 	QImage _cover;
 	QImage _blurredBackdrop;
+	QPixmap _vinylLabelCache;
 	QColor _ambient;
 	QString _title;
 	QString _artist;
 	QString _badge;
 	QColor _badgeColor;
 	std::array<float, 24> _smooth{};
+	std::array<float, 24> _peaks{};
 	float _audioEnergy = 0.0f;
+	float _bassPulse = 0.0f;
 	double _phase = 0.0;
+	double _vinylAngle = 0.0;
+	double _vinylSpeed = 0.0;
 	bool _playing = false;
 };
 
 // ============================================================================
-// Dot-Matrix Halftone Mosaic Vibe Card ("Для вас", "Открытия", "Новые имена", "По треку")
+// Theme-Adaptive Vibe Card (Halftone Dots / Sliding Vinyl Sleeve / Liquid Glass / Cyber HUD / Paper)
 // ============================================================================
 class VibeMosaicCard final : public QWidget {
 public:
@@ -1146,19 +1808,30 @@ public:
 		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 	}
 
+	void setSkin(const SkinColors &c) {
+		const bool needRebuild = (_skin.themeId != c.themeId || _skin.isLight != c.isLight);
+		_skin = c;
+		if (needRebuild) rebuildMosaic();
+		update();
+	}
+
 	void setSubtitle(const QString &s) {
 		if (_subtitle != s) { _subtitle = s; update(); }
 	}
 
 	void setMosaicImages(const std::vector<QImage> &imgs) {
 		_imgs = imgs;
-		rebuildDotMosaic();
+		rebuildMosaic();
 		update();
 	}
 
 	void stepAnimation() {
 		const float target = _hovered ? 1.0f : 0.0f;
 		const float next = _hoverT + (target - _hoverT) * 0.24f;
+		if (_hovered && _skin.hoverShimmer) {
+			_shimmerPhase += 0.075;
+			update();
+		}
 		if (std::abs(next - _hoverT) > 0.004f) {
 			_hoverT = next;
 			update();
@@ -1169,27 +1842,53 @@ public:
 	}
 
 protected:
-	void enterEvent(QEnterEvent *) override { _hovered = true; update(); }
+	void enterEvent(QEnterEvent *) override { _hovered = true; _shimmerPhase = 0.0; update(); }
 	void leaveEvent(QEvent *) override { _hovered = false; update(); }
 	void mousePressEvent(QMouseEvent *e) override {
 		if (e->button() == Qt::LeftButton && _onClick) _onClick();
 	}
 
 	void paintEvent(QPaintEvent *) override {
-		if (_mosaicCache.isNull()) rebuildDotMosaic();
+		if (_mosaicCache.isNull()) rebuildMosaic();
 
 		QPainter p(this);
 		p.setRenderHint(QPainter::Antialiasing, true);
 		p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
-		const QRectF artR(0, 2.0 - _hoverT * 2.0, width(), 98);
+		const bool isVinyl = (_skin.themeId == u"vinyl_studio"_q);
+		const bool isCyber = (_skin.themeId == u"cyber_synth"_q);
+		const bool isGlass = (_skin.themeId == u"liquid_glass"_q || _skin.themeId == u"aurora_mist"_q);
+		const double rad = isCyber ? std::min(7.0, double(_skin.radius)) : std::clamp(double(_skin.radius) - 2.0, 6.0, 18.0);
+
+		const double sleeveW = isVinyl ? (width() - 18.0 * _hoverT) : double(width());
+		const QRectF artR(0, 2.0 - _hoverT * 2.0, sleeveW, 98);
+
+		// Vinyl Studio special animation: spinning black vinyl disc slides smoothly out from the right of the sleeve!
+		if (isVinyl && _hoverT > 0.02f) {
+			const double dr = 42.0;
+			const QPointF dc(artR.right() - 12.0 + _hoverT * 10.0, artR.center().y());
+			p.save();
+			p.setPen(QPen(QColor(255, 235, 200, 45), 1.0));
+			p.setBrush(QColor(0x12, 0x10, 0x0f));
+			p.drawEllipse(dc, dr, dr);
+			p.setPen(QPen(QColor(255, 255, 255, 24), 0.7));
+			p.setBrush(Qt::NoBrush);
+			p.drawEllipse(dc, dr - 8.0, dr - 8.0);
+			p.drawEllipse(dc, dr - 16.0, dr - 16.0);
+			p.setPen(Qt::NoPen);
+			p.setBrush(_skin.accent);
+			p.drawEllipse(dc, 14.0, 14.0);
+			p.setBrush(_skin.bg);
+			p.drawEllipse(dc, 3.0, 3.0);
+			p.restore();
+		}
+
 		QPainterPath clip;
-		clip.addRoundedRect(artR, 12, 12);
+		clip.addRoundedRect(artR, rad, rad);
 		p.save();
 		p.setClipPath(clip);
-		p.fillRect(artR, QColor(0x0c, 0x0d, 0x12));
+		p.fillRect(artR, _skin.isLight ? QColor(0xe8, 0xea, 0xf0) : QColor(0x0c, 0x0d, 0x12));
 
-		// Subtle hover zoom on the pre-rendered dot-matrix halftone mosaic (zero per-frame dot loops!)
 		const double zoom = 1.0 + _hoverT * 0.06;
 		const QRectF drawR(
 			artR.center().x() - artR.width() * 0.5 * zoom,
@@ -1198,51 +1897,68 @@ protected:
 			artR.height() * zoom);
 		p.drawPixmap(drawR.toRect(), _mosaicCache);
 
-		// Subtle glass sheen & bottom scrim
+		// Glass specular sheen & bottom scrim
 		QLinearGradient scrim(artR.topLeft(), artR.bottomLeft());
-		scrim.setColorAt(0.0, QColor(255, 255, 255, int(10 + _hoverT * 18)));
-		scrim.setColorAt(0.6, Qt::transparent);
-		scrim.setColorAt(1.0, QColor(0, 0, 0, 125));
+		scrim.setColorAt(0.0, QColor(255, 255, 255, int((isGlass ? 36 : 12) + _hoverT * 22)));
+		scrim.setColorAt(0.55, Qt::transparent);
+		scrim.setColorAt(1.0, QColor(0, 0, 0, _skin.isLight ? 72 : 125));
 		p.fillRect(artR, scrim);
+
+		// Diagonal hover shimmer sweep across card!
+		if (_skin.hoverShimmer && _hoverT > 0.05f) {
+			const double sx = artR.left() - 50.0 + std::fmod(_shimmerPhase * 85.0, artR.width() + 120.0);
+			QLinearGradient sh(sx - 28, artR.top(), sx + 28, artR.bottom());
+			sh.setColorAt(0.0, Qt::transparent);
+			sh.setColorAt(0.5, QColor(255, 255, 255, int(48 * _hoverT)));
+			sh.setColorAt(1.0, Qt::transparent);
+			p.fillRect(artR, sh);
+		}
 		p.restore();
 
-		// Crisp luminous rim on hover
+		// Theme-specific card frame
 		p.setBrush(Qt::NoBrush);
-		p.setPen(QPen(QColor(255, 255, 255, int(20 + _hoverT * 75)), 1.0));
-		p.drawRoundedRect(artR.adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+		if (isCyber) {
+			QColor nc = _skin.accent; nc.setAlpha(int(65 + _hoverT * 175));
+			p.setPen(QPen(nc, 1.2));
+			p.drawRoundedRect(artR.adjusted(0.5, 0.5, -0.5, -0.5), rad, rad);
+		} else {
+			QColor rim = _skin.isLight ? QColor(0, 0, 0, int(18 + _hoverT * 34)) : QColor(255, 255, 255, int((isGlass ? 42 : 22) + _hoverT * 78));
+			p.setPen(QPen(rim, 1.0));
+			p.drawRoundedRect(artR.adjusted(0.5, 0.5, -0.5, -0.5), rad, rad);
+		}
 
-		// Smoothly fading white Play circle on hover
+		// Smoothly rising Play circle on hover
 		if (_hoverT > 0.04f) {
 			const double pr = 15.0;
 			const QPointF pc(artR.right() - 22.0, artR.bottom() - 22.0 + (1.0 - _hoverT) * 6.0);
+			const QColor pBg = (_skin.themeId == u"obsidian_dot"_q && !_skin.isLight) ? Qt::white : _skin.accent;
+			const QColor pFg = (ColorLum(pBg) > 0.55) ? QColor(0x07, 0x07, 0x09) : Qt::white;
 			p.setOpacity(_hoverT);
 			p.setPen(Qt::NoPen);
-			p.setBrush(Qt::white);
+			p.setBrush(pBg);
 			p.drawEllipse(pc, pr, pr);
-			DrawGlyph(p, Glyph::Play, QRectF(pc.x() - 9, pc.y() - 9, 18, 18), QColor(0x07, 0x07, 0x09));
+			DrawGlyph(p, Glyph::Play, QRectF(pc.x() - 9, pc.y() - 9, 18, 18), pFg);
 			p.setOpacity(1.0);
 		}
 
-		// Title + Artist preview subtitle
 		auto tf = font();
 		tf.setPixelSize(13.5);
 		tf.setBold(true);
 		p.setFont(tf);
-		p.setPen(Qt::white);
+		p.setPen(_skin.fg.isValid() ? _skin.fg : Qt::white);
 		p.drawText(QRectF(2, 106, width() - 4, 19), Qt::AlignLeft | Qt::AlignVCenter,
 			QFontMetrics(tf).elidedText(_title, Qt::ElideRight, width() - 4));
 
 		auto sf = font();
 		sf.setPixelSize(11);
 		p.setFont(sf);
-		p.setPen(QColor(0x88, 0x8d, 0x9c));
+		p.setPen(_skin.sub.isValid() ? _skin.sub : QColor(0x88, 0x8d, 0x9c));
 		p.drawText(QRectF(2, 126, width() - 4, 18), Qt::AlignLeft | Qt::AlignVCenter,
 			QFontMetrics(sf).elidedText(_subtitle, Qt::ElideRight, width() - 4));
 	}
 
 private:
-	void rebuildDotMosaic() {
-		// Pre-render Nothing/Dotify 3-strip LED halftone dot-matrix mosaic ONCE -> 60 FPS hover!
+	void rebuildMosaic() {
 		constexpr int W = 216;
 		constexpr int H = 104;
 		QImage src(W, H, QImage::Format_RGB32);
@@ -1260,7 +1976,6 @@ private:
 				g.setColorAt(0.55, cols[i].darker(145));
 				g.setColorAt(1.0, QColor(0x10, 0x11, 0x16));
 				sp.fillRect(sr, g);
-				// Add a luminous soft orb so even default mosaics look rich & organic
 				QRadialGradient orb(sr.center() + QPoint((i - 1) * 8, (i % 2 ? -10 : 12)), sr.width() * 0.85);
 				orb.setColorAt(0.0, cols[i].lighter(165));
 				orb.setColorAt(1.0, Qt::transparent);
@@ -1268,6 +1983,23 @@ private:
 			}
 		}
 		sp.end();
+
+		// Obsidian Dot uses signature LED halftone dots; other themes render full-bleed stylized art!
+		if (_skin.themeId != u"obsidian_dot"_q && !_skin.themeId.isEmpty()) {
+			QImage out = src.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+			QPainter dp(&out);
+			if (_skin.themeId == u"cyber_synth"_q) {
+				dp.setPen(QColor(0, 0, 0, 55));
+				for (int y = 0; y < H; y += 3) dp.drawLine(0, y, W, y);
+			} else if (_skin.themeId == u"vinyl_studio"_q) {
+				QRadialGradient vig(QPointF(W * 0.5, H * 0.5), W * 0.65);
+				vig.setColorAt(0.4, Qt::transparent);
+				vig.setColorAt(1.0, QColor(20, 12, 6, 130));
+				dp.fillRect(out.rect(), vig);
+			}
+			_mosaicCache = QPixmap::fromImage(out);
+			return;
+		}
 
 		QImage out(W, H, QImage::Format_ARGB32_Premultiplied);
 		out.fill(QColor(0x09, 0x09, 0x0d));
@@ -1288,6 +2020,7 @@ private:
 		_mosaicCache = QPixmap::fromImage(out);
 	}
 
+	SkinColors _skin;
 	QString _title;
 	QString _subtitle;
 	QColor _c1, _c2, _c3;
@@ -1296,10 +2029,11 @@ private:
 	QPixmap _mosaicCache;
 	bool _hovered = false;
 	float _hoverT = 0.0f;
+	double _shimmerPhase = 0.0;
 };
 
 // ============================================================================
-// Floating Frosted-Glass Bottom Player Dock (Real Pre-Blurred Cover Backdrop!)
+// Theme-Adaptive Floating Bottom Player Dock (Glass / Vinyl Console / Cyber Neon / Paper)
 // ============================================================================
 class GlassDockBar final : public QWidget {
 public:
@@ -1307,10 +2041,20 @@ public:
 		setFixedHeight(72);
 	}
 
+	void setSkin(const SkinColors &c) { _skin = c; update(); }
+
 	void setBackdrop(const QImage &blurred, const QColor &tint) {
 		_blurred = blurred;
 		_tint = tint;
 		update();
+	}
+
+	void stepFx(double phase, float bass) {
+		_phase = phase;
+		_bass = _bass * 0.75f + bass * 0.25f;
+		if ((_skin.beatPulse && _bass > 0.03f) || _skin.themeId == u"cyber_synth"_q || _skin.hoverShimmer) {
+			update();
+		}
 	}
 
 protected:
@@ -1319,40 +2063,259 @@ protected:
 		p.setRenderHint(QPainter::Antialiasing, true);
 		p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 		const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+		const double rad = (_skin.themeId == u"cyber_synth"_q) ? std::min(10.0, double(_skin.radius)) : std::clamp(double(_skin.radius) + 4.0, 8.0, 24.0);
+		const double glowScale = _skin.glowPct / 100.0;
+		const double blurOp = (_skin.blurPct / 100.0) * (_skin.isLight ? 0.16 : 0.42);
+		const QColor activeTint = (_skin.dynamicCoverColor && _tint.isValid()) ? _tint : _skin.accent;
 
 		QPainterPath path;
-		path.addRoundedRect(r, 18, 18);
+		path.addRoundedRect(r, rad, rad);
 		p.save();
 		p.setClipPath(path);
-		p.fillRect(r, QColor(0x11, 0x12, 0x18, 240));
-		if (!_blurred.isNull()) {
-			p.setOpacity(0.36);
+		p.fillRect(r, _skin.dockBg.isValid() ? _skin.dockBg : QColor(0x11, 0x12, 0x18, 240));
+
+		if (!_blurred.isNull() && blurOp > 0.01) {
+			p.setOpacity(blurOp);
 			p.drawImage(r, _blurred);
 			p.setOpacity(1.0);
 		}
-		if (_tint.isValid()) {
+		if (activeTint.isValid() && glowScale > 0.01) {
+			const int alpha = int((( _skin.isLight ? 24 : 46 ) + (_skin.beatPulse ? _bass * 48.0 : 0.0)) * glowScale);
 			QLinearGradient g(r.topLeft(), r.topRight());
-			QColor t = _tint; t.setAlpha(42);
+			QColor t = activeTint; t.setAlpha(std::min(130, alpha));
+			QColor mid = _skin.dockBg.isValid() ? _skin.dockBg : QColor(14, 15, 22, 185);
+			mid.setAlpha(_skin.isLight ? 195 : 170);
 			g.setColorAt(0.0, t);
-			g.setColorAt(0.45, QColor(14, 15, 22, 175));
-			g.setColorAt(1.0, QColor(14, 15, 22, 205));
+			g.setColorAt(0.45, mid);
+			g.setColorAt(1.0, mid);
 			p.fillRect(r, g);
 		}
-		// Frosted glass top specular highlight
-		QLinearGradient shine(r.topLeft(), QPointF(r.left(), r.top() + 26));
-		shine.setColorAt(0.0, QColor(255, 255, 255, 22));
-		shine.setColorAt(1.0, Qt::transparent);
-		p.fillRect(QRectF(r.left(), r.top(), r.width(), 26), shine);
+		// Top specular glass highlight
+		if (!_skin.isLight) {
+			QLinearGradient shine(r.topLeft(), QPointF(r.left(), r.top() + 26));
+			shine.setColorAt(0.0, QColor(255, 255, 255, _skin.themeId == u"liquid_glass"_q ? 44 : 22));
+			shine.setColorAt(1.0, Qt::transparent);
+			p.fillRect(QRectF(r.left(), r.top(), r.width(), 26), shine);
+		}
+		// Cyber / Shimmer travelling highlight pulse along top rim
+		if (_skin.themeId == u"cyber_synth"_q || (_skin.hoverShimmer && _skin.themeId == u"liquid_glass"_q)) {
+			const double sx = r.left() + std::fmod(_phase * 48.0, r.width() + 180.0) - 90.0;
+			QLinearGradient lg(sx - 70, r.top(), sx + 70, r.top());
+			QColor sc = (_skin.themeId == u"cyber_synth"_q) ? _skin.accent : QColor(255, 255, 255);
+			sc.setAlpha(_skin.themeId == u"cyber_synth"_q ? 170 : 75);
+			lg.setColorAt(0.0, Qt::transparent);
+			lg.setColorAt(0.5, sc);
+			lg.setColorAt(1.0, Qt::transparent);
+			p.setPen(QPen(QBrush(lg), 1.6));
+			p.drawLine(QPointF(r.left() + rad, r.top() + 0.8), QPointF(r.right() - rad, r.top() + 0.8));
+		}
 		p.restore();
 
 		p.setBrush(Qt::NoBrush);
-		p.setPen(QPen(QColor(255, 255, 255, 26), 1.0));
-		p.drawRoundedRect(r, 18, 18);
+		QColor borderCol = (_skin.themeId == u"cyber_synth"_q)
+			? QColor(_skin.accent.red(), _skin.accent.green(), _skin.accent.blue(), int(95 + (_skin.beatPulse ? _bass * 110 : 0)))
+			: (_skin.isLight ? QColor(0, 0, 0, 26) : QColor(255, 255, 255, int((_skin.themeId == u"liquid_glass"_q ? 48 : 26) + (_skin.beatPulse ? _bass * 45 : 0))));
+		p.setPen(QPen(borderCol, 1.0));
+		p.drawRoundedRect(r, rad, rad);
 	}
 
 private:
+	SkinColors _skin;
 	QImage _blurred;
 	QColor _tint;
+	double _phase = 0.0;
+	float _bass = 0.0f;
+};
+
+// ============================================================================
+// Miniature Interactive Theme Preview Card (for Appearance & Customization Tab)
+// ============================================================================
+class ThemePreviewCard final : public QPushButton {
+public:
+	ThemePreviewCard(const QString &themeId, const QString &name, const QString &desc, QWidget *parent = nullptr)
+	: QPushButton(parent)
+	, _themeId(themeId)
+	, _name(name)
+	, _desc(desc) {
+		setCheckable(true);
+		setCursor(Qt::PointingHandCursor);
+		setFixedHeight(112);
+		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		setStyleSheet(u"QPushButton { background: transparent; border: none; }"_q);
+	}
+
+	[[nodiscard]] QString themeId() const { return _themeId; }
+
+protected:
+	void enterEvent(QEnterEvent *) override { _hovered = true; update(); }
+	void leaveEvent(QEvent *) override { _hovered = false; update(); }
+
+	void paintEvent(QPaintEvent *) override {
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		const SkinColors pal = BaseThemePalette(_themeId);
+		const QRectF r = QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5);
+		const bool sel = isChecked();
+		const double rad = (_themeId == u"cyber_synth"_q) ? 8.0 : 13.0;
+
+		QPainterPath clip;
+		clip.addRoundedRect(r, rad, rad);
+		p.save();
+		p.setClipPath(clip);
+		p.fillRect(r, pal.bg);
+
+		// Miniature theme-signature artwork in upper 66px
+		const QRectF art(r.left(), r.top(), r.width(), 64);
+		if (_themeId == u"obsidian_dot"_q) {
+			p.setPen(Qt::NoPen);
+			for (int gy = 0; gy < 7; ++gy) {
+				for (int gx = 0; gx < 14; ++gx) {
+					const double dx = (gx - 9.5) / 4.2;
+					const double dy = (gy - 3.0) / 2.6;
+					const double d = dx * dx + dy * dy;
+					if (d > 1.5) continue;
+					const double s = std::clamp(1.2 - d * 0.65, 0.2, 1.0);
+					p.setBrush(QColor(255, 255, 255, int(60 + s * 190)));
+					p.drawEllipse(QPointF(art.left() + 14 + gx * 12, art.top() + 10 + gy * 7.5), 1.0 + s * 1.5, 1.0 + s * 1.5);
+				}
+			}
+		} else if (_themeId == u"liquid_glass"_q || _themeId == u"aurora_mist"_q) {
+			QRadialGradient g1(QPointF(art.left() + art.width() * 0.3, art.top() + 26), 65);
+			g1.setColorAt(0.0, QColor(pal.accent.red(), pal.accent.green(), pal.accent.blue(), 155));
+			g1.setColorAt(1.0, Qt::transparent);
+			p.fillRect(art, g1);
+			QRadialGradient g2(QPointF(art.left() + art.width() * 0.78, art.top() + 34), 60);
+			g2.setColorAt(0.0, QColor(pal.accent2.red(), pal.accent2.green(), pal.accent2.blue(), 150));
+			g2.setColorAt(1.0, Qt::transparent);
+			p.fillRect(art, g2);
+			// Frosted glass mini card inside
+			p.setBrush(QColor(255, 255, 255, 26));
+			p.setPen(QPen(QColor(255, 255, 255, 75), 0.9));
+			p.drawRoundedRect(QRectF(art.left() + 12, art.top() + 14, art.width() - 24, 34), 9, 9);
+		} else if (_themeId == u"vinyl_studio"_q) {
+			const QPointF vc(art.right() - 36, art.top() + 33);
+			p.setBrush(QColor(0x16, 0x13, 0x11));
+			p.setPen(QPen(QColor(245, 158, 11, 130), 1.0));
+			p.drawEllipse(vc, 22, 22);
+			p.setPen(QPen(QColor(255, 255, 255, 32), 0.7));
+			p.drawEllipse(vc, 15, 15);
+			p.setPen(Qt::NoPen);
+			p.setBrush(pal.accent);
+			p.drawEllipse(vc, 8, 8);
+			p.setBrush(pal.bg);
+			p.drawEllipse(vc, 2.2, 2.2);
+		} else if (_themeId == u"cyber_synth"_q) {
+			p.setPen(QPen(QColor(pal.accent.red(), pal.accent.green(), pal.accent.blue(), 75), 0.7));
+			for (int i = 0; i < 5; ++i) p.drawLine(QPointF(art.left(), art.top() + 38 + i * 6), QPointF(art.right(), art.top() + 38 + i * 6));
+			p.setPen(Qt::NoPen);
+			for (int b = 0; b < 10; ++b) {
+				const double bh = 8.0 + ((b * 7 + 3) % 19);
+				p.setBrush(MixColor(pal.accent, pal.accent2, double(b) / 9.0));
+				p.drawRoundedRect(QRectF(art.right() - 88 + b * 7.5, 48 - bh, 4.5, bh), 1.5, 1.5);
+			}
+		} else if (_themeId == u"paper_minimal"_q) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(0, 0, 0, 20));
+			for (int y = 10; y < 58; y += 12) for (int x = 12; x < int(art.width()) - 8; x += 12) p.drawEllipse(QPointF(x, y), 0.9, 0.9);
+			p.setPen(QPen(pal.accent, 2.0));
+			p.setBrush(Qt::NoBrush);
+			p.drawEllipse(QPointF(art.right() - 34, art.top() + 32), 16, 16);
+		}
+
+		// Footer label band
+		p.fillRect(QRectF(r.left(), r.top() + 64, r.width(), r.height() - 64),
+			pal.isLight ? QColor(255, 255, 255, 235) : QColor(0, 0, 0, 95));
+		auto tf = font(); tf.setPixelSize(12.5); tf.setBold(true);
+		p.setFont(tf);
+		p.setPen(pal.fg);
+		p.drawText(QRectF(r.left() + 10, r.top() + 68, r.width() - 28, 18), Qt::AlignLeft | Qt::AlignVCenter, _name);
+
+		auto sf = font(); sf.setPixelSize(10);
+		p.setFont(sf);
+		p.setPen(pal.sub);
+		p.drawText(QRectF(r.left() + 10, r.top() + 86, r.width() - 18, 16), Qt::AlignLeft | Qt::AlignVCenter,
+			QFontMetrics(sf).elidedText(_desc, Qt::ElideRight, int(r.width() - 18)));
+
+		if (sel) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(pal.accent);
+			p.drawEllipse(QPointF(r.right() - 15, r.top() + 15), 7.5, 7.5);
+			p.setPen(QPen((ColorLum(pal.accent) > 0.55) ? QColor(0x07, 0x07, 0x09) : Qt::white, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+			p.drawLine(QPointF(r.right() - 18.2, r.top() + 15.0), QPointF(r.right() - 15.8, r.top() + 17.5));
+			p.drawLine(QPointF(r.right() - 15.8, r.top() + 17.5), QPointF(r.right() - 11.8, r.top() + 12.6));
+		}
+		p.restore();
+
+		p.setBrush(Qt::NoBrush);
+		QColor br = sel ? pal.accent : (_hovered ? pal.fg : pal.border);
+		if (!sel) br.setAlpha(_hovered ? 120 : 85);
+		p.setPen(QPen(br, sel ? 2.0 : 1.0));
+		p.drawRoundedRect(r, rad, rad);
+	}
+
+private:
+	QString _themeId;
+	QString _name;
+	QString _desc;
+	bool _hovered = false;
+};
+
+// ============================================================================
+// Live Preview of Telegram's Top Player Bar (uses exact same PaintTopBarVisualization!)
+// ============================================================================
+class TopBarPreviewWidget final : public QWidget {
+public:
+	explicit TopBarPreviewWidget(QWidget *parent = nullptr) : QWidget(parent) {
+		setFixedHeight(40);
+		_demoSpec.fill(0.25f);
+	}
+
+	void setLiveData(double phase, const std::array<float, 24> &spec, bool hasRealAudio, const QColor &coverAccent) {
+		_phase = phase;
+		_coverAccent = coverAccent;
+		if (hasRealAudio) {
+			_demoSpec = spec;
+		} else {
+			for (int i = 0; i < 24; ++i) {
+				_demoSpec[i] = float(0.22 + 0.55 * (0.5 + 0.5 * std::sin(phase * 1.6 + i * 0.48))
+					* (0.65 + 0.35 * std::cos(phase * 0.9 - i * 0.22)));
+			}
+		}
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		const QRect r = rect();
+		QPainterPath clip;
+		clip.addRoundedRect(QRectF(r), 10, 10);
+		p.setClipPath(clip);
+		const double prog = 0.25 + 0.50 * (0.5 + 0.5 * std::sin(_phase * 0.18));
+		const SkinColors c = ResolveSkinColors(Current().theme, _coverAccent);
+		PaintTopBarVisualization(p, r, prog, true, false, _phase, _demoSpec, c.rail, _coverAccent);
+
+		// Mock Telegram top-bar transport + title so user sees exact real-world legibility!
+		const QColor fg = c.isLight ? QColor(0x11, 0x13, 0x1a) : Qt::white;
+		DrawGlyph(p, Glyph::Prev, QRectF(10, 10, 18, 18), fg);
+		DrawGlyph(p, Glyph::Pause, QRectF(32, 10, 18, 18), fg);
+		DrawGlyph(p, Glyph::Next, QRectF(54, 10, 18, 18), fg);
+		auto f = font(); f.setPixelSize(12); f.setBold(true);
+		p.setFont(f);
+		p.setPen(fg);
+		p.drawText(QRectF(82, 0, width() - 150, height() - 3), Qt::AlignLeft | Qt::AlignVCenter,
+			u"ONDA ANDAR – one way ticket  [SC]"_q);
+		f.setBold(false); f.setPixelSize(11);
+		p.setFont(f);
+		p.setPen(c.sub);
+		p.drawText(QRectF(width() - 62, 0, 50, height() - 3), Qt::AlignRight | Qt::AlignVCenter, u"01:12"_q);
+	}
+
+private:
+	double _phase = 0.0;
+	QColor _coverAccent;
+	std::array<float, 24> _demoSpec{};
 };
 
 struct TelegramTrackRef {
@@ -1409,6 +2372,17 @@ private:
 };
 
 // ============================================================================
+// Bidirectional Bridge State (Telegram Top Bar <-> xogram Music Hub)
+// ============================================================================
+ExternalPlaybackState gExternalPlayback;
+rpl::event_stream<> gExternalUpdates;
+rpl::event_stream<> gThemeUpdates;
+
+void NotifyThemeSettingsChanged() {
+	gThemeUpdates.fire({});
+}
+
+// ============================================================================
 // Dotify-Grade In-Telegram xogram Music Hub
 // ============================================================================
 class MusicHubWidget final : public Ui::RpWidget {
@@ -1443,15 +2417,15 @@ public:
 		wrap->setContentsMargins(0, 0, 0, 0);
 		wrap->setSpacing(0);
 
-		auto *root = new QFrame(this);
-		root->setObjectName(u"RootCanvas"_q);
-		wrap->addWidget(root);
+		_rootCanvas = new RootBackdropCanvas(this);
+		auto *root = _rootCanvas;
+		wrap->addWidget(_rootCanvas);
 
 		auto *rootLay = new QHBoxLayout(root);
 		rootLay->setContentsMargins(0, 0, 0, 0);
 		rootLay->setSpacing(0);
 
-		// --- ULTRA-SLIM 58px LEFT VECTOR RAIL (Zero redundant search icon!) ---
+		// --- ULTRA-SLIM 58px LEFT VECTOR RAIL ---
 		auto *rail = new QFrame(root);
 		rail->setObjectName(u"LeftRail"_q);
 		rail->setFixedWidth(58);
@@ -1474,8 +2448,9 @@ public:
 			{ Glyph::Home, u"Главная · Для тебя"_q, 0 },
 			{ Glyph::Artist, u"Артист"_q, 1 },
 			{ Glyph::Library, u"Плейлисты и перенос"_q, 2 },
-			{ Glyph::Eq, u"Эквалайзер и эффекты"_q, 3 },
-			{ Glyph::Settings, u"Источники, прокси и аккаунты"_q, 4 },
+			{ Glyph::Theme, u"Внешний вид · Темы и Анимации"_q, 3 },
+			{ Glyph::Eq, u"Эквалайзер и эффекты"_q, 4 },
+			{ Glyph::Settings, u"Источники, прокси и аккаунты"_q, 5 },
 		};
 		for (int i = 0; i < int(railItems.size()); ++i) {
 			if (i == 3) rl->addStretch(1);
@@ -1545,6 +2520,7 @@ public:
 		_stack->addWidget(buildMainTab());
 		_stack->addWidget(buildArtistTab());
 		_stack->addWidget(buildPlaylistsTab());
+		_stack->addWidget(buildAppearanceTab());
 		_stack->addWidget(buildEqTab());
 		_stack->addWidget(buildServicesTab());
 		stageWrap->addWidget(_stack, 1);
@@ -1717,6 +2693,23 @@ public:
 			}
 		}, _lifetime);
 
+		// Subscribe live to xogram/Telegram theme changes (for optional theme sync & top bar!)
+		rpl::merge(
+			style::PaletteChanged(),
+			Xogram::Appearance::Changes()
+		) | rpl::on_next([=] {
+			applySkin();
+			NotifyThemeSettingsChanged();
+		}, _lifetime);
+
+		// Live sync Telegram's top-bar volume & mute slider with external xogram Music playback!
+		Core::App().settings().songVolumeChanges(
+		) | rpl::on_next([=] {
+			if (_localAudio) {
+				_localAudio->setVolume(Core::App().settings().songVolume());
+			}
+		}, _lifetime);
+
 		// Adaptive timer: 30ms (~33 FPS smooth animations) when visible, 250ms in background (0% UI cost!)
 		_tickTimer.setInterval(30);
 		connect(&_tickTimer, &QTimer::timeout, this, [=] { onTick(); });
@@ -1742,6 +2735,10 @@ public:
 	~MusicHubWidget() override {
 		_tickTimer.stop();
 		_localAudio.reset();
+		if (gExternalPlayback.active) {
+			gExternalPlayback = ExternalPlaybackState{};
+			gExternalUpdates.fire({});
+		}
 		if (_ytDlpProc) {
 			_ytDlpProc->kill();
 			_ytDlpProc->deleteLater();
@@ -1785,6 +2782,56 @@ public:
 		switchTab(tab);
 	}
 
+	void controlTogglePlayPause() {
+		togglePlayPause();
+	}
+
+	void controlNext() {
+		playNext();
+	}
+
+	void controlPrevious() {
+		playPrevious();
+	}
+
+	void controlSeekFraction(double frac) {
+		if (_mode == Mode::LocalEq && !_currentLocalTrack.localPath.isEmpty() && _totalDurSec > 0.5) {
+			const double targetSec = std::clamp(frac, 0.0, 0.995) * _totalDurSec;
+			_currentPosSec = targetSec;
+			if (_posLbl) _posLbl->setText(FormatSec(int(std::floor(targetSec))));
+			if (_seekBar) _seekBar->setProgress(frac);
+			startLocalTrack(_currentLocalTrack, targetSec);
+		}
+	}
+
+	void controlStopAndClose() {
+		++_playGen;
+		++_streamGen;
+		_localAudio.reset();
+		_localPlaying = false;
+		_waveActive = false;
+		_waveManager = WaveQueueManager{};
+		_currentLocalTrack = MusicTrack{};
+		_totalDurSec = 0.0;
+		_currentPosSec = 0.0;
+		clearDockLoading(false);
+		updateDockNowPlaying(QString(), QString(), false);
+		_mode = Mode::TelegramLive;
+		publishExternalPlayback(true);
+	}
+
+	// Zero-overhead 30 FPS live audio spectrum sampler for Telegram's top bar even when minimized!
+	void refreshLiveExternalSnapshot(ExternalPlaybackState &st) const {
+		if (!st.active || !_localPlaying || _mode != Mode::LocalEq) return;
+		const double elapsed = _playClock.elapsed() / 1000.0;
+		st.positionSec = std::min(_totalDurSec > 0.2 ? _totalDurSec : 1e9,
+			_startOffsetSec + elapsed * Current().eq.speedRatio);
+		if (!_spectrum.empty()) {
+			const int idx = std::clamp(int(elapsed * 15.0), 0, int(_spectrum.size()) - 1);
+			st.spectrum = _spectrum[idx];
+		}
+	}
+
 private:
 	enum class Mode { TelegramLive, LocalEq };
 
@@ -1824,33 +2871,108 @@ private:
 	}
 
 	void applySkin() {
-		const auto colors = ResolveSkinColors(Current().eq.playerSkin);
+		const QColor coverAmb = _hero ? _hero->ambientColor() : QColor();
+		const auto colors = ResolveSkinColors(Current().theme, coverAmb);
 		setStyleSheet(HubStyleSheet(colors));
+		if (_rootCanvas) {
+			_rootCanvas->setSkin(colors);
+			_rootCanvas->setCoverAmbient(coverAmb);
+		}
 		if (_hero) _hero->setSkin(colors);
+		if (_dockBar) _dockBar->setSkin(colors);
 		if (_seekBar) _seekBar->setSkin(colors);
 		if (_trackDelegate) _trackDelegate->setSkin(colors);
+		for (auto *b : _animButtons) b->setSkin(colors);
+		for (auto *c : _vibeCards) c->setSkin(colors);
+		if (_dockCoverLbl) {
+			const QString bg = colors.isLight ? u"rgba(0,0,0,0.06)"_q : u"rgba(255,255,255,0.08)"_q;
+			_dockCoverLbl->setStyleSheet(
+				u"font-size: 18px; font-weight: 700; background: %1; border-radius: 10px; color: %2;"_q
+					.arg(bg, colors.fg.name()));
+		}
+		if (_dockTitleLbl && !_dockLoading) {
+			_dockTitleLbl->setStyleSheet(
+				u"font-size: 13px; font-weight: 700; color: %1;"_q.arg(colors.fg.name()));
+		}
+		if (_dockQualityLbl) {
+			const QColor acc = (colors.themeId == u"obsidian_dot"_q && !colors.isLight)
+				? colors.accent2
+				: colors.accent;
+			const QColor textCol = colors.isLight ? acc.darker(135) : acc.lighter(135);
+			_dockQualityLbl->setStyleSheet(
+				u"font-size: 9.5px; font-weight: 700; color: %1; background: rgba(%2,%3,%4,0.16); "
+				"border: 1px solid rgba(%2,%3,%4,0.28); padding: 0px 7px; border-radius: 9px;"_q
+					.arg(textCol.name()).arg(acc.red()).arg(acc.green()).arg(acc.blue()));
+		}
 		if (_trackList) _trackList->viewport()->update();
 		if (_artistTracksList) _artistTracksList->viewport()->update();
 		if (_plTracksList) _plTracksList->viewport()->update();
+		if (_topBarPreview) _topBarPreview->update();
+		syncAppearanceUi();
+		updateSidebarQueueInfo();
+	}
+
+	void publishExternalPlayback(bool emitSignal) {
+		ExternalPlaybackState st;
+		const bool loadingExternal = _dockLoading && (_dockLoadingBadge != u"TG"_q);
+		const bool hasLocal = (_mode == Mode::LocalEq) && (_localPlaying || !_currentLocalTrack.localPath.isEmpty());
+		st.active = loadingExternal || hasLocal;
+		if (st.active) {
+			st.loading = loadingExternal;
+			st.playing = _localPlaying && !loadingExternal;
+			st.title = _currentLocalTrack.title;
+			st.artist = _currentLocalTrack.artist;
+			st.loadingText = _dockLoadingSub;
+			st.sourceBadge = loadingExternal ? _dockLoadingBadge : SourceBadge(_currentLocalTrack.source);
+			st.qualityLabel = _lastShownQuality;
+			st.positionSec = _currentPosSec;
+			st.durationSec = _totalDurSec;
+			st.accentColor = _hero ? _hero->ambientColor() : SourceColor(_currentLocalTrack.source);
+			if (_localPlaying && !_spectrum.empty()) {
+				const double elapsed = _playClock.elapsed() / 1000.0;
+				const int idx = std::clamp(int(elapsed * 15.0), 0, int(_spectrum.size()) - 1);
+				st.spectrum = _spectrum[idx];
+			}
+		}
+		const bool changed = (gExternalPlayback.active != st.active)
+			|| (gExternalPlayback.playing != st.playing)
+			|| (gExternalPlayback.loading != st.loading)
+			|| (gExternalPlayback.title != st.title)
+			|| (gExternalPlayback.artist != st.artist)
+			|| (gExternalPlayback.loadingText != st.loadingText)
+			|| (gExternalPlayback.sourceBadge != st.sourceBadge)
+			|| (gExternalPlayback.accentColor != st.accentColor)
+			|| (std::abs(gExternalPlayback.durationSec - st.durationSec) > 0.25);
+		gExternalPlayback = std::move(st);
+		if (emitSignal || changed) {
+			_extSyncClock.restart();
+			gExternalUpdates.fire({});
+		}
 	}
 
 	void updateSidebarQueueInfo() {
 		if (!_bgStatusLbl) return;
+		const auto colors = ResolveSkinColors(Current().theme, _hero ? _hero->ambientColor() : QColor());
 		if (_dockLoading) {
 			_bgStatusLbl->setText(u"◌ Загрузка…"_q);
-			_bgStatusLbl->setStyleSheet(u"font-size: 11px; color: #a5b4fc; font-weight: 600; padding: 4px 10px; background: rgba(99,102,241,0.16); border-radius: 11px;"_q);
+			const QColor acc = colors.isLight ? colors.accent.darker(125) : QColor(0xa5, 0xb4, 0xfc);
+			_bgStatusLbl->setStyleSheet(
+				u"font-size: 11px; color: %1; font-weight: 600; padding: 4px 10px; background: rgba(99,102,241,0.16); border-radius: 11px;"_q
+					.arg(acc.name()));
 			return;
 		}
 		const bool playing = (_mode == Mode::TelegramLive) ? _tgPlaying : _localPlaying;
+		const QString okCol = colors.isLight ? u"#15803d"_q : u"#4ade80"_q;
+		const QString idleBg = colors.isLight ? u"rgba(0,0,0,0.06)"_q : u"rgba(255,255,255,0.05)"_q;
 		if (_waveManager.isRadioActive()) {
 			_bgStatusLbl->setText(u"● Волна · %1 в очереди"_q.arg(_waveManager.upcomingCount()));
-			_bgStatusLbl->setStyleSheet(u"font-size: 11px; color: #4ade80; font-weight: 600; padding: 4px 10px; background: rgba(74,222,128,0.12); border-radius: 11px;"_q);
+			_bgStatusLbl->setStyleSheet(u"font-size: 11px; color: %1; font-weight: 600; padding: 4px 10px; background: rgba(74,222,128,0.14); border-radius: 11px;"_q.arg(okCol));
 		} else if (playing) {
 			_bgStatusLbl->setText(u"● Играет в фоне"_q);
-			_bgStatusLbl->setStyleSheet(u"font-size: 11px; color: #4ade80; font-weight: 600; padding: 4px 10px; background: rgba(74,222,128,0.12); border-radius: 11px;"_q);
+			_bgStatusLbl->setStyleSheet(u"font-size: 11px; color: %1; font-weight: 600; padding: 4px 10px; background: rgba(74,222,128,0.14); border-radius: 11px;"_q.arg(okCol));
 		} else {
 			_bgStatusLbl->setText(u"○ Готов · фон"_q);
-			_bgStatusLbl->setStyleSheet(u"font-size: 11px; color: #8a8f9e; padding: 4px 10px; background: rgba(255,255,255,0.05); border-radius: 11px;"_q);
+			_bgStatusLbl->setStyleSheet(u"font-size: 11px; color: %1; padding: 4px 10px; background: %2; border-radius: 11px;"_q.arg(colors.sub.name(), idleBg));
 		}
 	}
 
@@ -1863,8 +2985,11 @@ private:
 		}
 		_dockLoading = true;
 		_dockLoadingSub = subtitle;
+		_dockLoadingBadge = badge;
+		const auto colors = ResolveSkinColors(Current().theme, _hero ? _hero->ambientColor() : QColor());
+		const QColor loadCol = colors.isLight ? colors.accent.darker(120) : QColor(0xc7, 0xd2, 0xfe);
 		if (_dockTitleLbl) {
-			_dockTitleLbl->setStyleSheet(u"font-size: 13px; font-weight: 700; color: #c7d2fe;"_q);
+			_dockTitleLbl->setStyleSheet(u"font-size: 13px; font-weight: 700; color: %1;"_q.arg(loadCol.name()));
 			_dockTitleLbl->setText(u"Загрузка"_q + QString(std::clamp(_dockLoadingDots, 1, 3), QLatin1Char('.')));
 			_dockTitleLbl->setToolTip(subtitle.isEmpty() ? u"Загрузка..."_q : (u"Загрузка: "_q + subtitle));
 		}
@@ -1875,6 +3000,7 @@ private:
 		}
 		setQualityBadge(badge);
 		updateSidebarQueueInfo();
+		publishExternalPlayback(true);
 	}
 
 	void updateDockLoadingFrame() {
@@ -1890,8 +3016,10 @@ private:
 		_dockLoading = false;
 		_loadingPrevTgDoc = nullptr;
 		_dockLoadingSub.clear();
+		_dockLoadingBadge.clear();
+		const auto colors = ResolveSkinColors(Current().theme, _hero ? _hero->ambientColor() : QColor());
 		if (_dockTitleLbl) {
-			_dockTitleLbl->setStyleSheet(u"font-size: 13px; font-weight: 700; color: #ffffff;"_q);
+			_dockTitleLbl->setStyleSheet(u"font-size: 13px; font-weight: 700; color: %1;"_q.arg(colors.fg.name()));
 		}
 		if (restorePrevious) {
 			setQualityBadge(_lastShownQuality);
@@ -1899,6 +3027,7 @@ private:
 		} else {
 			updateSidebarQueueInfo();
 		}
+		publishExternalPlayback(true);
 	}
 
 	void updateDockNowPlaying(const QString &title, const QString &artist, bool playing) {
@@ -1909,8 +3038,9 @@ private:
 			setPlayIcon(playing);
 			return;
 		}
+		const auto colors = ResolveSkinColors(Current().theme, _hero ? _hero->ambientColor() : QColor());
 		if (_dockTitleLbl) {
-			_dockTitleLbl->setStyleSheet(u"font-size: 13px; font-weight: 700; color: #ffffff;"_q);
+			_dockTitleLbl->setStyleSheet(u"font-size: 13px; font-weight: 700; color: %1;"_q.arg(colors.fg.name()));
 			const QString rawT = title.isEmpty() ? u"Нет трека"_q : title;
 			_dockTitleLbl->setText(QFontMetrics(_dockTitleLbl->font()).elidedText(rawT, Qt::ElideRight, 192));
 			_dockTitleLbl->setToolTip(rawT);
@@ -1925,11 +3055,20 @@ private:
 	}
 
 	void setDockCover(const QImage &img) {
+		const QColor amb = _hero ? _hero->ambientColor() : QColor();
 		if (_dockBar) {
-			_dockBar->setBackdrop(_hero ? _hero->blurredBackdrop() : QImage(), _hero ? _hero->ambientColor() : QColor());
+			_dockBar->setBackdrop(_hero ? _hero->blurredBackdrop() : QImage(), amb);
 		}
-		if (_seekBar && _hero) {
-			_seekBar->setAccent(_hero->ambientColor());
+		if (_rootCanvas) {
+			_rootCanvas->setCoverAmbient(amb);
+		}
+		if (Current().theme.dynamicCoverColor) {
+			applySkin();
+		} else if (_seekBar && _hero) {
+			_seekBar->setAccent(amb);
+		}
+		if (_mode == Mode::LocalEq) {
+			publishExternalPlayback(true);
 		}
 		if (!_dockCoverLbl) return;
 		if (img.isNull()) {
@@ -2052,16 +3191,32 @@ private:
 			});
 		}
 		menu.addSeparator();
-		auto *skinMenu = menu.addMenu(u"Тема (%1)"_q.arg(Current().eq.playerSkin));
-		for (const auto &sk : { u"Dotify Dark"_q, u"Apple Blur"_q, u"Spotify Dark"_q, u"Liquid Glass"_q, u"Neon Cyber"_q }) {
-			auto *a = skinMenu->addAction(sk);
+		auto *skinMenu = menu.addMenu(u"Тема плеера"_q);
+		struct ThemeEntry { QString id; QString label; };
+		const std::vector<ThemeEntry> themes = {
+			{ u"obsidian_dot"_q, u"Obsidian Dot (Nothing OLED)"_q },
+			{ u"liquid_glass"_q, u"Liquid Glass (Стекло · Аврора)"_q },
+			{ u"vinyl_studio"_q, u"Vinyl Studio (Винил 33⅓ RPM)"_q },
+			{ u"cyber_synth"_q, u"Cyber Synth (3D Неон · CRT)"_q },
+			{ u"aurora_mist"_q, u"Aurora Mist (Сфера · Боке)"_q },
+			{ u"paper_minimal"_q, u"Paper Minimal (Светлая)"_q },
+		};
+		for (const auto &th : themes) {
+			auto *a = skinMenu->addAction(th.label);
 			a->setCheckable(true);
-			a->setChecked(Current().eq.playerSkin == sk);
+			a->setChecked(Current().theme.themeId == th.id);
 			connect(a, &QAction::triggered, this, [=] {
-				Current().eq.playerSkin = sk; Save();
+				Current().theme.themeId = th.id;
+				Current().eq.playerSkin = th.id;
+				Save();
 				applySkin();
+				NotifyThemeSettingsChanged();
 			});
 		}
+		skinMenu->addSeparator();
+		skinMenu->addAction(u"✦  Кастомизация, цвета и верхняя панель…"_q, this, [=] {
+			switchTab(3);
+		});
 		if (anchor) {
 			menu.exec(anchor->mapToGlobal(QPoint(0, anchor->height() + 6)));
 		}
@@ -2543,6 +3698,333 @@ private:
 
 		lay->addWidget(rightCard, 1);
 		return page;
+	}
+
+	QWidget *buildAppearanceTab() {
+		auto *scroll = new QScrollArea(this);
+		scroll->setWidgetResizable(true);
+		scroll->setFrameShape(QFrame::NoFrame);
+		scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+		scroll->setStyleSheet(u"QScrollArea { background: transparent; border: none; } QScrollArea > QWidget > QWidget { background: transparent; }"_q);
+
+		auto *page = new QWidget(scroll);
+		auto *lay = new QVBoxLayout(page);
+		lay->setContentsMargins(2, 2, 8, 12);
+		lay->setSpacing(12);
+
+		auto *hdrTitle = new QLabel(u"Внешний вид, темы и анимации"_q, page);
+		hdrTitle->setObjectName(u"SectionTitle"_q);
+		auto *hdrSub = new QLabel(u"Каждая тема меняет геометрию, сцену, фон и анимации. Опционально можно привязать палитру к теме xogram."_q, page);
+		hdrSub->setObjectName(u"Muted"_q);
+		hdrSub->setWordWrap(true);
+		lay->addWidget(hdrTitle);
+		lay->addWidget(hdrSub);
+
+		// --- 1. 6 ARCHITECTURALLY DISTINCT THEMES (3x2 VISUAL PREVIEW GRID) ---
+		auto *themesCard = new QFrame(page);
+		themesCard->setObjectName(u"Card"_q);
+		auto *tcl = new QVBoxLayout(themesCard);
+		tcl->setContentsMargins(14, 12, 14, 14);
+		tcl->setSpacing(10);
+		auto *tLbl = new QLabel(u"Архитектура темы"_q, themesCard);
+		tLbl->setStyleSheet(u"font-size: 13px; font-weight: 700;"_q);
+		tcl->addWidget(tLbl);
+
+		auto *grid = new QGridLayout();
+		grid->setSpacing(10);
+		struct ThemeCardSpec { QString id; QString name; QString desc; };
+		const std::vector<ThemeCardSpec> specs = {
+			{ u"obsidian_dot"_q, u"Obsidian Dot"_q, u"OLED · Dot-Matrix · LED мозаика"_q },
+			{ u"liquid_glass"_q, u"Liquid Glass"_q, u"Стекло · Аврора · Шёлковые волны"_q },
+			{ u"vinyl_studio"_q, u"Vinyl Studio"_q, u"Студия · Винил 33⅓ · Конверты"_q },
+			{ u"cyber_synth"_q, u"Cyber Synth"_q, u"3D сетка · CRT · Неон-спектр"_q },
+			{ u"aurora_mist"_q, u"Aurora Mist"_q, u"Мягкая дымка · Боке · Сфера"_q },
+			{ u"paper_minimal"_q, u"Paper Minimal"_q, u"Светлая · Сетка · Пульс-кольцо"_q },
+		};
+		auto *themeGroup = new QButtonGroup(themesCard);
+		themeGroup->setExclusive(true);
+		_themeCards.clear();
+		for (int i = 0; i < int(specs.size()); ++i) {
+			auto *card = new ThemePreviewCard(specs[i].id, specs[i].name, specs[i].desc, themesCard);
+			themeGroup->addButton(card, i);
+			connect(card, &QPushButton::clicked, this, [=, tid = specs[i].id] {
+				Current().theme.themeId = tid;
+				Current().eq.playerSkin = tid;
+				Save();
+				applySkin();
+				NotifyThemeSettingsChanged();
+			});
+			grid->addWidget(card, i / 3, i % 3);
+			_themeCards.push_back(card);
+		}
+		tcl->addLayout(grid);
+		lay->addWidget(themesCard);
+
+		// --- 2. OPTIONAL XOGRAM THEME SYNC + COLOR PALETTE ---
+		auto *colorCard = new QFrame(page);
+		colorCard->setObjectName(u"Card"_q);
+		auto *ccl = new QVBoxLayout(colorCard);
+		ccl->setContentsMargins(14, 12, 14, 14);
+		ccl->setSpacing(8);
+		auto *cLbl = new QLabel(u"Палитра и привязка к теме xogram"_q, colorCard);
+		cLbl->setStyleSheet(u"font-size: 13px; font-weight: 700;"_q);
+		ccl->addWidget(cLbl);
+
+		_chkSyncXogramTheme = new QCheckBox(u"Привязать палитру к теме xogram (как в Заметках — сохраняет геометрию и анимации)"_q, colorCard);
+		connect(_chkSyncXogramTheme, &QCheckBox::toggled, this, [=](bool on) {
+			if (_updating) return;
+			Current().theme.syncWithXogramTheme = on;
+			Save();
+			applySkin();
+			NotifyThemeSettingsChanged();
+		});
+		ccl->addWidget(_chkSyncXogramTheme);
+
+		_chkDynamicCover = new QCheckBox(u"Динамический цвет ауры и акцентов от обложки трека"_q, colorCard);
+		connect(_chkDynamicCover, &QCheckBox::toggled, this, [=](bool on) {
+			if (_updating) return;
+			Current().theme.dynamicCoverColor = on;
+			Save();
+			applySkin();
+			NotifyThemeSettingsChanged();
+		});
+		ccl->addWidget(_chkDynamicCover);
+
+		auto *accRow = new QHBoxLayout();
+		accRow->setSpacing(8);
+		_chkCustomAccent = new QCheckBox(u"Свой акцент:"_q, colorCard);
+		connect(_chkCustomAccent, &QCheckBox::toggled, this, [=](bool on) {
+			if (_updating) return;
+			Current().theme.useCustomAccent = on;
+			Save();
+			applySkin();
+			NotifyThemeSettingsChanged();
+		});
+		accRow->addWidget(_chkCustomAccent);
+
+		const std::vector<QColor> swatches = {
+			QColor(0xff, 0xff, 0xff),
+			QColor(0x38, 0xbd, 0xf8),
+			QColor(0x81, 0x8c, 0xf8),
+			QColor(0xa8, 0x55, 0xf7),
+			QColor(0xf4, 0x3f, 0x5e),
+			QColor(0xf5, 0x9e, 0x0b),
+			QColor(0x22, 0xc5, 0x5e),
+			QColor(0x22, 0xd3, 0xee),
+		};
+		for (const auto &col : swatches) {
+			auto *sw = new QPushButton(colorCard);
+			sw->setFixedSize(22, 22);
+			sw->setCursor(Qt::PointingHandCursor);
+			sw->setToolTip(col.name());
+			sw->setStyleSheet(u"QPushButton { background: %1; border-radius: 11px; border: 1.5px solid rgba(255,255,255,0.35); padding: 0; } QPushButton:hover { border: 2px solid #ffffff; }"_q.arg(col.name()));
+			connect(sw, &QPushButton::clicked, this, [=] {
+				Current().theme.useCustomAccent = true;
+				Current().theme.customAccent = col;
+				Save();
+				applySkin();
+				NotifyThemeSettingsChanged();
+			});
+			accRow->addWidget(sw);
+		}
+		_btnPickAccent = new QPushButton(u"Выбрать…"_q, colorCard);
+		_btnPickAccent->setFixedHeight(28);
+		connect(_btnPickAccent, &QPushButton::clicked, this, [=] {
+			const QColor chosen = QColorDialog::getColor(
+				Current().theme.customAccent.isValid() ? Current().theme.customAccent : QColor(0x63, 0x66, 0xf1),
+				this,
+				u"Акцентный цвет xogram Music"_q);
+			if (chosen.isValid()) {
+				Current().theme.useCustomAccent = true;
+				Current().theme.customAccent = chosen;
+				Save();
+				applySkin();
+				NotifyThemeSettingsChanged();
+			}
+		});
+		accRow->addWidget(_btnPickAccent);
+		accRow->addStretch(1);
+		ccl->addLayout(accRow);
+		lay->addWidget(colorCard);
+
+		// --- 3. TELEGRAM TOP PLAYER BAR LIVE VISUALIZATION ---
+		auto *barCard = new QFrame(page);
+		barCard->setObjectName(u"Card"_q);
+		auto *bcl = new QVBoxLayout(barCard);
+		bcl->setContentsMargins(14, 12, 14, 14);
+		bcl->setSpacing(10);
+		auto *barRow = new QHBoxLayout();
+		auto *barTitle = new QLabel(u"Верхняя дорожка плеера Telegram (живое превью)"_q, barCard);
+		barTitle->setStyleSheet(u"font-size: 13px; font-weight: 700;"_q);
+		barRow->addWidget(barTitle, 1);
+
+		_topBarVizCombo = new QComboBox(barCard);
+		_topBarVizCombo->addItem(u"Dot-Matrix (Nothing LED)"_q, u"dot_matrix"_q);
+		_topBarVizCombo->addItem(u"Liquid Wave (Шёлковая волна)"_q, u"liquid_wave"_q);
+		_topBarVizCombo->addItem(u"Cyber Bars (Неоновый эквалайзер)"_q, u"cyber_bars"_q);
+		_topBarVizCombo->addItem(u"Synth Particles (Искры и частицы)"_q, u"synth_particles"_q);
+		_topBarVizCombo->addItem(u"Minimal Glow (Мягкий свет)"_q, u"minimal_glow"_q);
+		_topBarVizCombo->addItem(u"Выкл (классическая)"_q, u"off"_q);
+		connect(_topBarVizCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=](int idx) {
+			if (_updating || idx < 0) return;
+			Current().theme.topBarViz = _topBarVizCombo->itemData(idx).toString();
+			Save();
+			if (_topBarPreview) _topBarPreview->update();
+			NotifyThemeSettingsChanged();
+		});
+		barRow->addWidget(_topBarVizCombo);
+		bcl->addLayout(barRow);
+
+		_topBarPreview = new TopBarPreviewWidget(barCard);
+		bcl->addWidget(_topBarPreview);
+		auto *barHint = new QLabel(u"Когда сворачиваешь xogram Music, треки из SoundCloud / VK / Яндекса / Волны управляются прямо с этой верхней полоски Telegram."_q, barCard);
+		barHint->setObjectName(u"Muted"_q);
+		barHint->setWordWrap(true);
+		bcl->addWidget(barHint);
+		lay->addWidget(barCard);
+
+		// --- 4. HERO VISUALIZER, GEOMETRY & ANIMATION EFFECTS ---
+		auto *fxCard = new QFrame(page);
+		fxCard->setObjectName(u"Card"_q);
+		auto *fxl = new QVBoxLayout(fxCard);
+		fxl->setContentsMargins(14, 12, 14, 14);
+		fxl->setSpacing(10);
+		auto *fxRow = new QHBoxLayout();
+		auto *fxTitle = new QLabel(u"Сцена Hero, эффекты и геометрия"_q, fxCard);
+		fxTitle->setStyleSheet(u"font-size: 13px; font-weight: 700;"_q);
+		fxRow->addWidget(fxTitle, 1);
+
+		_heroEffectCombo = new QComboBox(fxCard);
+		_heroEffectCombo->addItem(u"Сцена: Авто по теме"_q, u"auto"_q);
+		_heroEffectCombo->addItem(u"Сцена: Dot-Matrix метасфера"_q, u"dot_matrix"_q);
+		_heroEffectCombo->addItem(u"Сцена: Вращающийся винил"_q, u"vinyl"_q);
+		_heroEffectCombo->addItem(u"Сцена: Шёлковая аврора"_q, u"aurora"_q);
+		_heroEffectCombo->addItem(u"Сцена: 3D Кибер-спектр"_q, u"cyber_bars"_q);
+		_heroEffectCombo->addItem(u"Сцена: Круговой пульсар"_q, u"circular"_q);
+		connect(_heroEffectCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=](int idx) {
+			if (_updating || idx < 0) return;
+			Current().theme.heroEffect = _heroEffectCombo->itemData(idx).toString();
+			Save();
+			applySkin();
+		});
+		fxRow->addWidget(_heroEffectCombo);
+		fxl->addLayout(fxRow);
+
+		auto addSliderRow = [&](const QString &caption, int lo, int hi, QSlider *&sl, QLabel *&valLbl, Fn<void(int)> onChange) {
+			auto *row = new QHBoxLayout();
+			row->setSpacing(10);
+			auto *lb = new QLabel(caption, fxCard);
+			lb->setFixedWidth(185);
+			sl = new QSlider(Qt::Horizontal, fxCard);
+			sl->setRange(lo, hi);
+			valLbl = new QLabel(fxCard);
+			valLbl->setObjectName(u"Muted"_q);
+			valLbl->setFixedWidth(44);
+			valLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+			connect(sl, &QSlider::valueChanged, this, [=](int v) {
+				if (_updating) return;
+				onChange(v);
+			});
+			row->addWidget(lb);
+			row->addWidget(sl, 1);
+			row->addWidget(valLbl);
+			fxl->addLayout(row);
+		};
+
+		addSliderRow(u"Интенсивность свечения"_q, 0, 100, _slThemeGlow, _lblThemeGlow, [=](int v) {
+			Current().theme.glowIntensity = v;
+			if (_lblThemeGlow) _lblThemeGlow->setText(u"%1%"_q.arg(v));
+			Save(); applySkin(); NotifyThemeSettingsChanged();
+		});
+		addSliderRow(u"Скругление карточек и дока"_q, 4, 24, _slThemeRadius, _lblThemeRadius, [=](int v) {
+			Current().theme.cornerRadius = v;
+			if (_lblThemeRadius) _lblThemeRadius->setText(u"%1px"_q.arg(v));
+			Save(); applySkin();
+		});
+		addSliderRow(u"Размытие обложки / стекла"_q, 0, 100, _slThemeBlur, _lblThemeBlur, [=](int v) {
+			Current().theme.blurIntensity = v;
+			if (_lblThemeBlur) _lblThemeBlur->setText(u"%1%"_q.arg(v));
+			Save(); applySkin();
+		});
+
+		auto *togglesRow = new QHBoxLayout();
+		togglesRow->setSpacing(16);
+		_chkAmbientParticles = new QCheckBox(u"Амбиент-частицы"_q, fxCard);
+		connect(_chkAmbientParticles, &QCheckBox::toggled, this, [=](bool on) {
+			if (_updating) return;
+			Current().theme.ambientParticles = on; Save(); applySkin();
+		});
+		_chkBeatPulse = new QCheckBox(u"Пульс на бас"_q, fxCard);
+		connect(_chkBeatPulse, &QCheckBox::toggled, this, [=](bool on) {
+			if (_updating) return;
+			Current().theme.beatPulse = on; Save(); applySkin(); NotifyThemeSettingsChanged();
+		});
+		_chkHoverShimmer = new QCheckBox(u"Блик наведения (Shimmer)"_q, fxCard);
+		connect(_chkHoverShimmer, &QCheckBox::toggled, this, [=](bool on) {
+			if (_updating) return;
+			Current().theme.hoverShimmer = on; Save(); applySkin();
+		});
+		togglesRow->addWidget(_chkAmbientParticles);
+		togglesRow->addWidget(_chkBeatPulse);
+		togglesRow->addWidget(_chkHoverShimmer);
+		togglesRow->addStretch(1);
+		fxl->addLayout(togglesRow);
+
+		auto *resetRow = new QHBoxLayout();
+		resetRow->addStretch(1);
+		auto *resetBtn = new QPushButton(u"Сбросить стиль по умолчанию"_q, fxCard);
+		connect(resetBtn, &QPushButton::clicked, this, [=] {
+			Current().theme = MusicThemeConfig{};
+			Current().eq.playerSkin = Current().theme.themeId;
+			Save();
+			applySkin();
+			NotifyThemeSettingsChanged();
+			ShowToast(u"Настройки оформления сброшены"_q);
+		});
+		resetRow->addWidget(resetBtn);
+		fxl->addLayout(resetRow);
+		lay->addWidget(fxCard);
+		lay->addStretch(1);
+
+		scroll->setWidget(page);
+		return scroll;
+	}
+
+	void syncAppearanceUi() {
+		if (_themeCards.empty()) return;
+		const bool prevUpd = _updating;
+		_updating = true;
+		const auto &th = Current().theme;
+		for (auto *card : _themeCards) {
+			card->setChecked(card->themeId() == th.themeId);
+		}
+		if (_chkSyncXogramTheme) _chkSyncXogramTheme->setChecked(th.syncWithXogramTheme);
+		if (_chkDynamicCover) _chkDynamicCover->setChecked(th.dynamicCoverColor);
+		if (_chkCustomAccent) _chkCustomAccent->setChecked(th.useCustomAccent);
+		if (_topBarVizCombo) {
+			const int idx = _topBarVizCombo->findData(th.topBarViz);
+			if (idx >= 0) _topBarVizCombo->setCurrentIndex(idx);
+		}
+		if (_heroEffectCombo) {
+			const int idx = _heroEffectCombo->findData(th.heroEffect);
+			if (idx >= 0) _heroEffectCombo->setCurrentIndex(idx);
+		}
+		if (_slThemeGlow) {
+			_slThemeGlow->setValue(th.glowIntensity);
+			if (_lblThemeGlow) _lblThemeGlow->setText(u"%1%"_q.arg(th.glowIntensity));
+		}
+		if (_slThemeRadius) {
+			_slThemeRadius->setValue(th.cornerRadius);
+			if (_lblThemeRadius) _lblThemeRadius->setText(u"%1px"_q.arg(th.cornerRadius));
+		}
+		if (_slThemeBlur) {
+			_slThemeBlur->setValue(th.blurIntensity);
+			if (_lblThemeBlur) _lblThemeBlur->setText(u"%1%"_q.arg(th.blurIntensity));
+		}
+		if (_chkAmbientParticles) _chkAmbientParticles->setChecked(th.ambientParticles);
+		if (_chkBeatPulse) _chkBeatPulse->setChecked(th.beatPulse);
+		if (_chkHoverShimmer) _chkHoverShimmer->setChecked(th.hoverShimmer);
+		_updating = prevUpd;
 	}
 
 	QWidget *buildEqTab() {
@@ -4031,7 +5513,7 @@ private:
 		const QString cid = ServiceToken(u"soundcloud"_q);
 		if (cid.isEmpty()) {
 			ShowToast(u"Set your SoundCloud client_id in Services tab first."_q);
-			switchTab(4);
+			switchTab(5);
 			return;
 		}
 		QUrl url(u"https://api-v2.soundcloud.com/resolve"_q);
@@ -4109,7 +5591,7 @@ private:
 		const QString tok = ServiceToken(u"yandex"_q);
 		if (tok.isEmpty()) {
 			ShowToast(u"Set your Yandex OAuth token in Services tab first."_q);
-			switchTab(4);
+			switchTab(5);
 			return;
 		}
 		QUrl apiUrl;
@@ -4491,6 +5973,7 @@ private:
 		_mode = Mode::TelegramLive;
 		_localAudio.reset();
 		_localPlaying = false;
+		publishExternalPlayback(true);
 
 		QString title, artist;
 		if (const auto s = doc->song()) {
@@ -6136,7 +7619,7 @@ private:
 	void startServerImportWizard() {
 		if (!_api || !_api->isConfigured()) {
 			ShowToast(u"Configure xogram-music-api in Services tab first."_q);
-			switchTab(4);
+			switchTab(5);
 			return;
 		}
 		const QStringList modes = { u"Import File (.m3u/.m3u8/.pls/.json/.txt/.csv)"_q, u"Import Public URL (Deezer playlist/album)"_q };
@@ -6631,7 +8114,7 @@ private:
 				weak->_spectrum = std::move(prep.spectrum);
 				weak->_localAudio = ::Media::Audio::Current().createTrack();
 				weak->_localAudio->fillFromData(std::move(prep.wavBytes));
-				weak->_localAudio->playOnce();
+				weak->_localAudio->playOnce(Core::App().settings().songVolume());
 				weak->_playClock.restart();
 				weak->_localPlaying = true;
 				weak->_posLbl->setText(FormatSec(int(std::floor(weak->_startOffsetSec))));
@@ -6642,6 +8125,7 @@ private:
 				weak->clearDockLoading(false);
 				weak->setQualityBadge(prep.qualityLabel);
 				weak->updateDockNowPlaying(t.title, t.artist, true);
+				weak->publishExternalPlayback(true);
 			});
 		});
 	}
@@ -6656,6 +8140,7 @@ private:
 			_localAudio.reset();
 			_localPlaying = false;
 			updateDockNowPlaying(_currentLocalTrack.title, _currentLocalTrack.artist, false);
+			publishExternalPlayback(true);
 		} else if (!_currentLocalTrack.localPath.isEmpty()) {
 			startLocalTrack(_currentLocalTrack, _currentPosSec);
 		} else {
@@ -6798,6 +8283,22 @@ private:
 		// auto-advance MUST keep running seamlessly in the background after closing the window!
 		const bool uiVisible = _windowOpen && isVisible();
 
+		auto driveVisualFx = [&](const std::array<float, 24> &spec, bool hasAudio) {
+			if (!uiVisible) return;
+			float bass = _hero ? _hero->bassPulse() : 0.0f;
+			if (hasAudio && (!(_homeSection && _homeSection->isVisible()))) {
+				float b = 0.0f;
+				for (int i = 0; i < 5; ++i) b += spec[i];
+				bass = b / 5.0f;
+			}
+			if (_rootCanvas) _rootCanvas->stepAmbient(_uiAnimPhase, bass);
+			if (_dockBar) _dockBar->stepFx(_uiAnimPhase, bass);
+			if (_playVecBtn) _playVecBtn->setBassPulse(bass);
+			if (_topBarPreview && _topBarPreview->isVisible()) {
+				_topBarPreview->setLiveData(_uiAnimPhase, spec, hasAudio, _hero ? _hero->ambientColor() : QColor());
+			}
+		};
+
 		if (uiVisible) {
 			_uiAnimPhase += 0.12;
 			if (_dockLoading) updateDockLoadingFrame();
@@ -6815,13 +8316,17 @@ private:
 				if (uiVisible && _hero && _homeSection && _homeSection->isVisible()) {
 					_hero->stepIdle();
 				}
+				std::array<float, 24> emptySpec{};
+				driveVisualFx(emptySpec, false);
 				return;
 			}
+			const auto liveSpec = CurrentLiveSpectrum();
 			if (uiVisible) {
 				if (_hero && _homeSection && _homeSection->isVisible()) {
-					_hero->setSpectrum(CurrentLiveSpectrum(), true);
+					_hero->setSpectrum(liveSpec, true);
 				}
 				if (_trackList) _trackList->viewport()->update();
+				driveVisualFx(liveSpec, true);
 			}
 			const auto st = ::Media::Player::instance()->getState(AudioMsgId::Type::Song);
 			if (st.length > 0 && st.frequency > 0) {
@@ -6843,10 +8348,26 @@ private:
 			if (uiVisible && _hero && _homeSection && _homeSection->isVisible()) {
 				_hero->stepIdle();
 			}
+			std::array<float, 24> emptySpec{};
+			driveVisualFx(emptySpec, false);
 			return;
 		}
 		const double elapsed = _playClock.elapsed() / 1000.0;
 		_currentPosSec = _startOffsetSec + elapsed * Current().eq.speedRatio;
+		std::array<float, 24> curSpec{};
+		if (!_spectrum.empty()) {
+			const int idx = std::clamp(int(elapsed * 15.0), 0, int(_spectrum.size()) - 1);
+			curSpec = _spectrum[idx];
+		}
+		// Keep Telegram's top bar timer & progress synced ~4x/sec even when xogram Music is minimized!
+		if (gExternalPlayback.active) {
+			gExternalPlayback.positionSec = _currentPosSec;
+			gExternalPlayback.spectrum = curSpec;
+			if (!_extSyncClock.isValid() || _extSyncClock.elapsed() >= 240) {
+				_extSyncClock.restart();
+				gExternalUpdates.fire({});
+			}
+		}
 		// Preload next queued track 15-20s before current ends (works in background too!)
 		if (_waveManager.shouldPreloadNext(_currentPosSec, _totalDurSec)) {
 			if (const auto *nxt = _waveManager.peekNext()) {
@@ -6882,9 +8403,9 @@ private:
 			_seekBar->setProgress(_currentPosSec / _totalDurSec);
 		}
 		if (!_spectrum.empty() && _hero && _homeSection && _homeSection->isVisible()) {
-			const int idx = std::clamp(int(elapsed * 15.0), 0, int(_spectrum.size()) - 1);
-			_hero->setSpectrum(_spectrum[idx], true);
+			_hero->setSpectrum(curSpec, true);
 		}
+		driveVisualFx(curSpec, true);
 		if (_trackList) _trackList->viewport()->update();
 	}
 
@@ -6941,9 +8462,27 @@ private:
 		_updating = false;
 	}
 
+	RootBackdropCanvas *_rootCanvas = nullptr;
 	HeroVisualizerWidget *_hero = nullptr;
 	GlassDockBar *_dockBar = nullptr;
 	TrackRowDelegate *_trackDelegate = nullptr;
+	TopBarPreviewWidget *_topBarPreview = nullptr;
+	std::vector<ThemePreviewCard*> _themeCards;
+	QCheckBox *_chkSyncXogramTheme = nullptr;
+	QCheckBox *_chkDynamicCover = nullptr;
+	QCheckBox *_chkCustomAccent = nullptr;
+	QPushButton *_btnPickAccent = nullptr;
+	QComboBox *_topBarVizCombo = nullptr;
+	QComboBox *_heroEffectCombo = nullptr;
+	QSlider *_slThemeGlow = nullptr;
+	QSlider *_slThemeRadius = nullptr;
+	QSlider *_slThemeBlur = nullptr;
+	QLabel *_lblThemeGlow = nullptr;
+	QLabel *_lblThemeRadius = nullptr;
+	QLabel *_lblThemeBlur = nullptr;
+	QCheckBox *_chkAmbientParticles = nullptr;
+	QCheckBox *_chkBeatPulse = nullptr;
+	QCheckBox *_chkHoverShimmer = nullptr;
 	std::vector<QPushButton*> _navBtns;
 	std::vector<VectorIconButton*> _animButtons;
 	std::vector<VibeMosaicCard*> _vibeCards;
@@ -6957,8 +8496,10 @@ private:
 	QLabel *_dockQualityLbl = nullptr;
 	bool _dockLoading = false;
 	QString _dockLoadingSub;
+	QString _dockLoadingBadge;
 	int _dockLoadingDots = 3;
 	QElapsedTimer _dockLoadAnimClock;
+	QElapsedTimer _extSyncClock;
 	DocumentData *_loadingPrevTgDoc = nullptr;
 	QString _lastShownTitle;
 	QString _lastShownArtist;
@@ -7168,6 +8709,310 @@ void FillMessageMenu(
 		doc->save(origin, QString());
 		ShowToast(u"Downloading .xgpl playlist… click again in a moment."_q);
 	}, &st::menuIconSoundOn);
+}
+
+ExternalPlaybackState CurrentExternalPlayback() {
+	auto st = gExternalPlayback;
+	if (st.active && gPersistentHub) {
+		gPersistentHub->refreshLiveExternalSnapshot(st);
+	}
+	return st;
+}
+
+rpl::producer<> ExternalPlaybackUpdates() {
+	return gExternalUpdates.events();
+}
+
+rpl::producer<> ThemeSettingsUpdates() {
+	return gThemeUpdates.events();
+}
+
+void ControlExternalTogglePlayPause() {
+	if (gPersistentHub) {
+		gPersistentHub->controlTogglePlayPause();
+	}
+}
+
+void ControlExternalNext() {
+	if (gPersistentHub) {
+		gPersistentHub->controlNext();
+	}
+}
+
+void ControlExternalPrevious() {
+	if (gPersistentHub) {
+		gPersistentHub->controlPrevious();
+	}
+}
+
+void ControlExternalSeek(double progress01) {
+	if (gPersistentHub) {
+		gPersistentHub->controlSeekFraction(progress01);
+	}
+}
+
+void ControlExternalStopAndClose() {
+	if (gPersistentHub) {
+		gPersistentHub->controlStopAndClose();
+	} else if (gExternalPlayback.active) {
+		gExternalPlayback = ExternalPlaybackState{};
+		gExternalUpdates.fire({});
+	}
+}
+
+void PaintTopBarVisualization(
+		QPainter &p,
+		const QRect &rect,
+		double progress01,
+		bool playing,
+		bool loading,
+		double phase,
+		const std::array<float, 24> &spectrum,
+		const QColor &baseBg,
+		const QColor &coverAccent) {
+	p.save();
+	p.setClipRect(rect);
+	p.fillRect(rect, baseBg);
+
+	const auto &th = Current().theme;
+	if (th.topBarViz == u"off"_q) {
+		p.restore();
+		return;
+	}
+
+	p.setRenderHint(QPainter::Antialiasing, true);
+	const SkinColors skin = ResolveSkinColors(th, coverAccent);
+	const bool bgIsLight = (ColorLum(baseBg) > 0.48);
+
+	// Ensure vibrant, legible accent contrast on BOTH dark and light Telegram themes!
+	QColor c1 = skin.accent.isValid() ? skin.accent : QColor(0x63, 0x66, 0xf1);
+	QColor c2 = skin.accent2.isValid() ? skin.accent2 : QColor(0x38, 0xbd, 0xf8);
+	if (skin.dynamicCoverColor && coverAccent.isValid()) {
+		c1 = MixColor(c1, coverAccent, 0.48);
+		c2 = MixColor(c2, coverAccent.lighter(130), 0.45);
+	}
+	if (bgIsLight && ColorLum(c1) > 0.78) {
+		c1 = (ColorLum(c2) < 0.72) ? c2 : QColor(0x4f, 0x46, 0xe5);
+	} else if (!bgIsLight && ColorLum(c1) < 0.22) {
+		c1 = c1.lighter(175);
+	}
+
+	const double glowScale = std::clamp(skin.glowPct / 100.0, 0.18, 1.0);
+	const double clampedProg = std::clamp(progress01, 0.0, 1.0);
+	const double w = double(rect.width());
+	const double h = double(rect.height());
+	const double progX = rect.left() + w * clampedProg;
+
+	// Compute live bass & average energy (with graceful gentle breathing when paused/loading)
+	double avgEnergy = 0.0;
+	double bass = 0.0;
+	for (int i = 0; i < 24; ++i) {
+		const double v = playing ? std::clamp(double(spectrum[i]), 0.0, 1.0) : 0.0;
+		avgEnergy += v;
+		if (i < 5) bass += v;
+	}
+	avgEnergy /= 24.0;
+	bass /= 5.0;
+	if (playing && avgEnergy < 0.03) {
+		// Smooth fallback motion when decoder has not emitted FFT frames yet
+		avgEnergy = 0.22 + 0.14 * std::sin(phase * 1.4);
+		bass = 0.25 + 0.18 * std::sin(phase * 1.9);
+	}
+	const double beatBoost = skin.beatPulse ? (1.0 + bass * 0.55) : 1.0;
+
+	// 1. Subtle theme-tinted played-progress atmosphere wash (never obscures text!)
+	if (clampedProg > 0.002) {
+		QLinearGradient wash(rect.left(), 0, progX, 0);
+		QColor wa1 = c1; wa1.setAlpha(int((bgIsLight ? 24 : 30) * glowScale));
+		QColor wa2 = c2; wa2.setAlpha(int((bgIsLight ? 42 : 52) * glowScale));
+		wash.setColorAt(0.0, wa1);
+		wash.setColorAt(1.0, wa2);
+		p.fillRect(QRectF(rect.left(), rect.top(), progX - rect.left(), h), wash);
+	}
+
+	// 2. Stylized live visualizer layer (5 distinct architectures!)
+	const QString style = th.topBarViz.isEmpty() ? u"dot_matrix"_q : th.topBarViz;
+
+	if (style == u"dot_matrix"_q) {
+		// Nothing / Dotify LED Halftone Matrix synced to live 24-band audio spectrum
+		p.setPen(Qt::NoPen);
+		const double stepX = 9.0;
+		const double stepY = 7.0;
+		const int cols = std::max(1, int(w / stepX));
+		const int rows = std::max(1, int((h - 4.0) / stepY));
+		for (int cx = 0; cx < cols; ++cx) {
+			const double x = rect.left() + cx * stepX + 4.5;
+			const int band = (cx * 24) / std::max(1, cols);
+			double lv = playing ? double(spectrum[band % 24]) : 0.08;
+			if (playing && lv < 0.04) {
+				lv = 0.18 + 0.22 * (0.5 + 0.5 * std::sin(phase * 1.5 + cx * 0.35));
+			}
+			const double waveMod = 0.72 + 0.28 * std::sin(phase * 1.3 - cx * 0.28);
+			const double colHeight = std::clamp(lv * waveMod * beatBoost, 0.06, 1.0) * double(rows);
+			const bool played = (x <= progX);
+			const QColor dotCol = MixColor(c1, c2, double(cx) / std::max(1, cols));
+			for (int ry = 0; ry < rows; ++ry) {
+				const double y = rect.bottom() - 4.5 - ry * stepY;
+				const bool lit = (double(ry) + 0.4) <= colHeight;
+				if (!lit && !played) continue;
+				const double intensity = lit ? std::clamp((colHeight - ry) / std::max(1.0, colHeight), 0.25, 1.0) : 0.14;
+				const int alpha = int((lit ? (played ? 145 : 75) : 22) * intensity * glowScale);
+				if (alpha <= 4) continue;
+				QColor dc = dotCol;
+				dc.setAlpha(std::clamp(alpha, 0, 210));
+				p.setBrush(dc);
+				const double rad = lit ? (1.1 + intensity * 1.15) : 0.85;
+				p.drawEllipse(QPointF(x, y), rad, rad);
+			}
+		}
+	} else if (style == u"liquid_wave"_q) {
+		// Dual translucent silk aurora ribbons + clean open specular crest (zero vertical side edges!)
+		for (int layer = 0; layer < 2; ++layer) {
+			QPainterPath wave, crest;
+			wave.moveTo(rect.left(), rect.bottom());
+			const int pts = 44;
+			for (int i = 0; i <= pts; ++i) {
+				const double t = double(i) / double(pts);
+				const double x = rect.left() + t * w;
+				const int bIdx = std::min(23, int(t * 24.0));
+				double amp = playing ? double(spectrum[bIdx]) : 0.06;
+				if (playing && amp < 0.04) amp = 0.22;
+				const double speed = (layer == 0) ? 1.35 : -1.05;
+				const double freq = (layer == 0) ? 7.5 : 11.0;
+				const double s = 0.5 + 0.5 * std::sin(t * freq + phase * speed + layer * 1.8);
+				const double lift = (4.0 + (h * 0.52) * (0.28 + 0.72 * amp) * s * beatBoost) * (layer == 0 ? 1.0 : 0.72);
+				const double wy = rect.bottom() - lift;
+				wave.lineTo(x, wy);
+				if (i == 0) crest.moveTo(x, wy);
+				else crest.lineTo(x, wy);
+			}
+			wave.lineTo(rect.right(), rect.bottom());
+			wave.closeSubpath();
+
+			QLinearGradient lg(rect.left(), rect.top(), rect.right(), rect.bottom());
+			QColor a = (layer == 0) ? c1 : c2;
+			QColor b = (layer == 0) ? c2 : c1;
+			a.setAlpha(int((layer == 0 ? 64 : 44) * glowScale));
+			b.setAlpha(int((layer == 0 ? 48 : 32) * glowScale));
+			lg.setColorAt(0.0, a);
+			lg.setColorAt(1.0, b);
+			p.setPen(Qt::NoPen);
+			p.setBrush(lg);
+			p.drawPath(wave);
+
+			// Open specular ridge line along crest of primary wave only
+			if (layer == 0) {
+				QColor cr = c1.lighter(135);
+				cr.setAlpha(int((playing ? 135 : 55) * glowScale));
+				p.setPen(QPen(cr, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+				p.setBrush(Qt::NoBrush);
+				p.drawPath(crest);
+			}
+		}
+	} else if (style == u"cyber_bars"_q) {
+		// Sleek mirrored-hue neon spectrum bars with floating peak caps
+		p.setPen(Qt::NoPen);
+		const double barW = 3.0;
+		const double gap = 3.0;
+		const double pitch = barW + gap;
+		const int count = std::max(1, int(w / pitch));
+		for (int i = 0; i < count; ++i) {
+			const double x = rect.left() + i * pitch + 2.0;
+			const int bIdx = (i * 24) / std::max(1, count);
+			double lv = playing ? double(spectrum[bIdx % 24]) : 0.07;
+			if (playing && lv < 0.04) {
+				lv = 0.16 + 0.30 * (0.5 + 0.5 * std::sin(phase * 1.9 + i * 0.42));
+			}
+			const double micro = 0.78 + 0.22 * std::sin(phase * 2.2 + i * 0.65);
+			const double bh = std::clamp(lv * micro * beatBoost, 0.06, 1.0) * (h * 0.68);
+			const bool played = (x <= progX);
+			QColor bc = MixColor(c1, c2, double(i) / std::max(1, count));
+			bc.setAlpha(int((played ? 135 : 58) * glowScale));
+			p.setBrush(bc);
+			p.drawRoundedRect(QRectF(x, rect.bottom() - 2.5 - bh, barW, bh), 1.2, 1.2);
+
+			// Floating neon peak cap
+			if (playing && bh > 4.0) {
+				QColor cap = bc.lighter(145);
+				cap.setAlpha(int((played ? 210 : 105) * glowScale));
+				p.setBrush(cap);
+				p.drawRoundedRect(QRectF(x, rect.bottom() - 5.0 - bh, barW, 1.6), 0.8, 0.8);
+			}
+		}
+	} else if (style == u"synth_particles"_q) {
+		// Drifting luminous bokeh sparks + soft bottom horizon glow
+		QLinearGradient hor(0, rect.bottom() - 16, 0, rect.bottom());
+		QColor hc = c2; hc.setAlpha(int(55 * glowScale * beatBoost));
+		hor.setColorAt(0.0, Qt::transparent);
+		hor.setColorAt(1.0, hc);
+		p.fillRect(QRectF(rect.left(), rect.bottom() - 16, w, 16), hor);
+
+		p.setPen(Qt::NoPen);
+		constexpr int kParticles = 30;
+		for (int i = 0; i < kParticles; ++i) {
+			const double seed = double(i) * 1.6180339887;
+			const double speed = 0.28 + std::fmod(seed * 4.13, 0.58);
+			const double baseSlot = (double(i) + 0.5) / double(kParticles);
+			const double px = rect.left() + std::fmod(baseSlot * w + phase * 16.0 * speed, std::max(1.0, w));
+			const double py = rect.top() + 5.0 + (h - 10.0) * (0.5 + 0.42 * std::sin(phase * 0.75 * speed + seed * 5.0));
+			const double sp = playing ? double(spectrum[i % 24]) : 0.12;
+			const double rad = (1.3 + std::fmod(seed * 3.7, 2.0)) * (1.0 + sp * 0.9 * (skin.beatPulse ? 1.0 : 0.3));
+			const bool played = (px <= progX);
+			QColor pc = (i % 2 == 0) ? c1 : c2;
+			pc.setAlpha(int((played ? 155 : 85) * glowScale));
+			p.setBrush(pc);
+			p.drawEllipse(QPointF(px, py), rad, rad);
+
+			// Soft outer bloom on bright sparks
+			if (rad > 2.2) {
+				pc.setAlpha(int(36 * glowScale));
+				p.setBrush(pc);
+				p.drawEllipse(QPointF(px, py), rad * 2.4, rad * 2.4);
+			}
+		}
+	} else {
+		// minimal_glow: ultra-clean breathing playhead bloom
+		QRadialGradient bloom(QPointF(progX, rect.bottom() - 2.0), std::max(60.0, w * 0.14) * beatBoost);
+		QColor bc = c1; bc.setAlpha(int((playing ? 95 : 42) * glowScale));
+		bloom.setColorAt(0.0, bc);
+		bloom.setColorAt(0.55, QColor(c2.red(), c2.green(), c2.blue(), int(24 * glowScale)));
+		bloom.setColorAt(1.0, Qt::transparent);
+		p.fillRect(rect, bloom);
+	}
+
+	// 3. Animated diagonal loading shimmer beam when resolving/buffering a track
+	if (loading) {
+		const double span = w + 180.0;
+		const double beamX = rect.left() + std::fmod(phase * 52.0, span) - 90.0;
+		QLinearGradient beam(beamX - 75.0, rect.top(), beamX + 75.0, rect.bottom());
+		QColor sc = c1.lighter(145);
+		sc.setAlpha(bgIsLight ? 95 : 115);
+		beam.setColorAt(0.0, Qt::transparent);
+		beam.setColorAt(0.5, sc);
+		beam.setColorAt(1.0, Qt::transparent);
+		p.fillRect(rect, beam);
+	}
+
+	// 4. Stylized gradient bottom progress line + glowing playhead spark
+	if (clampedProg > 0.002) {
+		const double barH = 2.5;
+		QLinearGradient pg(rect.left(), 0, progX, 0);
+		pg.setColorAt(0.0, c1);
+		pg.setColorAt(1.0, c2.lighter(115));
+		p.fillRect(QRectF(rect.left(), rect.bottom() - barH, progX - rect.left(), barH), pg);
+
+		// Playhead spark halo
+		QRadialGradient spark(QPointF(progX, rect.bottom() - 1.2), 14.0 * beatBoost);
+		QColor sc = c2.lighter(135);
+		sc.setAlpha(int((playing ? 185 : 95) * glowScale));
+		spark.setColorAt(0.0, sc);
+		spark.setColorAt(1.0, Qt::transparent);
+		p.setPen(Qt::NoPen);
+		p.setBrush(spark);
+		p.drawEllipse(QPointF(progX, rect.bottom() - 1.2), 14.0 * beatBoost, 10.0 * beatBoost);
+	}
+
+	p.restore();
 }
 
 } // namespace Xogram::Music

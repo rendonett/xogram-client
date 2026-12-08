@@ -86,12 +86,29 @@ struct EqualizerConfig {
 	QString playerSkin = u"Theme Sync"_q; // Theme Sync, Spotify Dark, Liquid Glass, Apple Blur, Neon Cyber
 };
 
+struct MusicThemeConfig {
+	QString themeId = u"obsidian_dot"_q;    // obsidian_dot | liquid_glass | vinyl_studio | cyber_synth | aurora_mist | paper_minimal
+	bool syncWithXogramTheme = false;       // Optional binding to xogram Appearance / Telegram theme (like Notes!)
+	bool dynamicCoverColor = true;          // Blend dominant color from active track's album cover
+	bool useCustomAccent = false;           // Override accent color manually
+	QColor customAccent = QColor(0x63, 0x66, 0xf1);
+	QString heroEffect = u"auto"_q;         // auto | dot_matrix | vinyl | aurora | cyber_bars | circular
+	QString topBarViz = u"dot_matrix"_q;    // dot_matrix | liquid_wave | cyber_bars | synth_particles | minimal_glow | off
+	int glowIntensity = 75;                 // 0..100
+	int cornerRadius = 14;                  // 4..24
+	int blurIntensity = 75;                 // 0..100
+	bool ambientParticles = true;           // Floating stardust / bokeh reacting to bass
+	bool beatPulse = true;                  // Bass-reactive aura & play-ring pulse
+	bool hoverShimmer = true;               // Glass / specular sweep shimmer on cards & dock
+};
+
 struct MusicSettings {
 	std::vector<MusicTrack> library;
 	std::vector<MusicTrack> vkLibrary; // Synced VK Music library tracks (searchable in main search!)
 	std::vector<MusicPlaylist> playlists;
 	std::vector<ServiceConnection> services;
 	EqualizerConfig eq;
+	MusicThemeConfig theme;
 	QString apiBaseUrl;          // e.g. https://<vps>/xogram-music (stored in local library.json only)
 	QString apiKey;              // X-Xogram-Api-Key (stored in local library.json only, NEVER in git)
 	QStringList tgMusicChannels; // User-configured Telegram music channels (@username) for MTProto resolver

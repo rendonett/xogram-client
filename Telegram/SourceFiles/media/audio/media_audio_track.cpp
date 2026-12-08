@@ -155,11 +155,17 @@ void Track::playWithLooping(bool looping, float64 volumeOverride) {
 	alSourcef(
 		_alSource,
 		AL_GAIN,
-		(volumeOverride > 0)
-			? volumeOverride
+		(volumeOverride >= 0.)
+			? std::clamp(volumeOverride, 0., 1.)
 			: float64(Core::App().settings().notificationsVolume()) / 100.);
 	alSourcePlay(_alSource);
 	_instance->trackStarted(this);
+}
+
+void Track::setVolume(float64 volume) {
+	if (alIsSource(_alSource)) {
+		alSourcef(_alSource, AL_GAIN, float(std::clamp(volume, 0., 1.)));
+	}
 }
 
 void Track::finish() {
