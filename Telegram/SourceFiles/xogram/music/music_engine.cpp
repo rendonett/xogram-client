@@ -163,6 +163,9 @@ void EnsureLoaded() {
 		t.source = TrackSource::VkMusic;
 		st.settings.vkLibrary.push_back(std::move(t));
 	}
+	for (const auto &v : o[u"likedTracks"_q].toArray()) {
+		st.settings.likedTracks.push_back(DeserializeTrack(v.toObject()));
+	}
 	for (const auto &v : o[u"playlists"_q].toArray()) {
 		st.settings.playlists.push_back(DeserializePlaylist(v.toObject()));
 	}
@@ -208,17 +211,35 @@ void EnsureLoaded() {
 		if (ca.isValid()) th.customAccent = ca;
 		th.heroEffect = to[u"heroEffect"_q].toString(u"auto"_q);
 		th.topBarViz = to[u"topBarViz"_q].toString(u"dot_matrix"_q);
+		th.topBarVizOpacity = std::clamp(to[u"topBarVizOpacity"_q].toInt(85), 20, 100);
 		th.glowIntensity = std::clamp(to[u"glowIntensity"_q].toInt(75), 0, 100);
 		th.cornerRadius = std::clamp(to[u"cornerRadius"_q].toInt(14), 4, 24);
 		th.blurIntensity = std::clamp(to[u"blurIntensity"_q].toInt(75), 0, 100);
 		th.ambientParticles = to[u"ambientParticles"_q].toBool(true);
 		th.beatPulse = to[u"beatPulse"_q].toBool(true);
 		th.hoverShimmer = to[u"hoverShimmer"_q].toBool(true);
+		th.dockPosition = to[u"dockPosition"_q].toString(u"bottom"_q);
+		th.railPosition = to[u"railPosition"_q].toString(u"left"_q);
+		th.showHeroBanner = to[u"showHeroBanner"_q].toBool(true);
+		th.rowDensity = to[u"rowDensity"_q].toString(u"normal"_q);
+		th.dockStyle = to[u"dockStyle"_q].toString(u"glass"_q);
+		th.fontFamily = to[u"fontFamily"_q].toString().trimmed();
+		th.fontScalePct = std::clamp(to[u"fontScalePct"_q].toInt(100), 85, 120);
+		th.animSpeed = to[u"animSpeed"_q].toString(u"normal"_q);
 	}
 	st.settings.apiBaseUrl = o[u"apiBaseUrl"_q].toString().trimmed();
 	st.settings.apiKey = o[u"apiKey"_q].toString().trimmed();
 	st.settings.waveMood = o[u"waveMood"_q].toString(u"any"_q);
 	st.settings.waveLanguage = o[u"waveLanguage"_q].toString(u"any"_q);
+	st.settings.cacheLikedTracksOffline = o[u"cacheLikedTracksOffline"_q].toBool(false);
+	for (const auto &pv : o[u"searchPlatforms"_q].toArray()) {
+		const auto p = pv.toString().trimmed();
+		if (!p.isEmpty()) st.settings.searchPlatforms << p;
+	}
+	for (const auto &pv : o[u"wavePlatforms"_q].toArray()) {
+		const auto p = pv.toString().trimmed();
+		if (!p.isEmpty()) st.settings.wavePlatforms << p;
+	}
 	st.settings.proxyMode = o[u"proxyMode"_q].toString(u"auto"_q);
 	st.settings.customProxyUrl = o[u"customProxyUrl"_q].toString().trimmed();
 	st.settings.ytDlpEnabled = o[u"ytDlpEnabled"_q].toBool(true);
@@ -316,6 +337,12 @@ QString MusicCacheDir() {
 	return dir;
 }
 
+QString MusicOfflineLikesDir() {
+	const auto dir = MusicDir() + u"/offline_likes"_q;
+	QDir().mkpath(dir);
+	return dir;
+}
+
 QString MusicStateDbPath() {
 	return MusicDir() + u"/music_state.db"_q;
 }
@@ -330,6 +357,64 @@ QString ServiceToken(const QString &serviceId) {
 	return QString();
 }
 
+QString TrackLikeKey(const QString &artist, const QString &title) {
+	QString a = artist.toLower().simplified();
+	QString t = title.toLower().simplified();
+	a.replace(QChar(0x0451), QChar(0x0435)); // ё -> е
+	t.replace(QChar(0x0451), QChar(0x0435));
+	return a + QLatin1Char('|') + t;
+}
+
+bool IsTrackLiked(const QString &artist, const QString &title) {
+	return FindLikedTrack(artist, title) != nullptr;
+}
+
+const MusicTrack *FindLikedTrack(const QString &artist, const QString &title) {
+	if (title.trimmed().isEmpty()) return nullptr;
+	const QString key = TrackLikeKey(artist, title);
+	const auto &likes = Current().likedTracks;
+	for (const auto &t : likes) {
+		if (TrackLikeKey(t.artist, t.title) == key) {
+			return &t;
+		}
+	}
+	return nullptr;
+}
+
+bool ToggleLikeTrack(const MusicTrack &track) {
+	if (track.title.trimmed().isEmpty()) return false;
+	const QString key = TrackLikeKey(track.artist, track.title);
+	auto &likes = Current().likedTracks;
+	for (auto it = likes.begin(); it != likes.end(); ++it) {
+		if (TrackLikeKey(it->artist, it->title) == key) {
+			likes.erase(it);
+			Save();
+			return false;
+		}
+	}
+	MusicTrack copy = track;
+	if (copy.id.isEmpty()) {
+		copy.id = u"like_%1"_q.arg(QDateTime::currentMSecsSinceEpoch());
+	}
+	likes.insert(likes.begin(), std::move(copy));
+	Save();
+	return true;
+}
+
+void SetLikedTrackOfflinePath(const QString &artist, const QString &title, const QString &offlinePath) {
+	if (title.trimmed().isEmpty() || offlinePath.isEmpty()) return;
+	const QString key = TrackLikeKey(artist, title);
+	for (auto &t : Current().likedTracks) {
+		if (TrackLikeKey(t.artist, t.title) == key) {
+			if (t.localPath != offlinePath) {
+				t.localPath = offlinePath;
+				Save();
+			}
+			return;
+		}
+	}
+}
+
 void Save() {
 	EnsureLoaded();
 	const auto &s = S().settings;
@@ -341,6 +426,10 @@ void Save() {
 	QJsonArray vkLib;
 	for (const auto &t : s.vkLibrary) vkLib.push_back(SerializeTrack(t));
 	root[u"vkLibrary"_q] = vkLib;
+
+	QJsonArray likedArr;
+	for (const auto &t : s.likedTracks) likedArr.push_back(SerializeTrack(t));
+	root[u"likedTracks"_q] = likedArr;
 
 	QJsonArray pls;
 	for (const auto &p : s.playlists) pls.push_back(SerializePlaylist(p, false));
@@ -380,18 +469,34 @@ void Save() {
 	to[u"customAccent"_q] = s.theme.customAccent.name(QColor::HexRgb);
 	to[u"heroEffect"_q] = s.theme.heroEffect;
 	to[u"topBarViz"_q] = s.theme.topBarViz;
+	to[u"topBarVizOpacity"_q] = s.theme.topBarVizOpacity;
 	to[u"glowIntensity"_q] = s.theme.glowIntensity;
 	to[u"cornerRadius"_q] = s.theme.cornerRadius;
 	to[u"blurIntensity"_q] = s.theme.blurIntensity;
 	to[u"ambientParticles"_q] = s.theme.ambientParticles;
 	to[u"beatPulse"_q] = s.theme.beatPulse;
 	to[u"hoverShimmer"_q] = s.theme.hoverShimmer;
+	to[u"dockPosition"_q] = s.theme.dockPosition;
+	to[u"railPosition"_q] = s.theme.railPosition;
+	to[u"showHeroBanner"_q] = s.theme.showHeroBanner;
+	to[u"rowDensity"_q] = s.theme.rowDensity;
+	to[u"dockStyle"_q] = s.theme.dockStyle;
+	to[u"fontFamily"_q] = s.theme.fontFamily;
+	to[u"fontScalePct"_q] = s.theme.fontScalePct;
+	to[u"animSpeed"_q] = s.theme.animSpeed;
 	root[u"theme"_q] = to;
 
 	root[u"apiBaseUrl"_q] = s.apiBaseUrl;
 	root[u"apiKey"_q] = s.apiKey;
 	root[u"waveMood"_q] = s.waveMood;
 	root[u"waveLanguage"_q] = s.waveLanguage;
+	root[u"cacheLikedTracksOffline"_q] = s.cacheLikedTracksOffline;
+	QJsonArray spArr;
+	for (const auto &p : s.searchPlatforms) spArr.push_back(p);
+	root[u"searchPlatforms"_q] = spArr;
+	QJsonArray wpArr;
+	for (const auto &p : s.wavePlatforms) wpArr.push_back(p);
+	root[u"wavePlatforms"_q] = wpArr;
 	root[u"proxyMode"_q] = s.proxyMode;
 	root[u"customProxyUrl"_q] = s.customProxyUrl;
 	root[u"ytDlpEnabled"_q] = s.ytDlpEnabled;

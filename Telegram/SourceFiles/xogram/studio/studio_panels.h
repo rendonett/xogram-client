@@ -70,6 +70,9 @@ public:
 	LayersDock(QWidget *parent, Fn<Document*()> document);
 
 	void refresh();
+	void setStylesCallback(Fn<void()> callback) {
+		_openStyles = std::move(callback);
+	}
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
@@ -81,6 +84,7 @@ private:
 	void showBlendMenu();
 
 	const Fn<Document*()> _document;
+	Fn<void()> _openStyles;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	TextButton *_blend = nullptr;
 	ValueSlider *_opacity = nullptr;
@@ -138,6 +142,9 @@ public:
 	void setTransformCallback(Fn<void(TransformAction)> callback) {
 		_transformAction = std::move(callback);
 	}
+	void setCropCallback(Fn<void(CropAction)> callback) {
+		_cropAction = std::move(callback);
+	}
 	void setStyleCallback(Fn<void()> callback) {
 		_styleChanged = std::move(callback);
 	}
@@ -155,6 +162,7 @@ private:
 	std::vector<base::unique_qptr<Ui::RpWidget>> _controls;
 	ValueSlider *_size = nullptr;
 	Fn<void(TransformAction)> _transformAction;
+	Fn<void(CropAction)> _cropAction;
 	Fn<void()> _styleChanged;
 
 };

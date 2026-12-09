@@ -26,6 +26,21 @@ struct ToolSettings {
 	double eraserSize = 40.;
 	double eraserOpacity = 1.;
 
+	double cloneSize = 36.;
+	double cloneOpacity = 1.;
+	double cloneHardness = 0.55;
+	bool cloneAllLayers = false;
+
+	enum class ToneRange {
+		Shadows,
+		Midtones,
+		Highlights,
+	};
+	double dodgeSize = 48.;
+	double dodgeExposure = 0.35;
+	bool burnMode = false; // false: Dodge (lighten), true: Burn (darken)
+	ToneRange dodgeRange = ToneRange::Midtones;
+
 	int fillTolerance = 32;
 	int fillGrow = 1;
 	bool fillAllLayers = true;
@@ -38,9 +53,22 @@ struct ToolSettings {
 	bool gradientRadial = false;
 	bool gradientToTransparent = true;
 
+	ShapeSpec::Kind shapeKind = ShapeSpec::Kind::Rectangle;
 	double shapeWidth = 6.;
+	double shapeCornerRadius = 16.;
+	int shapeSides = 5;
 	bool shapeFill = false;
 	bool shapeLayers = true; // each shape on its own, editable
+
+	enum class CropAspect {
+		Free,
+		Square1x1,
+		Portrait4x5,
+		Wide16x9,
+		Story9x16,
+		Sticker512,
+	};
+	CropAspect cropAspect = CropAspect::Free;
 
 	enum class SelectMode {
 		Replace,
@@ -66,6 +94,13 @@ enum class TransformAction {
 	Reset,
 };
 
+enum class CropAction {
+	Apply,
+	Cancel,
+	Reset,
+	AspectChanged,
+};
+
 class Canvas final : public Ui::RpWidget {
 public:
 	Canvas(QWidget *parent, not_null<ToolSettings*> settings);
@@ -80,6 +115,10 @@ public:
 	void zoomBy(double factor, std::optional<QPointF> around = std::nullopt);
 	void rotateTo(double angle);
 	void setMirror(bool mirror);
+	[[nodiscard]] QPointF center() const {
+		return _center;
+	}
+	void setView(QPointF center, double zoom, double angle, bool mirror);
 	[[nodiscard]] double zoom() const {
 		return _zoom;
 	}
@@ -101,6 +140,12 @@ public:
 	[[nodiscard]] bool transforming() const {
 		return _transform.on;
 	}
+	void cropAction(CropAction action);
+	[[nodiscard]] bool cropping() const {
+		return _crop.on;
+	}
+	void setStickerMode(bool on);
+	void setStickerEstimatedBytes(qint64 bytes);
 
 	[[nodiscard]] rpl::producer<> viewChanges() const;
 	[[nodiscard]] rpl::producer<QPoint> cursorMoves() const; // document px
@@ -126,6 +171,8 @@ private:
 	enum class Gesture {
 		None,
 		Paint,
+		CloneStamp,
+		DodgeBurn,
 		Pan,
 		Rotate,
 		Zoom,
@@ -137,10 +184,17 @@ private:
 		Move,
 		Pick,
 		Transform,
+		Crop,
 	};
 	enum TransformHandle {
 		kMoveHandle = 8,
 		kRotateHandle = 9,
+	};
+	struct CropState {
+		bool on = false;
+		QRectF rect;
+		QRectF pressRect;
+		int handle = -1; // 0..3 corners, 4..7 edges, 8 move, 9 draw new
 	};
 	struct Transforming {
 		bool on = false;
@@ -173,6 +227,14 @@ private:
 	void beginPaint(QPointF doc, double pressure, bool eraser);
 	void continuePaint(QPointF doc, double pressure);
 	void finishPaint();
+	void beginClone(QPointF doc);
+	void continueClone(QPointF doc);
+	void stampCloneDab(QPointF doc);
+	void finishClone();
+	void beginDodgeBurn(QPointF doc);
+	void continueDodgeBurn(QPointF doc);
+	void applyDodgeBurnDab(QPointF doc);
+	void finishDodgeBurn();
 	void fill(QPointF doc);
 	void pick(QPointF doc);
 	void commitGradient(QPointF from, QPointF to);
@@ -193,6 +255,16 @@ private:
 	[[nodiscard]] int transformHandleAt(QPointF widget) const;
 	void updateTransformCursor(QPointF widget);
 	void paintTransform(QPainter &p);
+	void beginCrop();
+	void commitCrop();
+	void cancelCrop();
+	void applyCropAspect();
+	void dragCrop(QPointF doc);
+	[[nodiscard]] int cropHandleAt(QPointF widget) const;
+	void updateCropCursor(QPointF widget);
+	void paintCrop(QPainter &p);
+	void paintStickerGuides(QPainter &p);
+	[[nodiscard]] double activeBrushRadius(Tool tool) const;
 	[[nodiscard]] ShapeSpec shapeSpec(
 		QPointF from,
 		QPointF to,
@@ -259,6 +331,24 @@ private:
 	bool _floatingWhole = false;
 
 	Transforming _transform;
+	CropState _crop;
+
+	// Clone Stamp & Dodge/Burn retouching.
+	bool _cloneHasSource = false;
+	QPointF _cloneSource;
+	QPointF _cloneOffset;
+	QPointF _cloneLastDoc;
+	QImage _cloneSnapshot;
+	QImage _cloneBefore;
+	QRect _cloneBounds;
+
+	QPointF _retouchLastDoc;
+	QImage _retouchBefore;
+	QRect _retouchBounds;
+
+	// Sticker mode guides & live size badge.
+	bool _stickerMode = false;
+	qint64 _stickerEstimatedBytes = -1;
 
 	Overlay _overlay;
 	bool _overlayOn = false;

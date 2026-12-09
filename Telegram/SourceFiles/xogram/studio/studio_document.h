@@ -7,6 +7,8 @@
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 
+#include <unordered_map>
+
 namespace Xogram::Studio {
 
 enum class Blend {
@@ -48,19 +50,26 @@ struct TextSpec {
 [[nodiscard]] QRectF TextBounds(const TextSpec &spec); // in the picture
 [[nodiscard]] QImage RenderText(const TextSpec &spec, QSize size);
 
-// A shape layer: a line, a rectangle or an ellipse kept as geometry.
+// A shape layer: a line, rectangle, ellipse, rounded rect, polygon, star or arrow kept as geometry.
 struct ShapeSpec {
 	enum class Kind {
 		Line,
 		Rectangle,
 		Ellipse,
+		RoundedRect,
+		Polygon,
+		Star,
+		Arrow,
 	};
 	Kind kind = Kind::Rectangle;
-	QPointF from; // a line goes from-to, the others fill the box
+	QPointF from; // a line/arrow goes from-to, the others fill the box
 	QPointF to;
 	QColor color = QColor(24, 24, 28);
 	double width = 6.;
 	bool fill = false;
+	double cornerRadius = 16.; // RoundedRect corner radius
+	int sides = 5; // Polygon sides / Star points (3..24)
+	double innerRatio = 0.45; // Star inner radius ratio
 	QTransform transform; // the geometry is moved, the stroke stays even
 
 	friend inline bool operator==(
@@ -70,6 +79,50 @@ struct ShapeSpec {
 [[nodiscard]] QPainterPath ShapePath(const ShapeSpec &spec); // transformed
 [[nodiscard]] QImage RenderShape(const ShapeSpec &spec, QSize size);
 [[nodiscard]] bool ShapeHit(const ShapeSpec &spec, QPointF point);
+
+// Non-destructive live layer styles composited dynamically without rasterizing text/shapes.
+struct LayerStyle {
+	enum class StrokePosition {
+		Outside,
+		Center,
+		Inside,
+	};
+	bool strokeEnabled = false;
+	int strokeWidth = 6;
+	QColor strokeColor = QColor(255, 255, 255);
+	StrokePosition strokePosition = StrokePosition::Outside;
+
+	bool dropShadowEnabled = false;
+	QColor dropShadowColor = QColor(0, 0, 0);
+	int dropShadowOffsetX = 0;
+	int dropShadowOffsetY = 6;
+	int dropShadowBlur = 10;
+	double dropShadowOpacity = 0.55;
+
+	bool outerGlowEnabled = false;
+	QColor outerGlowColor = QColor(0x3b, 0x9e, 0xff);
+	int outerGlowRadius = 12;
+	double outerGlowOpacity = 0.75;
+
+	bool colorOverlayEnabled = false;
+	QColor colorOverlayColor = QColor(0x2b, 0x82, 0xf6);
+	double colorOverlayOpacity = 0.5;
+
+	[[nodiscard]] bool active() const {
+		return (strokeEnabled && strokeWidth > 0)
+			|| (dropShadowEnabled && dropShadowOpacity > 0.)
+			|| (outerGlowEnabled && outerGlowRadius > 0 && outerGlowOpacity > 0.)
+			|| (colorOverlayEnabled && colorOverlayOpacity > 0.);
+	}
+
+	friend inline bool operator==(
+		const LayerStyle &,
+		const LayerStyle &) = default;
+};
+[[nodiscard]] int LayerStylePadding(const LayerStyle &style);
+[[nodiscard]] QImage RenderLayerStyle(
+	const QImage &source,
+	const LayerStyle &style);
 
 // What keeps a layer editable; empty for plain pixels.
 struct VectorState {
@@ -98,6 +151,7 @@ struct Layer {
 	bool maskLinked = true; // moves and transforms with the layer
 	std::optional<TextSpec> text; // painting on it makes it pixels
 	std::optional<ShapeSpec> shape; // the same
+	LayerStyle style; // non-destructive live fx
 
 	[[nodiscard]] VectorState vector() const {
 		return { text, shape };
@@ -193,6 +247,14 @@ public:
 		int index,
 		const QString &what,
 		Fn<void(Layer&)> change);
+	// Live non-destructive preview update (does not push undo until committed).
+	void setLayerStylePreview(int layerId, const LayerStyle &style);
+	// Live whole-sticker post-FX (outline / drop shadow) used in 512x512 sticker mode.
+	[[nodiscard]] const LayerStyle &stickerStyle() const {
+		return _stickerStyle;
+	}
+	void setStickerStyle(const LayerStyle &style);
+	[[nodiscard]] int activeStylePadding() const;
 	void clearLayer();
 	void flattenImage();
 	// Every layer at once: flips, turns, canvas and image size.
@@ -298,7 +360,17 @@ private:
 		qint64 bytes = 0;
 	};
 
+	struct StyledCache {
+		QImage rendered;
+		LayerStyle style;
+		qint64 imageKey = 0;
+		qint64 maskKey = 0;
+		bool maskEnabled = true;
+	};
+
 	void push(Step step);
+	void invalidateStyleCache(int layerId = 0) const;
+	[[nodiscard]] const QImage &styledLayerImage(const Layer &layer) const;
 	void compositeFrame(
 		QImage &target,
 		QRect rect,
@@ -321,6 +393,9 @@ private:
 	QPainterPath _selection;
 	mutable QImage _coverage;
 	mutable QPainterPath _coverageOf;
+	LayerStyle _stickerStyle;
+	mutable std::unordered_map<int, StyledCache> _styleCache;
+	mutable QImage _preStickerBuffer;
 
 	std::vector<Step> _steps;
 	int _position = 0; // steps before it are done

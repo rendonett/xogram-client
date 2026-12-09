@@ -97,7 +97,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "xogram/media/sticker_pack_box.h"
 #include "xogram/media/video_editor.h"
 #include "xogram/net/ws_bridge_box.h"
-#include "xogram/tour.h"
 #include "xogram/plugins/xogram_plugins.h"
 #include "xogram/studio/studio_window.h"
 
@@ -891,12 +890,6 @@ void MainMenu::setupMenu() {
 		{ &st::menuIconCustomize }
 	)->setClickedCallback([=] {
 		Xogram::Plugins::ShowPluginsBox(controller);
-	});
-	addAction(
-		rpl::single(u"What's in xogram"_q),
-		{ &st::menuIconFaq }
-	)->setClickedCallback([=] {
-		Xogram::Tour::Show(controller);
 	});
 	addAction(
 		rpl::single(u"Bypass blocking"_q),

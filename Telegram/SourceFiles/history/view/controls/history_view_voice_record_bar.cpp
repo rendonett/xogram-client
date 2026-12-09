@@ -2857,8 +2857,27 @@ void VoiceRecordBar::setTranscribeButtonVisible(bool visible) {
 		_fxButton->raise();
 	}
 	const bool anyVisible = visible || showFx;
-	const auto from = _transcribeShowAnimation.value(anyVisible ? 0. : 1.);
-	const auto to = anyVisible ? 1. : 0.;
+	if (!anyVisible) {
+		hideFloatingButtonsFast();
+		return;
+	}
+	const auto from = _transcribeShowAnimation.value(0.);
+	const auto to = 1.;
+	if (anim::Disabled() || from == to) {
+		_transcribeShowAnimation.stop();
+		updateTranscribeGeometry();
+		if (_transcribeButton) {
+			_transcribeButton->setProperty("reveal", visible ? 1.0 : 0.0);
+			_transcribeButton->setVisible(visible);
+			if (visible) _transcribeButton->update();
+		}
+		if (_fxButton) {
+			_fxButton->setProperty("reveal", showFx ? 1.0 : 0.0);
+			_fxButton->setVisible(showFx);
+			if (showFx) _fxButton->update();
+		}
+		return;
+	}
 	_transcribeShowAnimation.start([=](float64 v) {
 		updateTranscribeGeometry();
 		if (_transcribeButton) {
@@ -2876,6 +2895,20 @@ void VoiceRecordBar::setTranscribeButtonVisible(bool visible) {
 			}
 		}
 	}, from, to, st::universalDuration, anim::easeOutBack);
+}
+
+void VoiceRecordBar::hideFloatingButtonsFast() {
+	_transcribeShowAnimation.stop();
+	_transcribeShown = false;
+	_fxShown = false;
+	if (_transcribeButton) {
+		_transcribeButton->setProperty("reveal", 0.0);
+		_transcribeButton->hide();
+	}
+	if (_fxButton) {
+		_fxButton->setProperty("reveal", 0.0);
+		_fxButton->hide();
+	}
 }
 
 void VoiceRecordBar::init() {
@@ -3129,11 +3162,12 @@ void VoiceRecordBar::init() {
 }
 
 void VoiceRecordBar::prepareOnSendPress() {
+	++_recordGeneration;
 	_recordingTipRequire = crl::now();
 	_recordingVideo = (_send->type() == Ui::SendButton::Type::Round);
 	_fullRecord = false;
 	_ttlButton = nullptr;
-	setTranscribeButtonVisible(false);
+	hideFloatingButtonsFast();
 	clearResumeState();
 	_lock->setRecordingVideo(_recordingVideo);
 }
@@ -3474,6 +3508,7 @@ void VoiceRecordBar::recordUpdated(quint16 level, int samples) {
 
 void VoiceRecordBar::stop(bool send) {
 	if (isHidden() && !send) {
+		hideFloatingButtonsFast();
 		return;
 	} else if (send && _pauseInsteadSend) {
 		_fullRecord = true;
@@ -3481,6 +3516,8 @@ void VoiceRecordBar::stop(bool send) {
 		_lockShowing = false;
 		return;
 	}
+	++_recordGeneration;
+	hideFloatingButtonsFast();
 	const auto ttlBeforeHide = peekTTLState();
 	auto disappearanceCallback = [=] {
 		hide();
@@ -3492,6 +3529,7 @@ void VoiceRecordBar::stop(bool send) {
 }
 
 void VoiceRecordBar::finish() {
+	++_recordGeneration;
 	_recordingLifetime.destroy();
 	_lockShowing = false;
 	_inField = false;
@@ -3501,6 +3539,7 @@ void VoiceRecordBar::finish() {
 
 	_showAnimation.stop();
 	_lockToStopAnimation.stop();
+	hideFloatingButtonsFast();
 
 	_listen = nullptr;
 
@@ -3515,16 +3554,11 @@ void VoiceRecordBar::finish() {
 }
 
 void VoiceRecordBar::hideFast() {
+	++_recordGeneration;
 	hide();
 	_lock->hide();
 	_level->hide();
-	setTranscribeButtonVisible(false);
-	if (_transcribeButton) {
-		_transcribeButton->hide();
-	}
-	if (_fxButton) {
-		_fxButton->hide();
-	}
+	hideFloatingButtonsFast();
 	[[maybe_unused]] const auto s = takeTTLState();
 	_keyFilterInRecordingState = nullptr;
 }
@@ -3640,7 +3674,12 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 			});
 			instance()->pause(true);
 		} else {
+			const auto gen = _recordGeneration;
 			instance()->pause(true, crl::guard(this, [=](Result &&data) {
+				if (gen != _recordGeneration || isHidden()) {
+					hideFloatingButtonsFast();
+					return;
+				}
 				const auto rawDuration = data.duration;
 				auto combined = mergeWithResumePrefix(
 					ToRoundVideoResult(std::move(data)));
@@ -3868,6 +3907,8 @@ void VoiceRecordBar::requestToSendWithOptions(Api::SendOptions options) {
 			this,
 			[=, this](Fn<void()> &&close)
 			{
+				++_recordGeneration;
+				hideFloatingButtonsFast();
 				if (!video && Xogram::VoiceMod::ShouldProcessRecordedVoice()) {
 					const auto rawBytes = _data.content;
 					const auto rawWf = _data.waveform;
@@ -3953,6 +3994,8 @@ bool VoiceRecordBar::isActive() const {
 }
 
 void VoiceRecordBar::hideAnimated() {
+	++_recordGeneration;
+	hideFloatingButtonsFast();
 	if (isHidden()) {
 		return;
 	}

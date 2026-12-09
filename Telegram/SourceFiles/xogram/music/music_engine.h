@@ -87,24 +87,34 @@ struct EqualizerConfig {
 };
 
 struct MusicThemeConfig {
-	QString themeId = u"obsidian_dot"_q;    // obsidian_dot | liquid_glass | vinyl_studio | cyber_synth | aurora_mist | paper_minimal
+	QString themeId = u"obsidian_dot"_q;    // obsidian_dot | liquid_glass | vinyl_studio | cyber_synth | aurora_mist | paper_minimal | midnight_velvet | nordic_frost | monolith_pro | solaris_sunset
 	bool syncWithXogramTheme = false;       // Optional binding to xogram Appearance / Telegram theme (like Notes!)
 	bool dynamicCoverColor = true;          // Blend dominant color from active track's album cover
 	bool useCustomAccent = false;           // Override accent color manually
 	QColor customAccent = QColor(0x63, 0x66, 0xf1);
-	QString heroEffect = u"auto"_q;         // auto | dot_matrix | vinyl | aurora | cyber_bars | circular
+	QString heroEffect = u"auto"_q;         // auto | dot_matrix | vinyl | aurora | cyber_bars | circular | vu_master
 	QString topBarViz = u"dot_matrix"_q;    // dot_matrix | liquid_wave | cyber_bars | synth_particles | minimal_glow | off
+	int topBarVizOpacity = 85;              // 20..100
 	int glowIntensity = 75;                 // 0..100
 	int cornerRadius = 14;                  // 4..24
 	int blurIntensity = 75;                 // 0..100
 	bool ambientParticles = true;           // Floating stardust / bokeh reacting to bass
 	bool beatPulse = true;                  // Bass-reactive aura & play-ring pulse
 	bool hoverShimmer = true;               // Glass / specular sweep shimmer on cards & dock
+	QString dockPosition = u"bottom"_q;     // bottom | top
+	QString railPosition = u"left"_q;       // left | right | top
+	bool showHeroBanner = true;             // Show/hide Hero sculpture banner on Home
+	QString rowDensity = u"normal"_q;       // compact | normal | cozy
+	QString dockStyle = u"glass"_q;         // glass | monolith | floating
+	QString fontFamily;                     // Empty = system/Inter default, or any installed font
+	int fontScalePct = 100;                 // 85..120
+	QString animSpeed = u"normal"_q;        // off | calm | normal | energetic
 };
 
 struct MusicSettings {
 	std::vector<MusicTrack> library;
-	std::vector<MusicTrack> vkLibrary; // Synced VK Music library tracks (searchable in main search!)
+	std::vector<MusicTrack> vkLibrary;   // Synced VK Music library tracks (searchable in main search!)
+	std::vector<MusicTrack> likedTracks; // User's liked tracks across all platforms (with optional offline cache path)
 	std::vector<MusicPlaylist> playlists;
 	std::vector<ServiceConnection> services;
 	EqualizerConfig eq;
@@ -114,6 +124,9 @@ struct MusicSettings {
 	QStringList tgMusicChannels; // User-configured Telegram music channels (@username) for MTProto resolver
 	QString waveMood = u"any"_q; // any | chill | energetic | focus | phonk | sad
 	QString waveLanguage = u"any"_q; // any | ru | foreign
+	QStringList searchPlatforms; // Empty = all platforms; otherwise subset of: tg, vk, sc, ym, itunes, audius, local
+	QStringList wavePlatforms;   // Empty = all platforms; otherwise subset of: tg, vk, sc, ym, local
+	bool cacheLikedTracksOffline = false; // Auto-cache liked tracks permanently for offline playback
 	QString proxyMode = u"auto"_q; // auto | always | custom | off
 	QString customProxyUrl;      // e.g. http://127.0.0.1:7897 or socks5://127.0.0.1:2081
 	bool ytDlpEnabled = true;    // Optional fast yt-dlp resolver (auto-used if yt-dlp binary is installed)
@@ -124,8 +137,16 @@ void Init();
 [[nodiscard]] MusicSettings &Current();
 void Save();
 [[nodiscard]] QString MusicCacheDir();
+[[nodiscard]] QString MusicOfflineLikesDir();
 [[nodiscard]] QString MusicStateDbPath();
 [[nodiscard]] QString ServiceToken(const QString &serviceId);
+
+// Likes & optional offline cache helpers
+[[nodiscard]] QString TrackLikeKey(const QString &artist, const QString &title);
+[[nodiscard]] bool IsTrackLiked(const QString &artist, const QString &title);
+[[nodiscard]] const MusicTrack *FindLikedTrack(const QString &artist, const QString &title);
+bool ToggleLikeTrack(const MusicTrack &track);
+void SetLikedTrackOfflinePath(const QString &artist, const QString &title, const QString &offlinePath);
 
 // Scans metadata (title, artist, album, duration) of a local audio file via libavformat.
 [[nodiscard]] MusicTrack ProbeAudioTrack(const QString &filePath);

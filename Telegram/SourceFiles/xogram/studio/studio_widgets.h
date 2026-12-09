@@ -30,6 +30,8 @@ struct Theme {
 enum class Tool {
 	Brush,
 	Eraser,
+	CloneStamp,
+	DodgeBurn,
 	Fill,
 	Gradient,
 	Picker,
@@ -39,6 +41,7 @@ enum class Tool {
 	SelectLasso,
 	Wand,
 	Transform,
+	Crop,
 	Line,
 	Rectangle,
 	Ellipse,

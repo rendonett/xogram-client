@@ -104,6 +104,13 @@ void PaintGlyph(QPainter &p, QRectF r, QColor color, const QString &kind) {
 		p.drawPath(half);
 		p.setBrush(Qt::NoBrush);
 		p.drawEllipse(QRectF(at(7.5, 7.5), at(16.5, 16.5)));
+	} else if (kind == u"fx"_q) {
+		auto f = st::semiboldFont->f;
+		f.setPixelSize(int(13 * s));
+		f.setItalic(true);
+		p.setFont(f);
+		p.setPen(color);
+		p.drawText(r, Qt::AlignCenter, u"fx"_q);
 	}
 }
 
@@ -510,6 +517,9 @@ protected:
 			} else if (layer.shape) {
 				details += u" · shape"_q;
 			}
+			if (layer.style.active()) {
+				details += u" · fx"_q;
+			}
 			p.drawText(
 				QRect(left, r.y() + h / 2, textWidth, h / 2 - Px(6)),
 				Qt::AlignLeft | Qt::AlignVCenter,
@@ -702,6 +712,11 @@ LayersDock::LayersDock(QWidget *parent, Fn<Document*()> document)
 			d->addMask(!d->selection().isEmpty());
 		} else if (layer) {
 			d->setEditingMask(!d->editingMask());
+		}
+	});
+	button(u"fx"_q, u"Live Layer Styles (Stroke, Shadow, Glow, Overlay)"_q, [=](Document *) {
+		if (_openStyles) {
+			_openStyles();
 		}
 	});
 	button(u"delete"_q, u"Delete layer"_q, [](Document *d) {
@@ -1037,8 +1052,8 @@ void OptionsBar::rebuild() {
 		_controls.push_back(std::move(widget));
 		return raw;
 	};
-	const auto button = [&](QString text, bool active, Fn<void()> click) {
-		auto widget = base::make_unique_q<TextButton>(this, text);
+	const auto button = [&](QString text, bool active, Fn<void()> click, bool accent = false) {
+		auto widget = base::make_unique_q<TextButton>(this, text, accent);
 		widget->setActive(active);
 		widget->setClickedCallback([=](QPoint) {
 			// The panel is rebuilt by the change: not inside the click of
@@ -1157,6 +1172,71 @@ void OptionsBar::rebuild() {
 		});
 		stroke();
 		break;
+	case Tool::CloneStamp:
+		_size = slider({
+			.label = u"Size"_q,
+			.value = s.cloneSize,
+			.min = 1.,
+			.max = 500.,
+			.suffix = u" px"_q,
+			.logarithmic = true,
+			.changed = [=](double v) { _settings->cloneSize = v; },
+		});
+		slider({
+			.label = u"Opacity"_q,
+			.value = s.cloneOpacity,
+			.min = 0.05,
+			.max = 1.,
+			.suffix = u"%"_q,
+			.display = 100.,
+			.changed = [=](double v) { _settings->cloneOpacity = v; },
+		});
+		slider({
+			.label = u"Hardness"_q,
+			.value = s.cloneHardness,
+			.min = 0.,
+			.max = 1.,
+			.suffix = u"%"_q,
+			.display = 100.,
+			.changed = [=](double v) { _settings->cloneHardness = v; },
+		});
+		button(u"All layers"_q, s.cloneAllLayers, [=] {
+			_settings->cloneAllLayers = !_settings->cloneAllLayers;
+		});
+		hint(u"Alt+click sets source"_q);
+		break;
+	case Tool::DodgeBurn: {
+		_size = slider({
+			.label = u"Size"_q,
+			.value = s.dodgeSize,
+			.min = 1.,
+			.max = 500.,
+			.suffix = u" px"_q,
+			.logarithmic = true,
+			.changed = [=](double v) { _settings->dodgeSize = v; },
+		});
+		slider({
+			.label = u"Exposure"_q,
+			.value = s.dodgeExposure,
+			.min = 0.05,
+			.max = 1.,
+			.suffix = u"%"_q,
+			.display = 100.,
+			.changed = [=](double v) { _settings->dodgeExposure = v; },
+		});
+		button(u"Dodge"_q, !s.burnMode, [=] { _settings->burnMode = false; });
+		button(u"Burn"_q, s.burnMode, [=] { _settings->burnMode = true; });
+		using Range = ToolSettings::ToneRange;
+		button(u"Shadows"_q, s.dodgeRange == Range::Shadows, [=] {
+			_settings->dodgeRange = Range::Shadows;
+		});
+		button(u"Midtones"_q, s.dodgeRange == Range::Midtones, [=] {
+			_settings->dodgeRange = Range::Midtones;
+		});
+		button(u"Highlights"_q, s.dodgeRange == Range::Highlights, [=] {
+			_settings->dodgeRange = Range::Highlights;
+		});
+	} break;
 	case Tool::Fill:
 		slider({
 			.label = u"Tolerance"_q,
@@ -1199,8 +1279,24 @@ void OptionsBar::rebuild() {
 		break;
 	case Tool::Line:
 	case Tool::Rectangle:
-	case Tool::Ellipse:
-		slider({
+	case Tool::Ellipse: {
+		using Kind = ShapeSpec::Kind;
+		const auto kindBtn = [&](QString label, Kind kind) {
+			button(label, s.shapeKind == kind, [=] {
+				_settings->shapeKind = kind;
+				if (_styleChanged) {
+					_styleChanged();
+				}
+			});
+		};
+		kindBtn(u"Rect"_q, Kind::Rectangle);
+		kindBtn(u"Round"_q, Kind::RoundedRect);
+		kindBtn(u"Ellipse"_q, Kind::Ellipse);
+		kindBtn(u"Poly"_q, Kind::Polygon);
+		kindBtn(u"Star"_q, Kind::Star);
+		kindBtn(u"Arrow"_q, Kind::Arrow);
+		kindBtn(u"Line"_q, Kind::Line);
+		auto *widthSlider = slider({
 			.label = u"Width"_q,
 			.value = s.shapeWidth,
 			.min = 1.,
@@ -1214,15 +1310,45 @@ void OptionsBar::rebuild() {
 				}
 			},
 		});
-		if (s.tool != Tool::Line) {
+		widthSlider->resize(Px(120), Px(26));
+		if (s.shapeKind == Kind::RoundedRect) {
+			auto *radSlider = slider({
+				.label = u"Radius"_q,
+				.value = s.shapeCornerRadius,
+				.min = 0.,
+				.max = 120.,
+				.suffix = u" px"_q,
+				.changed = [=](double v) {
+					_settings->shapeCornerRadius = v;
+					if (_styleChanged) {
+						_styleChanged();
+					}
+				},
+			});
+			radSlider->resize(Px(120), Px(26));
+		} else if (s.shapeKind == Kind::Polygon || s.shapeKind == Kind::Star) {
+			auto *sidesSlider = slider({
+				.label = (s.shapeKind == Kind::Star) ? u"Points"_q : u"Sides"_q,
+				.value = double(s.shapeSides),
+				.min = 3.,
+				.max = 12.,
+				.changed = [=](double v) {
+					_settings->shapeSides = std::clamp(int(std::lround(v)), 3, 24);
+					if (_styleChanged) {
+						_styleChanged();
+					}
+				},
+			});
+			sidesSlider->resize(Px(110), Px(26));
+		}
+		if (s.shapeKind != Kind::Line) {
 			button(u"Outline"_q, !s.shapeFill, [=] { _settings->shapeFill = false; });
 			button(u"Filled"_q, s.shapeFill, [=] { _settings->shapeFill = true; });
 		}
-		button(u"Editable layer"_q, s.shapeLayers, [=] {
+		button(u"Editable"_q, s.shapeLayers, [=] {
 			_settings->shapeLayers = !_settings->shapeLayers;
 		});
-		hint(u"Shift: straight / square"_q);
-		break;
+	} break;
 	case Tool::SelectRect:
 	case Tool::SelectEllipse:
 	case Tool::SelectLasso: {
@@ -1276,7 +1402,7 @@ void OptionsBar::rebuild() {
 				}
 			};
 		};
-		button(u"Apply"_q, false, action(TransformAction::Apply));
+		button(u"Apply"_q, false, action(TransformAction::Apply), true);
 		button(u"Cancel"_q, false, action(TransformAction::Cancel));
 		button(u"Reset"_q, false, action(TransformAction::Reset));
 		button(u"⇆ Flip"_q, false, action(TransformAction::FlipHorizontal));
@@ -1284,6 +1410,38 @@ void OptionsBar::rebuild() {
 		button(u"⟲ 90°"_q, false, action(TransformAction::RotateLeft));
 		button(u"⟳ 90°"_q, false, action(TransformAction::RotateRight));
 		hint(u"Shift: proportions · Alt: from the center · Ctrl+corner: perspective"_q);
+	} break;
+	case Tool::Crop: {
+		using A = ToolSettings::CropAspect;
+		const auto ratioBtn = [&](QString label, A aspect) {
+			button(label, s.cropAspect == aspect, [=] {
+				_settings->cropAspect = aspect;
+				if (_cropAction) {
+					_cropAction(CropAction::AspectChanged);
+				}
+			});
+		};
+		ratioBtn(u"Free"_q, A::Free);
+		ratioBtn(u"1:1"_q, A::Square1x1);
+		ratioBtn(u"4:5"_q, A::Portrait4x5);
+		ratioBtn(u"16:9"_q, A::Wide16x9);
+		ratioBtn(u"9:16"_q, A::Story9x16);
+		ratioBtn(u"512×512"_q, A::Sticker512);
+		button(u"✓ Apply (Enter)"_q, false, [=] {
+			if (_cropAction) {
+				_cropAction(CropAction::Apply);
+			}
+		}, true);
+		button(u"Cancel (Esc)"_q, false, [=] {
+			if (_cropAction) {
+				_cropAction(CropAction::Cancel);
+			}
+		});
+		button(u"Reset"_q, false, [=] {
+			if (_cropAction) {
+				_cropAction(CropAction::Reset);
+			}
+		});
 	} break;
 	case Tool::Move:
 		hint(u"Drag the layer, or what is selected"_q);
@@ -1330,10 +1488,14 @@ void OptionsBar::rebuild() {
 }
 
 void OptionsBar::syncSize() {
-	if (_size) {
-		_size->setValue((_settings->tool == Tool::Eraser)
-			? _settings->eraserSize
-			: _settings->brushSize);
+	if (!_size) {
+		return;
+	}
+	switch (_settings->tool) {
+	case Tool::Eraser: _size->setValue(_settings->eraserSize); break;
+	case Tool::CloneStamp: _size->setValue(_settings->cloneSize); break;
+	case Tool::DodgeBurn: _size->setValue(_settings->dodgeSize); break;
+	default: _size->setValue(_settings->brushSize); break;
 	}
 }
 
@@ -1369,16 +1531,17 @@ Toolbox::Toolbox(
 , _colorClicked(std::move(colorClicked))
 , _swap(std::move(swap)) {
 	for (const auto tool : {
-			Tool::Brush, Tool::Eraser, Tool::Fill, Tool::Gradient, Tool::Picker,
-			Tool::Move, Tool::Transform, Tool::SelectRect, Tool::SelectEllipse,
-			Tool::SelectLasso, Tool::Wand,
+			Tool::Brush, Tool::Eraser, Tool::CloneStamp, Tool::DodgeBurn,
+			Tool::Fill, Tool::Gradient, Tool::Picker,
+			Tool::Move, Tool::Transform, Tool::Crop,
+			Tool::SelectRect, Tool::SelectEllipse, Tool::SelectLasso, Tool::Wand,
 			Tool::Line, Tool::Rectangle, Tool::Ellipse, Tool::Text,
 			Tool::Hand, Tool::Zoom }) {
 		const auto button = Ui::CreateChild<IconButton>(
 			this,
 			[=](QPainter &p, QRectF r, QColor c) { PaintToolIcon(p, r, tool, c); },
 			ToolName(tool),
-			Px(38));
+			Px(32));
 		button->setClickedCallback([=] { chosen(tool); });
 		_buttons.emplace_back(tool, button);
 	}
@@ -1394,25 +1557,41 @@ void Toolbox::refresh() {
 }
 
 void Toolbox::resizeEvent(QResizeEvent *e) {
-	// The buttons shrink to fit a low window, the colors stay below.
-	const auto room = height() - Px(96) - Px(8) - Px(30);
+	// Compact 2-column PhotoCraft toolbox; swatches stay anchored below.
+	const auto twoCols = width() >= Px(60);
+	const auto cols = twoCols ? 2 : 1;
+	const auto pad = Px(4);
+	const auto gap = Px(2);
+	const auto room = height() - Px(86) - Px(16) - Px(24);
+	const auto rowsEst = (int(_buttons.size()) + cols - 1) / cols + 3;
+	const auto maxW = (width() - pad * 2 - gap * (cols - 1)) / cols;
 	const auto size = std::clamp(
-		room / std::max(int(_buttons.size()), 1),
-		Px(26),
-		Px(38));
+		std::min(maxW, room / std::max(rowsEst, 1)),
+		Px(24),
+		Px(34));
 	for (const auto &[tool, button] : _buttons) {
 		button->resize(size, size);
 	}
+	const auto totalW = size * cols + gap * (cols - 1);
+	const auto startX = (width() - totalW) / 2;
 	auto y = Px(8);
+	auto col = 0;
 	auto group = 0;
 	const auto groups = std::array<Tool, 3>{ Tool::Move, Tool::Line, Tool::Hand };
 	for (const auto &[tool, button] : _buttons) {
 		if (group < 3 && tool == groups[group]) {
-			y += Px(10);
+			if (col > 0) {
+				y += size + gap;
+				col = 0;
+			}
+			y += Px(8);
 			++group;
 		}
-		button->moveToLeft((width() - button->width()) / 2, y);
-		y += button->height() + Px(1);
+		button->moveToLeft(startX + col * (size + gap), y);
+		if (++col >= cols) {
+			col = 0;
+			y += size + gap;
+		}
 	}
 	const auto swatch = Px(26);
 	const auto top = height() - Px(64);

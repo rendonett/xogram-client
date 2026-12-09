@@ -1004,6 +1004,15 @@ QRect ColorPicker::rowRect() const {
 	for (const auto &button : _toolButtons) {
 		result = result.united(button->geometry());
 	}
+	if (_studioButton) {
+		result = result.united(_studioButton->geometry());
+	}
+	if (_fillButton) {
+		result = result.united(_fillButton->geometry());
+	}
+	if (_selectButton) {
+		result = result.united(_selectButton->geometry());
+	}
 	return result.united(_toolSelection->geometry());
 }
 
@@ -1026,6 +1035,15 @@ QImage ColorPicker::grabRow() const {
 	draw(_colorButton.get());
 	for (const auto &button : _toolButtons) {
 		draw(button.get());
+	}
+	if (_studioButton) {
+		draw(_studioButton.get());
+	}
+	if (_fillButton) {
+		draw(_fillButton.get());
+	}
+	if (_selectButton) {
+		draw(_selectButton.get());
 	}
 	draw(_toolSelection.get());
 	return result;

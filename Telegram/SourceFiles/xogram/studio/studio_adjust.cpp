@@ -20,6 +20,9 @@
 
 #include <QtCore/QRandomGenerator>
 
+#include <algorithm>
+#include <cmath>
+
 namespace Xogram::Studio {
 namespace {
 
@@ -102,16 +105,27 @@ private:
 
 };
 
-[[nodiscard]] std::array<uchar, 256> ToneLut(const Adjustments &a) {
+[[nodiscard]] std::array<uchar, 256> ChannelToneLut(
+		const Adjustments &a,
+		const std::vector<QPointF> &channelCurve) {
 	auto result = std::array<uchar, 256>();
-	const auto curve = MonotoneCurve(a.curve);
+	const auto masterCurve = MonotoneCurve(a.curve);
+	const auto subCurve = MonotoneCurve(channelCurve);
 	const auto gain = std::pow(2., a.exposure);
 	const auto black = -a.blacks / 100. * 0.25;
 	const auto white = 1. - a.whites / 100. * 0.25;
+	const auto lvlBlack = std::clamp(a.levelsBlack, 0., 245.) / 255.;
+	const auto lvlWhite = std::max(lvlBlack + 0.01, std::clamp(a.levelsWhite, 10., 255.) / 255.);
+	const auto invGamma = 1. / std::clamp(a.levelsGamma, 0.1, 3.0);
+	const auto hasLevels = (a.levelsBlack > 0. || a.levelsWhite < 255. || std::abs(a.levelsGamma - 1.) > 1e-4);
 	const auto contrast = 1. + a.contrast / 100. * ((a.contrast > 0) ? 0.9 : 0.7);
 	for (auto i = 0; i != 256; ++i) {
 		auto x = i / 255. * gain;
 		x = (x - black) / std::max(white - black, 0.01);
+		if (hasLevels) {
+			x = Clamp01((x - lvlBlack) / (lvlWhite - lvlBlack));
+			x = std::pow(x, invGamma);
+		}
 		const auto bump = [&](double center) {
 			const auto d = (x - center) / 0.22;
 			return std::exp(-d * d);
@@ -119,10 +133,52 @@ private:
 		x += a.shadows / 100. * 0.25 * bump(0.2);
 		x += a.highlights / 100. * 0.25 * bump(0.8);
 		x = 0.5 + (x - 0.5) * contrast;
-		x = curve.at(Clamp01(x));
+		x = masterCurve.at(Clamp01(x));
+		x = subCurve.at(Clamp01(x));
 		result[i] = uchar(Clamp255(Clamp01(x) * 255.));
 	}
 	return result;
+}
+
+void RgbToHsl(double r, double g, double b, double &h, double &s, double &l) {
+	const auto mx = std::max({ r, g, b });
+	const auto mn = std::min({ r, g, b });
+	const auto d = mx - mn;
+	l = (mx + mn) * 0.5;
+	if (d < 1e-6) {
+		h = 0.;
+		s = 0.;
+		return;
+	}
+	s = (l > 0.5) ? (d / (2. - mx - mn)) : (d / (mx + mn));
+	if (mx == r) {
+		h = 60. * std::fmod(((g - b) / d) + 6., 6.);
+	} else if (mx == g) {
+		h = 60. * (((b - r) / d) + 2.);
+	} else {
+		h = 60. * (((r - g) / d) + 4.);
+	}
+}
+
+void HslToRgb(double h, double s, double l, double &r, double &g, double &b) {
+	if (s < 1e-6) {
+		r = g = b = l;
+		return;
+	}
+	const auto q = (l < 0.5) ? (l * (1. + s)) : (l + s - l * s);
+	const auto p = 2. * l - q;
+	const auto hue2rgb = [&](double t) {
+		if (t < 0.) t += 1.;
+		if (t > 1.) t -= 1.;
+		if (t < 1. / 6.) return p + (q - p) * 6. * t;
+		if (t < 0.5) return q;
+		if (t < 2. / 3.) return p + (q - p) * (2. / 3. - t) * 6.;
+		return p;
+	};
+	const auto hk = h / 360.;
+	r = hue2rgb(hk + 1. / 3.);
+	g = hue2rgb(hk);
+	b = hue2rgb(hk - 1. / 3.);
 }
 
 [[nodiscard]] QImage Premultiplied(QImage image) {
@@ -163,7 +219,12 @@ QImage ApplyAdjustments(const QImage &source, const Adjustments &a) {
 	if (a.identity()) {
 		return result;
 	}
-	const auto lut = ToneLut(a);
+	const auto lutR = ChannelToneLut(a, a.curveR);
+	const auto lutG = ChannelToneLut(a, a.curveG);
+	const auto lutB = ChannelToneLut(a, a.curveB);
+	const auto hasHsl = std::any_of(a.hsl.begin(), a.hsl.end(), [](const HslBand &b) {
+		return !b.identity();
+	});
 	const auto temperature = a.temperature / 100.;
 	const auto tint = a.tint / 100.;
 	const auto saturation = 1. + a.saturation / 100.;
@@ -176,6 +237,7 @@ QImage ApplyAdjustments(const QImage &source, const Adjustments &a) {
 	const auto cy = h / 2.;
 	const auto radius = std::hypot(cx, cy);
 	auto random = QRandomGenerator(7);
+	constexpr std::array<double, 6> kBandCenters = { 0., 60., 120., 180., 240., 300. };
 	for (auto y = 0; y != h; ++y) {
 		auto line = reinterpret_cast<QRgb*>(result.scanLine(y));
 		for (auto x = 0; x != w; ++x) {
@@ -193,9 +255,42 @@ QImage ApplyAdjustments(const QImage &source, const Adjustments &a) {
 				b *= 1. - 0.18 * temperature + 0.05 * tint;
 				g *= 1. - 0.15 * tint;
 			}
-			r = lut[Clamp255(r)];
-			g = lut[Clamp255(g)];
-			b = lut[Clamp255(b)];
+			r = lutR[Clamp255(r)];
+			g = lutG[Clamp255(g)];
+			b = lutB[Clamp255(b)];
+			if (hasHsl) {
+				double hh = 0., ss = 0., ll = 0.;
+				RgbToHsl(r / 255., g / 255., b / 255., hh, ss, ll);
+				double dh = a.hsl[0].hue;
+				double ds = a.hsl[0].saturation;
+				double dl = a.hsl[0].lightness;
+				if (ss > 0.01) {
+					const double satGate = Clamp01(ss * 4.0);
+					for (int bi = 0; bi != 6; ++bi) {
+						const auto &band = a.hsl[bi + 1];
+						if (band.identity()) {
+							continue;
+						}
+						double dist = std::abs(hh - kBandCenters[bi]);
+						if (dist > 180.) {
+							dist = 360. - dist;
+						}
+						const double t = Clamp01(1. - dist / 60.);
+						const double wgt = t * t * (3. - 2. * t) * satGate;
+						dh += band.hue * wgt;
+						ds += band.saturation * wgt;
+						dl += band.lightness * wgt;
+					}
+				}
+				hh = std::fmod(hh + dh + 3600., 360.);
+				ss = Clamp01(ss * (1. + ds / 100.));
+				ll = Clamp01(ll + dl / 200.);
+				double nr = 0., ng = 0., nb = 0.;
+				HslToRgb(hh, ss, ll, nr, ng, nb);
+				r = nr * 255.;
+				g = ng * 255.;
+				b = nb * 255.;
+			}
 			if (saturation != 1. || vibrance != 0.) {
 				const auto gray = 0.299 * r + 0.587 * g + 0.114 * b;
 				const auto level = (std::max({ r, g, b }) - std::min({ r, g, b })) / 255.;
@@ -617,12 +712,87 @@ public:
 		slider(u"Shadows"_q, &values->shadows, -100., 100.);
 		slider(u"Whites"_q, &values->whites, -100., 100.);
 		slider(u"Blacks"_q, &values->blacks, -100., 100.);
+		section(u"Levels"_q);
+		slider(u"Black point"_q, &values->levelsBlack, 0., 240.);
+		slider(u"Midtone"_q, &values->levelsGamma, 0.1, 3.0, 2);
+		slider(u"White point"_q, &values->levelsWhite, 15., 255.);
 		section(u"Color"_q);
 		slider(u"Temperature"_q, &values->temperature, -100., 100.);
 		slider(u"Tint"_q, &values->tint, -100., 100.);
 		slider(u"Vibrance"_q, &values->vibrance, -100., 100.);
 		slider(u"Saturation"_q, &values->saturation, -100., 100.);
+		section(u"HSL Selective"_q);
+		_hslRow = Ui::CreateChild<FlowRow>(this, Px(3));
+		{
+			const auto names = std::array<QString, 7>{
+				u"All"_q, u"Reds"_q, u"Yel"_q, u"Grn"_q, u"Cyn"_q, u"Blu"_q, u"Mag"_q,
+			};
+			for (int i = 0; i != 7; ++i) {
+				const auto btn = Ui::CreateChild<TextButton>(_hslRow, names[i]);
+				btn->setActive(i == _hslBand);
+				btn->setClickedCallback([=](QPoint) {
+					_hslBand = i;
+					syncHsl();
+				});
+				_hslButtons.push_back(btn);
+			}
+		}
+		_hslHue = Ui::CreateChild<ValueSlider>(this, ValueSlider::Args{
+			.label = u"Hue"_q,
+			.value = 0.,
+			.min = -180.,
+			.max = 180.,
+			.suffix = u"°"_q,
+			.changed = [=](double value) {
+				_values->hsl[_hslBand].hue = value;
+				_changed();
+			},
+		});
+		_hslSat = Ui::CreateChild<ValueSlider>(this, ValueSlider::Args{
+			.label = u"Sat"_q,
+			.value = 0.,
+			.min = -100.,
+			.max = 100.,
+			.changed = [=](double value) {
+				_values->hsl[_hslBand].saturation = value;
+				_changed();
+			},
+		});
+		_hslLight = Ui::CreateChild<ValueSlider>(this, ValueSlider::Args{
+			.label = u"Light"_q,
+			.value = 0.,
+			.min = -100.,
+			.max = 100.,
+			.changed = [=](double value) {
+				_values->hsl[_hslBand].lightness = value;
+				_changed();
+			},
+		});
 		section(u"Curve"_q);
+		_curveRow = Ui::CreateChild<FlowRow>(this, Px(4));
+		{
+			const auto names = std::array<QString, 4>{
+				u"RGB"_q, u"Red"_q, u"Green"_q, u"Blue"_q,
+			};
+			for (int i = 0; i != 4; ++i) {
+				const auto btn = Ui::CreateChild<TextButton>(_curveRow, names[i]);
+				btn->setActive(i == _curveChannel);
+				btn->setClickedCallback([=](QPoint) {
+					_curveChannel = i;
+					for (int k = 0; k != int(_curveButtons.size()); ++k) {
+						_curveButtons[k]->setActive(k == _curveChannel);
+					}
+					update();
+				});
+				_curveButtons.push_back(btn);
+			}
+			const auto resetCh = Ui::CreateChild<TextButton>(_curveRow, u"Reset"_q);
+			resetCh->setClickedCallback([=](QPoint) {
+				activeCurve() = { { 0., 0. }, { 1., 1. } };
+				_changed();
+				update();
+			});
+		}
 		section(u"Detail and effects"_q);
 		slider(u"Sharpen"_q, &values->sharpen, 0., 100.);
 		slider(u"Blur"_q, &values->blur, 0., 60.);
@@ -641,6 +811,7 @@ public:
 		for (const auto &[slider, field] : _sliders) {
 			slider->setValue(*field);
 		}
+		syncHsl();
 		update();
 	}
 
@@ -660,9 +831,22 @@ public:
 				&& _sections[section].second == i) {
 				_titles.push_back({ QRect(pad, y, width - pad * 2, Px(28)), _sections[section].first });
 				y += Px(28);
-				if (_sections[section].first == u"Curve"_q) {
+				if (_sections[section].first == u"HSL Selective"_q) {
+					_hslRow->resize(width - pad * 2, _hslRow->heightForWidth(width - pad * 2));
+					_hslRow->move(pad, y);
+					_hslRow->relayout();
+					y += _hslRow->height() + Px(6);
+					for (auto *s : { _hslHue, _hslSat, _hslLight }) {
+						s->setGeometry(pad, y, width - pad * 2, Px(26));
+						y += Px(30);
+					}
+				} else if (_sections[section].first == u"Curve"_q) {
+					_curveRow->resize(width - pad * 2, _curveRow->heightForWidth(width - pad * 2));
+					_curveRow->move(pad, y);
+					_curveRow->relayout();
+					y += _curveRow->height() + Px(6);
 					const auto side = width - pad * 2;
-					_curveRect = QRect(pad, y, side, std::min(side, Px(200)));
+					_curveRect = QRect(pad, y, side, std::min(side, Px(190)));
 					y += _curveRect.height() + Px(8);
 				}
 				++section;
@@ -705,7 +889,7 @@ protected:
 		for (const auto &[rect, title] : _titles) {
 			p.drawText(rect, Qt::AlignLeft | Qt::AlignVCenter, title);
 		}
-		// The curve.
+		// The curve (active channel bold + inactive channel curves subtly behind).
 		if (!_curveRect.isEmpty()) {
 			p.setPen(QPen(theme.border, 1));
 			p.setBrush(theme.panel);
@@ -717,24 +901,47 @@ protected:
 				p.drawLine(QPointF(x, _curveRect.top()), QPointF(x, _curveRect.bottom()));
 				p.drawLine(QPointF(_curveRect.left(), y), QPointF(_curveRect.right(), y));
 			}
-			const auto curve = MonotoneCurve(_values->curve);
-			auto line = QPainterPath();
-			for (auto i = 0; i <= 100; ++i) {
-				const auto x = i / 100.;
-				const auto point = toCurve(QPointF(x, Clamp01(curve.at(x))));
-				if (!i) {
-					line.moveTo(point);
-				} else {
-					line.lineTo(point);
+			const auto channelColor = [&](int ch, bool active) {
+				QColor c = (ch == 1)
+					? QColor(0xff, 0x52, 0x60)
+					: (ch == 2)
+					? QColor(0x4d, 0xe8, 0x7a)
+					: (ch == 3)
+					? QColor(0x52, 0xa8, 0xff)
+					: theme.fg;
+				if (!active) {
+					c.setAlpha(70);
+				}
+				return c;
+			};
+			const auto drawCurve = [&](const std::vector<QPointF> &pts, QColor col, double width) {
+				const auto curve = MonotoneCurve(pts);
+				auto line = QPainterPath();
+				for (auto i = 0; i <= 100; ++i) {
+					const auto x = i / 100.;
+					const auto point = toCurve(QPointF(x, Clamp01(curve.at(x))));
+					if (!i) {
+						line.moveTo(point);
+					} else {
+						line.lineTo(point);
+					}
+				}
+				p.setPen(QPen(col, width));
+				p.setBrush(Qt::NoBrush);
+				p.drawPath(line);
+			};
+			for (int ch = 0; ch != 4; ++ch) {
+				if (ch != _curveChannel) {
+					drawCurve(curveAt(ch), channelColor(ch, false), 1.2);
 				}
 			}
-			p.setPen(QPen(theme.fg, 2));
-			p.setBrush(Qt::NoBrush);
-			p.drawPath(line);
+			const auto &activePts = activeCurve();
+			const auto activeCol = channelColor(_curveChannel, true);
+			drawCurve(activePts, activeCol, 2.2);
 			p.setBrush(theme.window);
-			p.setPen(QPen(theme.accent, 2));
-			for (auto i = 0; i != int(_values->curve.size()); ++i) {
-				const auto point = toCurve(_values->curve[i]);
+			p.setPen(QPen((_curveChannel == 0) ? theme.accent : activeCol, 2));
+			for (auto i = 0; i != int(activePts.size()); ++i) {
+				const auto point = toCurve(activePts[i]);
 				p.drawEllipse(point, Px(5), Px(5));
 			}
 		}
@@ -744,7 +951,7 @@ protected:
 		if (!_curveRect.contains(e->pos())) {
 			return;
 		}
-		auto &points = _values->curve;
+		auto &points = activeCurve();
 		const auto value = fromCurve(e->position());
 		for (auto i = 0; i != int(points.size()); ++i) {
 			if ((toCurve(points[i]) - e->position()).manhattanLength() < Px(10)) {
@@ -776,7 +983,7 @@ protected:
 				: style::cur_default);
 			return;
 		}
-		auto &points = _values->curve;
+		auto &points = activeCurve();
 		auto value = fromCurve(e->position());
 		// The ends stay at the ends, others between their neighbors.
 		if (_dragging == 0) {
@@ -798,6 +1005,27 @@ protected:
 	}
 
 private:
+	void syncHsl() {
+		for (int i = 0; i != int(_hslButtons.size()); ++i) {
+			_hslButtons[i]->setActive(i == _hslBand);
+		}
+		const auto &b = _values->hsl[_hslBand];
+		_hslHue->setValue(b.hue);
+		_hslSat->setValue(b.saturation);
+		_hslLight->setValue(b.lightness);
+	}
+
+	[[nodiscard]] std::vector<QPointF> &curveAt(int ch) {
+		if (ch == 1) return _values->curveR;
+		if (ch == 2) return _values->curveG;
+		if (ch == 3) return _values->curveB;
+		return _values->curve;
+	}
+
+	[[nodiscard]] std::vector<QPointF> &activeCurve() {
+		return curveAt(_curveChannel);
+	}
+
 	[[nodiscard]] QPointF toCurve(QPointF value) const {
 		return QPointF(
 			_curveRect.left() + value.x() * _curveRect.width(),
@@ -813,6 +1041,15 @@ private:
 	const not_null<Adjustments*> _values;
 	const Fn<void()> _changed;
 	FlowRow *_presets = nullptr;
+	FlowRow *_hslRow = nullptr;
+	std::vector<TextButton*> _hslButtons;
+	ValueSlider *_hslHue = nullptr;
+	ValueSlider *_hslSat = nullptr;
+	ValueSlider *_hslLight = nullptr;
+	int _hslBand = 0;
+	FlowRow *_curveRow = nullptr;
+	std::vector<TextButton*> _curveButtons;
+	int _curveChannel = 0;
 	std::vector<std::pair<ValueSlider*, double*>> _sliders;
 	std::vector<std::pair<QString, int>> _sections;
 	std::vector<std::pair<QRect, QString>> _titles;

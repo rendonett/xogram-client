@@ -16,6 +16,20 @@ class Document;
 class ValueSlider;
 class TextButton;
 
+// Selective Hue/Saturation/Lightness shift for a color band (or Master).
+struct HslBand {
+	double hue = 0.; // -180..180 degrees
+	double saturation = 0.; // -100..100
+	double lightness = 0.; // -100..100
+
+	[[nodiscard]] bool identity() const {
+		return hue == 0. && saturation == 0. && lightness == 0.;
+	}
+	friend inline bool operator==(
+		const HslBand &,
+		const HslBand &) = default;
+};
+
 // Camera Raw-like corrections of a layer.
 struct Adjustments {
 	double exposure = 0.; // EV, -3..3
@@ -24,11 +38,21 @@ struct Adjustments {
 	double shadows = 0.;
 	double whites = 0.;
 	double blacks = 0.;
+	// Levels: input black (0..240), midtone gamma (0.10..3.00), input white (15..255).
+	double levelsBlack = 0.;
+	double levelsGamma = 1.;
+	double levelsWhite = 255.;
 	double temperature = 0.;
 	double tint = 0.;
 	double vibrance = 0.;
 	double saturation = 0.;
+	// Selective HSL: 0=All, 1=Reds, 2=Yellows, 3=Greens, 4=Cyans, 5=Blues, 6=Magentas.
+	std::array<HslBand, 7> hsl = {};
+	// Curves: master RGB + per-channel R, G, B (0..1).
 	std::vector<QPointF> curve = { { 0., 0. }, { 1., 1. } }; // 0..1
+	std::vector<QPointF> curveR = { { 0., 0. }, { 1., 1. } };
+	std::vector<QPointF> curveG = { { 0., 0. }, { 1., 1. } };
+	std::vector<QPointF> curveB = { { 0., 0. }, { 1., 1. } };
 	double sharpen = 0.; // 0..100
 	double blur = 0.; // radius px, 0..60
 	double noise = 0.; // 0..100

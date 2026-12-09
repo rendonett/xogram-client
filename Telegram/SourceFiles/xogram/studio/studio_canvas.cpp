@@ -6,6 +6,7 @@
 
 #include "ui/painter.h"
 #include "xogram/studio/studio_select.h"
+#include "styles/style_basic.h"
 
 #include <QtGui/QNativeGestureEvent>
 #include <QtGui/QPointingDevice>
@@ -169,6 +170,8 @@ void Canvas::setDocument(Document *document) {
 	_overlayOn = false;
 	_gesture = Gesture::None;
 	_transform = Transforming();
+	_crop = CropState();
+	_cloneHasSource = false;
 	if (!document) {
 		update();
 		return;
@@ -193,6 +196,9 @@ void Canvas::setDocument(Document *document) {
 	document->historyMoves() | rpl::on_next([=] {
 		if (_transform.on) {
 			cancelTransform();
+		}
+		if (_crop.on) {
+			beginCrop();
 		}
 	}, _documentLifetime);
 	document->layersChanged() | rpl::on_next([=] {
@@ -277,6 +283,30 @@ void Canvas::setMirror(bool mirror) {
 	update();
 }
 
+void Canvas::setView(QPointF center, double zoom, double angle, bool mirror) {
+	_fitPending = false;
+	_center = center;
+	_zoom = std::clamp(zoom, kMinZoom, kMaxZoom);
+	_angle = angle;
+	_mirror = mirror;
+	_viewChanges.fire({});
+	update();
+}
+
+void Canvas::setStickerMode(bool on) {
+	if (_stickerMode != on) {
+		_stickerMode = on;
+		update();
+	}
+}
+
+void Canvas::setStickerEstimatedBytes(qint64 bytes) {
+	if (_stickerEstimatedBytes != bytes) {
+		_stickerEstimatedBytes = bytes;
+		update();
+	}
+}
+
 void Canvas::setHeldTool(std::optional<Tool> tool) {
 	if (_held != tool) {
 		_held = tool;
@@ -301,6 +331,13 @@ void Canvas::toolChanged() {
 		}
 	} else if (_transform.on) {
 		commitTransform();
+	}
+	if (_settings->tool == Tool::Crop) {
+		if (!_crop.on) {
+			beginCrop();
+		}
+	} else if (_crop.on) {
+		cancelCrop();
 	}
 	updateCursor();
 	update();
@@ -331,6 +368,13 @@ void Canvas::setPreview(std::optional<QImage> image) {
 void Canvas::cancelGesture() {
 	if (_transform.on) {
 		cancelTransform();
+		return;
+	}
+	if (_crop.on) {
+		cancelCrop();
+		if (_settings->tool == Tool::Crop) {
+			beginCrop();
+		}
 		return;
 	}
 	if (_gesture == Gesture::Paint) {
@@ -382,9 +426,24 @@ void Canvas::updateCursor() {
 			setCursor(Qt::ArrowCursor);
 		}
 		break;
+	case Tool::Crop:
+		if (!_crop.on) {
+			setCursor(Qt::CrossCursor);
+		}
+		break;
 	case Tool::Zoom: setCursor(Qt::SizeHorCursor); break;
 	case Tool::Text: setCursor(Qt::IBeamCursor); break;
 	default: setCursor(Qt::CrossCursor); break;
+	}
+}
+
+double Canvas::activeBrushRadius(Tool tool) const {
+	switch (tool) {
+	case Tool::Brush: return _settings->brushSize * 0.5;
+	case Tool::Eraser: return _settings->eraserSize * 0.5;
+	case Tool::CloneStamp: return _settings->cloneSize * 0.5;
+	case Tool::DodgeBurn: return _settings->dodgeSize * 0.5;
+	default: return 0.;
 	}
 }
 
@@ -392,7 +451,8 @@ void Canvas::markDirty(QRect rect) {
 	if (!_document) {
 		return;
 	}
-	rect = rect.adjusted(-2, -2, 2, 2).intersected(_document->rect());
+	const auto pad = 2 + _document->activeStylePadding();
+	rect = rect.adjusted(-pad, -pad, pad, pad).intersected(_document->rect());
 	if (rect.isEmpty()) {
 		return;
 	}
@@ -648,10 +708,11 @@ void Canvas::paintOverlays(QPainter &p) {
 		path.lineTo(_cursorDoc);
 		ants(path);
 	} else if (_gesture == Gesture::Shape) {
-		const auto path = shapePath(_pressDoc, _cursorDoc, _modifiers);
+		const auto spec = shapeSpec(_pressDoc, _cursorDoc, _modifiers);
+		const auto path = ShapePath(spec);
 		p.save();
 		p.setTransform(transform);
-		if (_settings->shapeFill && tool != Tool::Line) {
+		if (spec.fill && spec.kind != ShapeSpec::Kind::Line) {
 			p.setPen(Qt::NoPen);
 			p.setBrush(_settings->primary);
 		} else {
@@ -675,19 +736,44 @@ void Canvas::paintOverlays(QPainter &p) {
 		p.drawEllipse(b, 4., 4.);
 	}
 
+	if (_stickerMode) {
+		paintStickerGuides(p);
+	}
+
 	if (_transform.on) {
 		paintTransform(p);
 	}
 
+	if (_crop.on) {
+		paintCrop(p);
+	}
+
+	// Clone Stamp source reticle.
+	if (tool == Tool::CloneStamp && _cloneHasSource) {
+		const auto srcDoc = (_gesture == Gesture::CloneStamp)
+			? (_cursorDoc + _cloneOffset)
+			: _cloneSource;
+		const auto sc = transform.map(srcDoc);
+		p.setBrush(Qt::NoBrush);
+		p.setPen(QPen(QColor(0, 0, 0, 180), 2.5));
+		p.drawEllipse(sc, 7., 7.);
+		p.drawLine(sc - QPointF(10., 0.), sc + QPointF(10., 0.));
+		p.drawLine(sc - QPointF(0., 10.), sc + QPointF(0., 10.));
+		p.setPen(QPen(QColor(0x52, 0xa8, 0xff), 1.3));
+		p.drawEllipse(sc, 7., 7.);
+		p.drawLine(sc - QPointF(10., 0.), sc + QPointF(10., 0.));
+		p.drawLine(sc - QPointF(0., 10.), sc + QPointF(0., 10.));
+	}
+
 	// The brush outline under the pointer.
 	if (_cursorInside
-		&& (tool == Tool::Brush || tool == Tool::Eraser)
+		&& (tool == Tool::Brush
+			|| tool == Tool::Eraser
+			|| tool == Tool::CloneStamp
+			|| tool == Tool::DodgeBurn)
 		&& _gesture != Gesture::Pan
 		&& _gesture != Gesture::Rotate) {
-		const auto size = (tool == Tool::Eraser)
-			? _settings->eraserSize
-			: _settings->brushSize;
-		const auto r = std::max(size * _zoom / 2., 1.5);
+		const auto r = std::max(activeBrushRadius(tool) * _zoom, 1.5);
 		const auto c = transform.map(_cursorDoc);
 		p.setBrush(Qt::NoBrush);
 		p.setPen(QPen(QColor(0, 0, 0, 150), 2.5));
@@ -752,6 +838,22 @@ void Canvas::press(
 			beginPaint(_pressDoc, pressure, tool == Tool::Eraser);
 		}
 		break;
+	case Tool::CloneStamp:
+		if (modifiers & Qt::AltModifier) {
+			_cloneSource = _pressDoc;
+			_cloneHasSource = true;
+			update();
+		} else if (editable && _cloneHasSource) {
+			_gesture = Gesture::CloneStamp;
+			beginClone(_pressDoc);
+		}
+		break;
+	case Tool::DodgeBurn:
+		if (editable) {
+			_gesture = Gesture::DodgeBurn;
+			beginDodgeBurn(_pressDoc);
+		}
+		break;
 	case Tool::Fill:
 		if (editable) {
 			fill(_pressDoc);
@@ -794,6 +896,19 @@ void Canvas::press(
 			).value_or(QTransform());
 		}
 		break;
+	case Tool::Crop:
+		if (!_crop.on) {
+			beginCrop();
+		}
+		if (_crop.on) {
+			_gesture = Gesture::Crop;
+			_crop.handle = cropHandleAt(point);
+			_crop.pressRect = _crop.rect;
+			if (_crop.handle == 9) {
+				_crop.rect = QRectF(_pressDoc, _pressDoc);
+			}
+		}
+		break;
 	case Tool::Move:
 		if (editable) {
 			_gesture = Gesture::Move;
@@ -831,10 +946,13 @@ void Canvas::move(
 		const auto tool = currentTool();
 		if (tool == Tool::Transform && _transform.on) {
 			updateTransformCursor(point);
-		} else if (tool == Tool::Brush || tool == Tool::Eraser) {
-			const auto size = ((tool == Tool::Eraser)
-				? _settings->eraserSize
-				: _settings->brushSize) * _zoom / 2. + 4.;
+		} else if (tool == Tool::Crop && _crop.on) {
+			updateCropCursor(point);
+		} else if (tool == Tool::Brush
+			|| tool == Tool::Eraser
+			|| tool == Tool::CloneStamp
+			|| tool == Tool::DodgeBurn) {
+			const auto size = activeBrushRadius(tool) * _zoom + 4.;
 			const auto transform = view();
 			for (const auto at : { oldCursor, doc }) {
 				const auto c = transform.map(at);
@@ -863,6 +981,14 @@ void Canvas::move(
 	case Gesture::Paint:
 		continuePaint(doc, pressure);
 		return;
+	case Gesture::CloneStamp:
+		continueClone(doc);
+		update();
+		return;
+	case Gesture::DodgeBurn:
+		continueDodgeBurn(doc);
+		update();
+		return;
 	case Gesture::Pick:
 		pick(doc);
 		return;
@@ -874,6 +1000,9 @@ void Canvas::move(
 		return;
 	case Gesture::Transform:
 		dragTransform(doc, modifiers);
+		return;
+	case Gesture::Crop:
+		dragCrop(doc);
 		return;
 	case Gesture::Move: {
 		const auto offset = (doc - _pressDoc).toPoint();
@@ -901,6 +1030,14 @@ void Canvas::release(QPointF point, Qt::KeyboardModifiers modifiers) {
 	const auto gesture = std::exchange(_gesture, Gesture::None);
 	switch (gesture) {
 	case Gesture::Paint: finishPaint(); break;
+	case Gesture::CloneStamp: finishClone(); break;
+	case Gesture::DodgeBurn: finishDodgeBurn(); break;
+	case Gesture::Crop:
+		_crop.rect = _crop.rect.normalized().intersected(QRectF(_document->rect()));
+		if (_crop.rect.width() < 2. || _crop.rect.height() < 2.) {
+			_crop.rect = _crop.pressRect;
+		}
+		break;
 	case Gesture::Gradient:
 		if (_moved) {
 			commitGradient(_pressDoc, doc);
@@ -1200,22 +1337,20 @@ ShapeSpec Canvas::shapeSpec(
 		QPointF from,
 		QPointF to,
 		Qt::KeyboardModifiers mods) const {
-	const auto tool = currentTool();
 	const auto square = (mods & Qt::ShiftModifier);
 	using Kind = ShapeSpec::Kind;
+	const auto kind = _settings->shapeKind;
 	auto result = ShapeSpec{
-		.kind = (tool == Tool::Line)
-			? Kind::Line
-			: (tool == Tool::Ellipse)
-			? Kind::Ellipse
-			: Kind::Rectangle,
+		.kind = kind,
 		.color = _document->editingMask()
 			? MaskColor(_settings->primary)
 			: _settings->primary,
 		.width = _settings->shapeWidth,
 		.fill = _settings->shapeFill,
+		.cornerRadius = _settings->shapeCornerRadius,
+		.sides = _settings->shapeSides,
 	};
-	if (tool == Tool::Line) {
+	if (kind == Kind::Line || kind == Kind::Arrow) {
 		if (square) {
 			const auto d = to - from;
 			const auto angle = std::round(AngleOf(d) / 45.) * 45. * M_PI / 180.;
@@ -1272,7 +1407,7 @@ void Canvas::commitShape(QPointF from, QPointF to, Qt::KeyboardModifiers mods) {
 		if (layer->alphaLocked && !target.mask) {
 			p.setCompositionMode(QPainter::CompositionMode_SourceAtop);
 		}
-		if (_settings->shapeFill && currentTool() != Tool::Line) {
+		if (_settings->shapeFill && _settings->shapeKind != ShapeSpec::Kind::Line) {
 			p.setPen(Qt::NoPen);
 			p.setBrush(color(_settings->primary));
 		} else {
@@ -1926,6 +2061,689 @@ void Canvas::paintTransform(QPainter &p) {
 	p.setPen(QPen(theme.accent, 1.2));
 	p.drawLine(c - QPointF(half, 0), c + QPointF(half, 0));
 	p.drawLine(c - QPointF(0, half), c + QPointF(0, half));
+}
+
+// --- Clone Stamp -------------------------------------------------------------
+
+void Canvas::beginClone(QPointF doc) {
+	const auto image = _document->activePixels();
+	if (!image) {
+		_gesture = Gesture::None;
+		return;
+	}
+	_cloneBefore = *image;
+	_cloneSnapshot = _settings->cloneAllLayers
+		? _document->flatten()
+		: *image;
+	_cloneOffset = _cloneSource - doc;
+	_cloneLastDoc = doc;
+	_cloneBounds = QRect();
+	stampCloneDab(doc);
+}
+
+void Canvas::continueClone(QPointF doc) {
+	const auto step = std::max(1., _settings->cloneSize * 0.15);
+	const auto dist = Length(doc - _cloneLastDoc);
+	if (dist < step) {
+		return;
+	}
+	const int count = std::max(1, int(std::ceil(dist / step)));
+	for (int i = 1; i <= count; ++i) {
+		const double t = double(i) / count;
+		stampCloneDab(_cloneLastDoc + (doc - _cloneLastDoc) * t);
+	}
+	_cloneLastDoc = doc;
+}
+
+void Canvas::stampCloneDab(QPointF doc) {
+	const auto layer = _document->active();
+	const auto target = _document->activeTarget();
+	const auto image = _document->activePixels();
+	if (!layer || !image || _cloneSnapshot.isNull()) {
+		return;
+	}
+	const double radius = std::max(0.5, _settings->cloneSize * 0.5);
+	const double hardness = std::clamp(_settings->cloneHardness, 0., 1.);
+	const double opacity = std::clamp(_settings->cloneOpacity, 0.01, 1.);
+	const auto docRect = _document->rect();
+	const auto dabRect = QRectF(
+		doc.x() - radius,
+		doc.y() - radius,
+		radius * 2.,
+		radius * 2.).toAlignedRect().intersected(docRect);
+	if (dabRect.isEmpty()) {
+		return;
+	}
+	const bool hasSel = !_document->selection().isEmpty();
+	const auto &selCov = hasSel ? _document->selectionCoverage() : QImage();
+	const bool alphaLock = layer->alphaLocked && !target.mask;
+	const double offX = _cloneOffset.x();
+	const double offY = _cloneOffset.y();
+	const int sw = _cloneSnapshot.width();
+	const int sh = _cloneSnapshot.height();
+
+	for (int y = dabRect.top(); y <= dabRect.bottom(); ++y) {
+		auto *dstLine = reinterpret_cast<QRgb*>(image->scanLine(y));
+		const uchar *selLine = hasSel ? selCov.constScanLine(y) : nullptr;
+		const double dy = y + 0.5 - doc.y();
+		for (int x = dabRect.left(); x <= dabRect.right(); ++x) {
+			const double dx = x + 0.5 - doc.x();
+			const double d = std::hypot(dx, dy) / radius;
+			if (d >= 1.) {
+				continue;
+			}
+			double w = 1.;
+			if (d > hardness) {
+				const double t = (1. - d) / std::max(1e-4, 1. - hardness);
+				w = t * t * (3. - 2. * t);
+			}
+			w *= opacity;
+			if (selLine) {
+				w *= selLine[x] / 255.;
+			}
+			if (w <= 1e-4) {
+				continue;
+			}
+			const int sx = int(std::floor(x + offX + 0.5));
+			const int sy = int(std::floor(y + offY + 0.5));
+			if (sx < 0 || sy < 0 || sx >= sw || sy >= sh) {
+				continue;
+			}
+			const QRgb sc = _cloneSnapshot.pixel(sx, sy);
+			const int sa = qAlpha(sc);
+			if (sa == 0) {
+				continue;
+			}
+			const QRgb dc = dstLine[x];
+			const int da = qAlpha(dc);
+			if (alphaLock && da == 0) {
+				continue;
+			}
+			// Premultiplied SourceOver with scaled source alpha.
+			const double sr = qRed(sc) * w;
+			const double sg = qGreen(sc) * w;
+			const double sb = qBlue(sc) * w;
+			const double sAlpha = sa * w;
+			const double invA = 1. - (sAlpha / 255.);
+			if (alphaLock) {
+				const double dr = (da > 0) ? (qRed(dc) * 255. / da) : 0.;
+				const double dg = (da > 0) ? (qGreen(dc) * 255. / da) : 0.;
+				const double db = (da > 0) ? (qBlue(dc) * 255. / da) : 0.;
+				const double sStraightR = qRed(sc) * 255. / sa;
+				const double sStraightG = qGreen(sc) * 255. / sa;
+				const double sStraightB = qBlue(sc) * 255. / sa;
+				const double blend = sAlpha / 255.;
+				const double nr = (dr * (1. - blend) + sStraightR * blend) * (da / 255.);
+				const double ng = (dg * (1. - blend) + sStraightG * blend) * (da / 255.);
+				const double nb = (db * (1. - blend) + sStraightB * blend) * (da / 255.);
+				dstLine[x] = qRgba(
+					std::clamp(int(std::lround(nr)), 0, da),
+					std::clamp(int(std::lround(ng)), 0, da),
+					std::clamp(int(std::lround(nb)), 0, da),
+					da);
+			} else {
+				const int outA = std::clamp(int(std::lround(sAlpha + da * invA)), 0, 255);
+				const int outR = std::clamp(int(std::lround(sr + qRed(dc) * invA)), 0, outA);
+				const int outG = std::clamp(int(std::lround(sg + qGreen(dc) * invA)), 0, outA);
+				const int outB = std::clamp(int(std::lround(sb + qBlue(dc) * invA)), 0, outA);
+				dstLine[x] = qRgba(outR, outG, outB, outA);
+			}
+		}
+	}
+	_cloneBounds = _cloneBounds.isEmpty() ? dabRect : _cloneBounds.united(dabRect);
+	_document->repaint(dabRect);
+}
+
+void Canvas::finishClone() {
+	const auto target = _document->activeTarget();
+	const auto area = _cloneBounds.intersected(_document->rect());
+	if (!area.isEmpty() && !_cloneBefore.isNull()) {
+		_document->pushPixels(target, area, _cloneBefore.copy(area), u"Clone Stamp"_q);
+		markDirty(area);
+	}
+	_cloneSnapshot = QImage();
+	_cloneBefore = QImage();
+	_cloneBounds = QRect();
+}
+
+// --- Dodge / Burn ------------------------------------------------------------
+
+void Canvas::beginDodgeBurn(QPointF doc) {
+	const auto image = _document->activePixels();
+	if (!image) {
+		_gesture = Gesture::None;
+		return;
+	}
+	_retouchBefore = *image;
+	_retouchLastDoc = doc;
+	_retouchBounds = QRect();
+	applyDodgeBurnDab(doc);
+}
+
+void Canvas::continueDodgeBurn(QPointF doc) {
+	const auto step = std::max(1., _settings->dodgeSize * 0.2);
+	const auto dist = Length(doc - _retouchLastDoc);
+	if (dist < step) {
+		return;
+	}
+	const int count = std::max(1, int(std::ceil(dist / step)));
+	for (int i = 1; i <= count; ++i) {
+		const double t = double(i) / count;
+		applyDodgeBurnDab(_retouchLastDoc + (doc - _retouchLastDoc) * t);
+	}
+	_retouchLastDoc = doc;
+}
+
+void Canvas::applyDodgeBurnDab(QPointF doc) {
+	const auto image = _document->activePixels();
+	if (!image) {
+		return;
+	}
+	const double radius = std::max(0.5, _settings->dodgeSize * 0.5);
+	const double exposure = std::clamp(_settings->dodgeExposure, 0.05, 1.);
+	const bool burn = _settings->burnMode;
+	const auto range = _settings->dodgeRange;
+	const auto docRect = _document->rect();
+	const auto dabRect = QRectF(
+		doc.x() - radius,
+		doc.y() - radius,
+		radius * 2.,
+		radius * 2.).toAlignedRect().intersected(docRect);
+	if (dabRect.isEmpty()) {
+		return;
+	}
+	const bool hasSel = !_document->selection().isEmpty();
+	const auto &selCov = hasSel ? _document->selectionCoverage() : QImage();
+
+	for (int y = dabRect.top(); y <= dabRect.bottom(); ++y) {
+		auto *line = reinterpret_cast<QRgb*>(image->scanLine(y));
+		const uchar *selLine = hasSel ? selCov.constScanLine(y) : nullptr;
+		const double dy = y + 0.5 - doc.y();
+		for (int x = dabRect.left(); x <= dabRect.right(); ++x) {
+			const QRgb c = line[x];
+			const int a = qAlpha(c);
+			if (a == 0) {
+				continue;
+			}
+			const double dx = x + 0.5 - doc.x();
+			const double d = std::hypot(dx, dy) / radius;
+			if (d >= 1.) {
+				continue;
+			}
+			const double t = 1. - d;
+			double w = t * t * (3. - 2. * t);
+			if (selLine) {
+				w *= selLine[x] / 255.;
+			}
+			if (w <= 1e-4) {
+				continue;
+			}
+			const double invA = 1. / a;
+			double r = std::clamp(qRed(c) * invA, 0., 1.);
+			double g = std::clamp(qGreen(c) * invA, 0., 1.);
+			double b = std::clamp(qBlue(c) * invA, 0., 1.);
+			const double lum = 0.299 * r + 0.587 * g + 0.114 * b;
+			double toneW = 1.;
+			if (range == ToolSettings::ToneRange::Shadows) {
+				toneW = std::clamp(1. - lum * 1.45, 0., 1.);
+			} else if (range == ToolSettings::ToneRange::Midtones) {
+				toneW = std::clamp(4. * lum * (1. - lum), 0., 1.);
+			} else {
+				toneW = std::clamp((lum - 0.3) * 1.45, 0., 1.);
+			}
+			const double s = w * exposure * 0.20 * (0.22 + 0.78 * toneW);
+			if (burn) {
+				const double factor = std::max(0., 1. - s);
+				r *= factor;
+				g *= factor;
+				b *= factor;
+			} else {
+				r = std::clamp(r + (1. - r) * s * 0.75 + r * s * 0.35, 0., 1.);
+				g = std::clamp(g + (1. - g) * s * 0.75 + g * s * 0.35, 0., 1.);
+				b = std::clamp(b + (1. - b) * s * 0.75 + b * s * 0.35, 0., 1.);
+			}
+			line[x] = qRgba(
+				std::clamp(int(std::lround(r * a)), 0, a),
+				std::clamp(int(std::lround(g * a)), 0, a),
+				std::clamp(int(std::lround(b * a)), 0, a),
+				a);
+		}
+	}
+	_retouchBounds = _retouchBounds.isEmpty() ? dabRect : _retouchBounds.united(dabRect);
+	_document->repaint(dabRect);
+}
+
+void Canvas::finishDodgeBurn() {
+	const auto target = _document->activeTarget();
+	const auto area = _retouchBounds.intersected(_document->rect());
+	if (!area.isEmpty() && !_retouchBefore.isNull()) {
+		_document->pushPixels(
+			target,
+			area,
+			_retouchBefore.copy(area),
+			_settings->burnMode ? u"Burn"_q : u"Dodge"_q);
+		markDirty(area);
+	}
+	_retouchBefore = QImage();
+	_retouchBounds = QRect();
+}
+
+// --- Interactive Crop --------------------------------------------------------
+
+namespace {
+
+[[nodiscard]] double AspectValue(ToolSettings::CropAspect aspect) {
+	using A = ToolSettings::CropAspect;
+	switch (aspect) {
+	case A::Free: return 0.;
+	case A::Square1x1:
+	case A::Sticker512: return 1.;
+	case A::Portrait4x5: return 4. / 5.;
+	case A::Wide16x9: return 16. / 9.;
+	case A::Story9x16: return 9. / 16.;
+	}
+	return 0.;
+}
+
+} // namespace
+
+void Canvas::beginCrop() {
+	if (!_document) {
+		return;
+	}
+	_crop = CropState();
+	_crop.on = true;
+	_crop.rect = QRectF(_document->rect());
+	applyCropAspect();
+	update();
+}
+
+void Canvas::applyCropAspect() {
+	if (!_document || !_crop.on) {
+		return;
+	}
+	const double aspect = AspectValue(_settings->cropAspect);
+	if (aspect <= 0.) {
+		update();
+		return;
+	}
+	const auto bounds = QRectF(_document->rect());
+	const auto base = (_crop.rect.width() >= 4. && _crop.rect.height() >= 4.)
+		? _crop.rect.intersected(bounds)
+		: bounds;
+	double nw = base.width();
+	double nh = nw / aspect;
+	if (nh > base.height()) {
+		nh = base.height();
+		nw = nh * aspect;
+	}
+	const auto c = base.center();
+	auto r = QRectF(c.x() - nw * 0.5, c.y() - nh * 0.5, nw, nh);
+	if (r.left() < bounds.left()) r.moveLeft(bounds.left());
+	if (r.top() < bounds.top()) r.moveTop(bounds.top());
+	if (r.right() > bounds.right()) r.moveRight(bounds.right());
+	if (r.bottom() > bounds.bottom()) r.moveBottom(bounds.bottom());
+	_crop.rect = r.intersected(bounds);
+	update();
+}
+
+void Canvas::commitCrop() {
+	if (!_document || !_crop.on) {
+		return;
+	}
+	const auto cropRect = _crop.rect.normalized().toAlignedRect().intersected(_document->rect());
+	if (cropRect.isEmpty()) {
+		cancelCrop();
+		return;
+	}
+	const auto targetSize = (_settings->cropAspect == ToolSettings::CropAspect::Sticker512)
+		? QSize(512, 512)
+		: cropRect.size();
+	if (cropRect == _document->rect() && targetSize == _document->size()) {
+		return;
+	}
+	_document->transformImage(u"Crop"_q, targetSize, [=](const QImage &img) {
+		auto cropped = img.copy(cropRect);
+		if (cropped.size() != targetSize) {
+			cropped = cropped.scaled(
+				targetSize,
+				Qt::IgnoreAspectRatio,
+				Qt::SmoothTransformation);
+		}
+		return cropped;
+	});
+	_composite = Blank(_document->size());
+	_dirty = _document->rect();
+	_crop.rect = QRectF(_document->rect());
+	fit();
+	update();
+}
+
+void Canvas::cancelCrop() {
+	_crop = CropState();
+	if (_gesture == Gesture::Crop) {
+		_gesture = Gesture::None;
+	}
+	updateCursor();
+	update();
+}
+
+void Canvas::cropAction(CropAction action) {
+	if (!_document) {
+		return;
+	}
+	switch (action) {
+	case CropAction::Apply:
+		commitCrop();
+		break;
+	case CropAction::Cancel:
+		cancelCrop();
+		if (_settings->tool == Tool::Crop) {
+			beginCrop();
+		}
+		break;
+	case CropAction::Reset:
+		_settings->cropAspect = ToolSettings::CropAspect::Free;
+		beginCrop();
+		break;
+	case CropAction::AspectChanged:
+		if (!_crop.on) {
+			beginCrop();
+		} else {
+			applyCropAspect();
+		}
+		break;
+	}
+}
+
+void Canvas::dragCrop(QPointF doc) {
+	if (!_document || !_crop.on) {
+		return;
+	}
+	const auto bounds = QRectF(_document->rect());
+	const double aspect = AspectValue(_settings->cropAspect);
+	const int h = _crop.handle;
+	auto r = _crop.pressRect;
+	const auto clampPt = [&](QPointF pt) {
+		return QPointF(
+			std::clamp(pt.x(), bounds.left(), bounds.right()),
+			std::clamp(pt.y(), bounds.top(), bounds.bottom()));
+	};
+	if (h == 8) {
+		const auto delta = doc - _pressDoc;
+		r.translate(delta);
+		if (r.left() < bounds.left()) r.moveLeft(bounds.left());
+		if (r.top() < bounds.top()) r.moveTop(bounds.top());
+		if (r.right() > bounds.right()) r.moveRight(bounds.right());
+		if (r.bottom() > bounds.bottom()) r.moveBottom(bounds.bottom());
+		_crop.rect = r;
+		update();
+		return;
+	}
+	if (h == 9) {
+		const auto a = clampPt(_pressDoc);
+		auto b = clampPt(doc);
+		if (aspect > 0.) {
+			const double dx = b.x() - a.x();
+			const double dy = b.y() - a.y();
+			double aw = std::abs(dx);
+			double ah = aw / aspect;
+			if (ah > std::abs(dy)) {
+				ah = std::abs(dy);
+				aw = ah * aspect;
+			}
+			b = QPointF(
+				a.x() + ((dx >= 0.) ? aw : -aw),
+				a.y() + ((dy >= 0.) ? ah : -ah));
+		}
+		_crop.rect = QRectF(a, b).normalized().intersected(bounds);
+		update();
+		return;
+	}
+	const auto pt = clampPt(doc);
+	double x0 = r.left(), y0 = r.top(), x1 = r.right(), y1 = r.bottom();
+	const bool left = (h == 0 || h == 3 || h == 7);
+	const bool right = (h == 1 || h == 2 || h == 5);
+	const bool top = (h == 0 || h == 1 || h == 4);
+	const bool bottom = (h == 2 || h == 3 || h == 6);
+	if (left) x0 = std::min(pt.x(), x1 - 4.);
+	if (right) x1 = std::max(pt.x(), x0 + 4.);
+	if (top) y0 = std::min(pt.y(), y1 - 4.);
+	if (bottom) y1 = std::max(pt.y(), y0 + 4.);
+
+	if (aspect > 0.) {
+		double w = x1 - x0;
+		double hh = y1 - y0;
+		if (h < 4) {
+			// Corner: keep opposite corner anchored.
+			if (w / std::max(hh, 1.) > aspect) {
+				w = hh * aspect;
+			} else {
+				hh = w / aspect;
+			}
+			if (left) x0 = x1 - w;
+			else x1 = x0 + w;
+			if (top) y0 = y1 - hh;
+			else y1 = y0 + hh;
+		} else if (left || right) {
+			const double cy = (y0 + y1) * 0.5;
+			hh = w / aspect;
+			y0 = cy - hh * 0.5;
+			y1 = cy + hh * 0.5;
+			if (y0 < bounds.top() || y1 > bounds.bottom()) {
+				const double maxH = 2. * std::min(cy - bounds.top(), bounds.bottom() - cy);
+				hh = std::max(4., maxH);
+				w = hh * aspect;
+				y0 = cy - hh * 0.5;
+				y1 = cy + hh * 0.5;
+				if (left) x0 = x1 - w;
+				else x1 = x0 + w;
+			}
+		} else if (top || bottom) {
+			const double cx = (x0 + x1) * 0.5;
+			w = hh * aspect;
+			x0 = cx - w * 0.5;
+			x1 = cx + w * 0.5;
+			if (x0 < bounds.left() || x1 > bounds.right()) {
+				const double maxW = 2. * std::min(cx - bounds.left(), bounds.right() - cx);
+				w = std::max(4., maxW);
+				hh = w / aspect;
+				x0 = cx - w * 0.5;
+				x1 = cx + w * 0.5;
+				if (top) y0 = y1 - hh;
+				else y1 = y0 + hh;
+			}
+		}
+	}
+	_crop.rect = QRectF(QPointF(x0, y0), QPointF(x1, y1)).normalized().intersected(bounds);
+	update();
+}
+
+int Canvas::cropHandleAt(QPointF widget) const {
+	if (!_crop.on) {
+		return -1;
+	}
+	const auto transform = view();
+	const auto &r = _crop.rect;
+	const auto pts = std::array<QPointF, 8>{
+		transform.map(r.topLeft()),
+		transform.map(r.topRight()),
+		transform.map(r.bottomRight()),
+		transform.map(r.bottomLeft()),
+		transform.map(QPointF(r.center().x(), r.top())),
+		transform.map(QPointF(r.right(), r.center().y())),
+		transform.map(QPointF(r.center().x(), r.bottom())),
+		transform.map(QPointF(r.left(), r.center().y())),
+	};
+	const auto radius = Px(11);
+	for (int i = 0; i != 8; ++i) {
+		if (Length(pts[i] - widget) <= radius) {
+			return i;
+		}
+	}
+	const auto poly = QPolygonF{ pts[0], pts[1], pts[2], pts[3] };
+	return poly.containsPoint(widget, Qt::OddEvenFill) ? 8 : 9;
+}
+
+void Canvas::updateCropCursor(QPointF widget) {
+	const int h = cropHandleAt(widget);
+	switch (h) {
+	case 0:
+	case 2: setCursor(Qt::SizeFDiagCursor); break;
+	case 1:
+	case 3: setCursor(Qt::SizeBDiagCursor); break;
+	case 4:
+	case 6: setCursor(Qt::SizeVerCursor); break;
+	case 5:
+	case 7: setCursor(Qt::SizeHorCursor); break;
+	case 8: setCursor(Qt::SizeAllCursor); break;
+	default: setCursor(Qt::CrossCursor); break;
+	}
+}
+
+void Canvas::paintCrop(QPainter &p) {
+	const auto transform = view();
+	const auto &theme = CurrentTheme();
+	const auto &r = _crop.rect;
+	const auto poly = transform.map(QPolygonF(r));
+
+	// Dimmed dark scrim outside the crop box.
+	auto scrim = QPainterPath();
+	scrim.setFillRule(Qt::OddEvenFill);
+	scrim.addRect(QRectF(rect()));
+	scrim.addPolygon(poly);
+	p.setPen(Qt::NoPen);
+	p.setBrush(QColor(0, 0, 0, 150));
+	p.drawPath(scrim);
+
+	// Rule-of-thirds grid inside crop box.
+	p.setPen(QPen(QColor(255, 255, 255, 110), 1.));
+	for (int i = 1; i <= 2; ++i) {
+		const double gx = r.left() + r.width() * (i / 3.);
+		const double gy = r.top() + r.height() * (i / 3.);
+		p.drawLine(transform.map(QPointF(gx, r.top())), transform.map(QPointF(gx, r.bottom())));
+		p.drawLine(transform.map(QPointF(r.left(), gy)), transform.map(QPointF(r.right(), gy)));
+	}
+
+	// Crisp border + bright L-shaped corner brackets + edge bars.
+	p.setBrush(Qt::NoBrush);
+	p.setPen(QPen(QColor(0, 0, 0, 140), 3.));
+	p.drawPolygon(poly);
+	p.setPen(QPen(QColor(255, 255, 255, 235), 1.4));
+	p.drawPolygon(poly);
+
+	const auto corners = std::array<QPointF, 4>{
+		transform.map(r.topLeft()),
+		transform.map(r.topRight()),
+		transform.map(r.bottomRight()),
+		transform.map(r.bottomLeft()),
+	};
+	const auto mids = std::array<QPointF, 4>{
+		transform.map(QPointF(r.center().x(), r.top())),
+		transform.map(QPointF(r.right(), r.center().y())),
+		transform.map(QPointF(r.center().x(), r.bottom())),
+		transform.map(QPointF(r.left(), r.center().y())),
+	};
+	const auto half = Px(5);
+	p.setPen(QPen(theme.accent, 2.));
+	p.setBrush(QColor(255, 255, 255));
+	for (const auto &pt : corners) {
+		p.drawRect(QRectF(pt - QPointF(half, half), QSizeF(half * 2, half * 2)));
+	}
+	for (const auto &pt : mids) {
+		p.drawEllipse(pt, half * 0.8, half * 0.8);
+	}
+
+	// Live crop dimensions badge.
+	const auto aligned = r.normalized().toAlignedRect();
+	const auto label = (_settings->cropAspect == ToolSettings::CropAspect::Sticker512)
+		? u"%1 × %2 → 512×512"_q.arg(aligned.width()).arg(aligned.height())
+		: u"%1 × %2 px"_q.arg(aligned.width()).arg(aligned.height());
+	p.setFont(st::semiboldFont->f);
+	const auto bw = st::semiboldFont->width(label) + Px(16);
+	const auto bh = Px(22);
+	const auto topLeft = poly.boundingRect().topLeft();
+	const auto badge = QRectF(
+		std::clamp(topLeft.x(), double(Px(8)), std::max(double(Px(8)), double(width() - bw - Px(8)))),
+		std::clamp(topLeft.y() - bh - Px(8), double(Px(8)), std::max(double(Px(8)), double(height() - bh - Px(8)))),
+		bw,
+		bh);
+	p.setPen(QPen(theme.accent, 1.));
+	p.setBrush(QColor(0x16, 0x16, 0x1b, 225));
+	p.drawRoundedRect(badge, Px(5), Px(5));
+	p.setPen(QColor(255, 255, 255));
+	p.drawText(badge, Qt::AlignCenter, label);
+}
+
+// --- Sticker Guides ----------------------------------------------------------
+
+void Canvas::paintStickerGuides(QPainter &p) {
+	if (!_document) {
+		return;
+	}
+	const auto transform = view();
+	const auto docRect = QRectF(_document->rect());
+	const auto safeMargin = 24.;
+	const auto safeRect = docRect.marginsRemoved(
+		{ safeMargin, safeMargin, safeMargin, safeMargin });
+
+	// Subtle center crosshairs inside artboard.
+	const auto cx = docRect.center().x();
+	const auto cy = docRect.center().y();
+	p.setPen(QPen(QColor(0x52, 0xa8, 0xff, 75), 1., Qt::DotLine));
+	p.drawLine(transform.map(QPointF(cx, docRect.top())), transform.map(QPointF(cx, docRect.bottom())));
+	p.drawLine(transform.map(QPointF(docRect.left(), cy)), transform.map(QPointF(docRect.right(), cy)));
+
+	// Crisp 24px dashed safe-margin rectangle (double-stroked for visibility on light/dark art).
+	if (safeRect.width() > 8. && safeRect.height() > 8.) {
+		const auto safePoly = transform.map(QPolygonF(safeRect));
+		p.setBrush(Qt::NoBrush);
+		auto backPen = QPen(QColor(0, 0, 0, 120), 2.);
+		backPen.setDashPattern({ 5., 4. });
+		p.setPen(backPen);
+		p.drawPolygon(safePoly);
+		auto frontPen = QPen(QColor(0x52, 0xa8, 0xff, 210), 1.2);
+		frontPen.setDashPattern({ 5., 4. });
+		p.setPen(frontPen);
+		p.drawPolygon(safePoly);
+	}
+
+	// Floating "512×512 Telegram Sticker" + live WebP file size pill in top-left corner.
+	const auto dimText = u"%1×%2 Telegram Sticker"_q
+		.arg(_document->size().width())
+		.arg(_document->size().height());
+	QString sizeText;
+	QColor sizeColor = QColor(0x3d, 0xdc, 0x84); // green < 400 KB
+	if (_stickerEstimatedBytes < 0) {
+		sizeText = u"WebP: …"_q;
+		sizeColor = QColor(0x98, 0x98, 0xa3);
+	} else {
+		const double kb = _stickerEstimatedBytes / 1024.0;
+		sizeText = u"~%1 KB / 512 KB"_q.arg(int(std::ceil(kb)));
+		if (_stickerEstimatedBytes > 512 * 1024) {
+			sizeColor = QColor(0xff, 0x52, 0x60); // red over limit
+		} else if (_stickerEstimatedBytes > 380 * 1024) {
+			sizeColor = QColor(0xff, 0xb0, 0x20); // amber warning
+		}
+	}
+	p.setFont(st::semiboldFont->f);
+	const auto w1 = st::semiboldFont->width(dimText);
+	const auto sep = u"  ·  "_q;
+	const auto wSep = st::semiboldFont->width(sep);
+	const auto w2 = st::semiboldFont->width(sizeText);
+	const auto pill = QRectF(Px(10), Px(10), w1 + wSep + w2 + Px(24), Px(26));
+	p.setPen(QPen(QColor(0x34, 0x34, 0x3c), 1.));
+	p.setBrush(QColor(0x16, 0x16, 0x1b, 220));
+	p.drawRoundedRect(pill, Px(6), Px(6));
+	auto x = pill.left() + Px(12);
+	p.setPen(QColor(0xe6, 0xe6, 0xeb));
+	p.drawText(QRectF(x, pill.top(), w1, pill.height()), Qt::AlignVCenter | Qt::AlignLeft, dimText);
+	x += w1;
+	p.setPen(QColor(0x70, 0x70, 0x7c));
+	p.drawText(QRectF(x, pill.top(), wSep, pill.height()), Qt::AlignVCenter | Qt::AlignLeft, sep);
+	x += wSep;
+	p.setPen(sizeColor);
+	p.drawText(QRectF(x, pill.top(), w2, pill.height()), Qt::AlignVCenter | Qt::AlignLeft, sizeText);
 }
 
 void Canvas::mousePressEvent(QMouseEvent *e) {

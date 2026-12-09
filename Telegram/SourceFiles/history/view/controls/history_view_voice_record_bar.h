@@ -136,6 +136,7 @@ private:
 	void updateTTLGeometry(TTLAnimationType type, float64 progress);
 	void updateTranscribeGeometry();
 	void setTranscribeButtonVisible(bool visible);
+	void hideFloatingButtonsFast();
 
 	void recordUpdated(quint16 level, int samples);
 	void checkTipRequired();
@@ -191,6 +192,7 @@ private:
 	Ui::Animations::Simple _transcribeShowAnimation;
 	bool _transcribeShown = false;
 	bool _fxShown = false;
+	uint64 _recordGeneration = 0;
 	std::unique_ptr<ListenWrap> _listen;
 
 	Ui::RoundVideoResult _data;

@@ -3887,12 +3887,22 @@ void OverlayWidget::draw() {
 	if (!photoId && !documentId) {
 		return;
 	}
-	_session->data().requestDrawToReply({
-		_message ? _message->fullId() : FullMsgId(),
-		photoId,
-		documentId,
-	});
+	const auto session = _session;
+	const auto msgId = _message ? _message->fullId() : FullMsgId();
+	const auto window = findWindow(true);
+	// Close overlay BEFORE opening PhotoEditor so MediaView never steals focus
+	// or collides with CaptureUnderLayer / Wayland surface teardown.
 	close();
+	if (window) {
+		window->window().activate();
+	}
+	crl::on_main(session, [=] {
+		session->data().requestDrawToReply({
+			msgId,
+			photoId,
+			documentId,
+		});
+	});
 }
 
 void OverlayWidget::copyMedia() {
@@ -4659,9 +4669,11 @@ not_null<QWidget*> OverlayWidget::widget() const {
 
 void OverlayWidget::hide() {
 	clearBeforeHide();
-	applyHideWindowWorkaround();
+	if (_wrap->backend() == Ui::GL::Backend::OpenGL) {
+		applyHideWindowWorkaround();
+	}
 	_window->hide();
-	if (Platform::IsWayland()) {
+	if (Platform::IsWayland() && _wrap->backend() == Ui::GL::Backend::OpenGL) {
 		if (const auto handle = _window->windowHandle()) {
 			handle->destroy();
 		}

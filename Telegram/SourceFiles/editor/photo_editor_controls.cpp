@@ -813,6 +813,9 @@ PhotoEditorControls::PhotoEditorControls(
 		_paintModeButtonActive->setIconOverride(icon, icon);
 	}
 	_paintModeButtonActive->setAttribute(Qt::WA_TransparentForMouseEvents);
+	// Start with paint bars hidden so Transform mode never displays both bars at once.
+	_paintBottomButtons->hide();
+	_paintTopButtons->hide();
 
 	sizeValue(
 	) | rpl::on_next([=](const QSize &size) {
@@ -858,8 +861,9 @@ PhotoEditorControls::PhotoEditorControls(
 		if (mode.mode == PhotoEditorMode::Mode::Out) {
 			return;
 		}
-		const auto animated = (_paintBottomButtons->isVisible()
-				== _transformButtons->isVisible())
+		const auto animated = (_paintBottomButtons->isHidden()
+				== _transformButtons->isHidden()
+				|| !isVisible())
 			? anim::type::instant
 			: anim::type::normal;
 		showAnimated(mode.mode, animated);
@@ -1290,14 +1294,12 @@ void PhotoEditorControls::showAnimated(
 	const auto buttonsLeft = (width() - _transformButtons->width()) / 2;
 	const auto buttonsTop = bottomButtonsTop();
 
-	// xogram: isHidden, so a mode set before the layer is shown works.
-	const auto visibleBar = !_transformButtons->isHidden()
-		? _transformButtons.get()
-		: _paintBottomButtons.get();
-
 	const auto shouldVisibleBar = isTransform
 		? _transformButtons.get()
 		: _paintBottomButtons.get(); // Mode::Paint
+	const auto otherBar = isTransform
+		? _paintBottomButtons.get()
+		: _transformButtons.get();
 
 	const auto computeTop = [=](float64 progress) {
 		return anim::interpolate(buttonsTop, height() * 2, progress);
@@ -1305,11 +1307,13 @@ void PhotoEditorControls::showAnimated(
 
 	const auto showShouldVisibleBar = [=] {
 		_toggledBarAnimation.stop();
+		otherBar->hide();
+		shouldVisibleBar->show();
 		auto callback = [=](float64 value) {
 			shouldVisibleBar->moveToLeft(buttonsLeft, computeTop(value));
 		};
 		if (animated == anim::type::instant) {
-			callback(1.);
+			callback(0.);
 		} else {
 			_toggledBarAnimation.start(
 				std::move(callback),
@@ -1321,16 +1325,16 @@ void PhotoEditorControls::showAnimated(
 	};
 
 	auto animationCallback = [=](float64 value) {
-		if (shouldVisibleBar == visibleBar) {
+		if (otherBar->isHidden()) {
 			showShouldVisibleBar();
 			return;
 		}
-		visibleBar->moveToLeft(buttonsLeft, computeTop(value));
+		otherBar->moveToLeft(buttonsLeft, computeTop(value));
 
 		if (value == 1.) {
 			shouldVisibleBar->show();
 			shouldVisibleBar->moveToLeft(buttonsLeft, computeTop(1.));
-			visibleBar->hide();
+			otherBar->hide();
 
 			showShouldVisibleBar();
 		}

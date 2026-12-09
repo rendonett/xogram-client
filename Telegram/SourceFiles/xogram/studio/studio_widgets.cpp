@@ -79,6 +79,8 @@ QString ToolName(Tool tool) {
 	switch (tool) {
 	case Tool::Brush: return u"Brush (B)"_q;
 	case Tool::Eraser: return u"Eraser (E)"_q;
+	case Tool::CloneStamp: return u"Clone Stamp (S, Alt+click source)"_q;
+	case Tool::DodgeBurn: return u"Dodge / Burn (O)"_q;
 	case Tool::Fill: return u"Fill (G)"_q;
 	case Tool::Gradient: return u"Gradient (Shift+G)"_q;
 	case Tool::Picker: return u"Color picker (I, or hold Alt)"_q;
@@ -88,8 +90,9 @@ QString ToolName(Tool tool) {
 	case Tool::SelectLasso: return u"Lasso selection (L)"_q;
 	case Tool::Wand: return u"Magic wand (W)"_q;
 	case Tool::Transform: return u"Free transform (Ctrl+T)"_q;
+	case Tool::Crop: return u"Crop (C)"_q;
 	case Tool::Line: return u"Line (U)"_q;
-	case Tool::Rectangle: return u"Rectangle (Shift+U)"_q;
+	case Tool::Rectangle: return u"Shapes (Shift+U)"_q;
 	case Tool::Ellipse: return u"Ellipse (Ctrl+U)"_q;
 	case Tool::Text: return u"Text (T)"_q;
 	case Tool::Hand: return u"Hand (H, or hold Space)"_q;
@@ -132,6 +135,32 @@ void PaintToolIcon(QPainter &p, QRectF r, Tool tool, QColor color) {
 		p.drawLine(at(9, 9), at(15, 15));
 		p.drawLine(at(9, 20), at(20, 20));
 		break;
+	case Tool::CloneStamp:
+		// Rubber stamp handle + base
+		p.drawEllipse(QRectF(at(9, 3.5), QSizeF(6 * s, 5.5 * s)));
+		path.moveTo(at(10.2, 8.8));
+		path.lineTo(at(9, 13));
+		path.lineTo(at(5.5, 13));
+		path.cubicTo(at(4.2, 13), at(4, 14.5), at(4, 16.5));
+		path.lineTo(at(20, 16.5));
+		path.cubicTo(at(20, 14.5), at(19.8, 13), at(18.5, 13));
+		path.lineTo(at(15, 13));
+		path.lineTo(at(13.8, 8.8));
+		p.drawPath(path);
+		p.drawLine(at(4, 20), at(20, 20));
+		break;
+	case Tool::DodgeBurn: {
+		// Classic dodge/burn pin with half-shaded disc
+		p.drawLine(at(4.5, 19.5), at(11.5, 12.5));
+		const auto disc = QRectF(at(10.5, 4), QSizeF(9.5 * s, 9.5 * s));
+		p.drawEllipse(disc);
+		auto half = QPainterPath();
+		half.moveTo(disc.center());
+		half.arcTo(disc, -45, 180);
+		half.closeSubpath();
+		p.setBrush(color);
+		p.drawPath(half);
+	} break;
 	case Tool::Fill:
 		path.moveTo(at(5, 12));
 		path.lineTo(at(11, 6));
@@ -215,6 +244,12 @@ void PaintToolIcon(QPainter &p, QRectF r, Tool tool, QColor color) {
 			p.drawRect(QRectF(point - QPointF(1.5 * s, 1.5 * s), QSizeF(3 * s, 3 * s)));
 		}
 	} break;
+	case Tool::Crop:
+		p.drawLine(at(7, 3), at(7, 17));
+		p.drawLine(at(7, 17), at(21, 17));
+		p.drawLine(at(3, 7), at(17, 7));
+		p.drawLine(at(17, 7), at(17, 21));
+		break;
 	case Tool::Line:
 		p.drawLine(at(5, 19), at(19, 5));
 		break;

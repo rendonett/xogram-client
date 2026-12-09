@@ -17,6 +17,9 @@
 #include <QtCore/QXmlStreamReader>
 #include <QtCore/QXmlStreamWriter>
 
+#include <cmath>
+#include <vector>
+
 namespace Xogram::Studio {
 namespace {
 
@@ -94,6 +97,9 @@ void MultiplyByMask(QImage &image, QPoint at, const QImage &mask) {
 		{ u"color"_q, spec.color.name(QColor::HexArgb) },
 		{ u"width"_q, spec.width },
 		{ u"fill"_q, spec.fill },
+		{ u"cornerRadius"_q, spec.cornerRadius },
+		{ u"sides"_q, spec.sides },
+		{ u"innerRatio"_q, spec.innerRatio },
 		{ u"transform"_q, SerializeTransform(spec.transform) },
 	}).toJson(QJsonDocument::Compact));
 }
@@ -110,14 +116,219 @@ void MultiplyByMask(QImage &image, QPoint at, const QImage &mask) {
 			: QPointF();
 	};
 	auto result = ShapeSpec();
-	result.kind = ShapeSpec::Kind(std::clamp(object.value(u"kind"_q).toInt(), 0, 2));
+	result.kind = ShapeSpec::Kind(std::clamp(object.value(u"kind"_q).toInt(), 0, 6));
 	result.from = point(u"from"_q);
 	result.to = point(u"to"_q);
 	result.color = QColor(object.value(u"color"_q).toString());
 	result.width = std::clamp(object.value(u"width"_q).toDouble(6.), 0.5, 2000.);
 	result.fill = object.value(u"fill"_q).toBool();
+	result.cornerRadius = std::clamp(object.value(u"cornerRadius"_q).toDouble(16.), 0., 500.);
+	result.sides = std::clamp(object.value(u"sides"_q).toInt(5), 3, 24);
+	result.innerRatio = std::clamp(object.value(u"innerRatio"_q).toDouble(0.45), 0.1, 0.9);
 	result.transform = ParseTransform(object.value(u"transform"_q));
 	return result;
+}
+
+[[nodiscard]] QString SerializeLayerStyle(const LayerStyle &s) {
+	return QString::fromUtf8(QJsonDocument(QJsonObject{
+		{ u"se"_q, s.strokeEnabled },
+		{ u"sw"_q, s.strokeWidth },
+		{ u"sc"_q, s.strokeColor.name(QColor::HexArgb) },
+		{ u"sp"_q, int(s.strokePosition) },
+		{ u"de"_q, s.dropShadowEnabled },
+		{ u"dc"_q, s.dropShadowColor.name(QColor::HexArgb) },
+		{ u"dx"_q, s.dropShadowOffsetX },
+		{ u"dy"_q, s.dropShadowOffsetY },
+		{ u"db"_q, s.dropShadowBlur },
+		{ u"do"_q, s.dropShadowOpacity },
+		{ u"ge"_q, s.outerGlowEnabled },
+		{ u"gc"_q, s.outerGlowColor.name(QColor::HexArgb) },
+		{ u"gr"_q, s.outerGlowRadius },
+		{ u"go"_q, s.outerGlowOpacity },
+		{ u"ce"_q, s.colorOverlayEnabled },
+		{ u"cc"_q, s.colorOverlayColor.name(QColor::HexArgb) },
+		{ u"co"_q, s.colorOverlayOpacity },
+	}).toJson(QJsonDocument::Compact));
+}
+
+[[nodiscard]] LayerStyle ParseLayerStyle(const QString &value) {
+	auto s = LayerStyle();
+	const auto obj = QJsonDocument::fromJson(value.toUtf8()).object();
+	if (obj.isEmpty()) {
+		return s;
+	}
+	s.strokeEnabled = obj.value(u"se"_q).toBool();
+	s.strokeWidth = std::clamp(obj.value(u"sw"_q).toInt(6), 0, 80);
+	if (const auto c = QColor(obj.value(u"sc"_q).toString()); c.isValid()) {
+		s.strokeColor = c;
+	}
+	s.strokePosition = LayerStyle::StrokePosition(
+		std::clamp(obj.value(u"sp"_q).toInt(0), 0, 2));
+	s.dropShadowEnabled = obj.value(u"de"_q).toBool();
+	if (const auto c = QColor(obj.value(u"dc"_q).toString()); c.isValid()) {
+		s.dropShadowColor = c;
+	}
+	s.dropShadowOffsetX = std::clamp(obj.value(u"dx"_q).toInt(0), -200, 200);
+	s.dropShadowOffsetY = std::clamp(obj.value(u"dy"_q).toInt(6), -200, 200);
+	s.dropShadowBlur = std::clamp(obj.value(u"db"_q).toInt(10), 0, 80);
+	s.dropShadowOpacity = std::clamp(obj.value(u"do"_q).toDouble(0.55), 0., 1.);
+	s.outerGlowEnabled = obj.value(u"ge"_q).toBool();
+	if (const auto c = QColor(obj.value(u"gc"_q).toString()); c.isValid()) {
+		s.outerGlowColor = c;
+	}
+	s.outerGlowRadius = std::clamp(obj.value(u"gr"_q).toInt(12), 0, 80);
+	s.outerGlowOpacity = std::clamp(obj.value(u"go"_q).toDouble(0.75), 0., 1.);
+	s.colorOverlayEnabled = obj.value(u"ce"_q).toBool();
+	if (const auto c = QColor(obj.value(u"cc"_q).toString()); c.isValid()) {
+		s.colorOverlayColor = c;
+	}
+	s.colorOverlayOpacity = std::clamp(obj.value(u"co"_q).toDouble(0.5), 0., 1.);
+	return s;
+}
+
+// Fast O(W*H) Felzenszwalb-Huttenlocher exact squared Euclidean distance transform.
+constexpr float kDtInf = 1e12f;
+
+void Dt1d(const float *f, float *d, int n, int *v, float *z) {
+	int k = 0;
+	v[0] = 0;
+	z[0] = -kDtInf;
+	z[1] = kDtInf;
+	for (int q = 1; q < n; ++q) {
+		float s = ((f[q] + float(q * q)) - (f[v[k]] + float(v[k] * v[k])))
+			/ float(2 * q - 2 * v[k]);
+		while (k > 0 && s <= z[k]) {
+			--k;
+			s = ((f[q] + float(q * q)) - (f[v[k]] + float(v[k] * v[k])))
+				/ float(2 * q - 2 * v[k]);
+		}
+		++k;
+		v[k] = q;
+		z[k] = s;
+		z[k + 1] = kDtInf;
+	}
+	k = 0;
+	for (int q = 0; q < n; ++q) {
+		while (z[k + 1] < float(q)) {
+			++k;
+		}
+		const float dx = float(q - v[k]);
+		d[q] = dx * dx + f[v[k]];
+	}
+}
+
+[[nodiscard]] std::vector<float> ComputeEdt2d(
+		const std::vector<uint8_t> &alpha,
+		int w,
+		int h,
+		bool fromOpaque) {
+	const auto n = size_t(w) * size_t(h);
+	auto grid = std::vector<float>(n, kDtInf);
+	for (size_t i = 0; i != n; ++i) {
+		const bool isFeature = fromOpaque ? (alpha[i] >= 96) : (alpha[i] < 96);
+		if (isFeature) {
+			grid[i] = 0.f;
+		}
+	}
+	const int maxDim = std::max(w, h);
+	auto f = std::vector<float>(maxDim);
+	auto d = std::vector<float>(maxDim);
+	auto v = std::vector<int>(maxDim);
+	auto z = std::vector<float>(maxDim + 1);
+
+	// Transform along columns
+	for (int x = 0; x < w; ++x) {
+		for (int y = 0; y < h; ++y) {
+			f[y] = grid[size_t(y) * w + x];
+		}
+		Dt1d(f.data(), d.data(), h, v.data(), z.data());
+		for (int y = 0; y < h; ++y) {
+			grid[size_t(y) * w + x] = d[y];
+		}
+	}
+	// Transform along rows
+	for (int y = 0; y < h; ++y) {
+		const size_t row = size_t(y) * w;
+		Dt1d(&grid[row], d.data(), w, v.data(), z.data());
+		for (int x = 0; x < w; ++x) {
+			grid[row + x] = std::sqrt(std::max(0.f, d[x]));
+		}
+	}
+	return grid;
+}
+
+// Fast 3-pass separable box blur on single-channel alpha buffer (near-Gaussian).
+[[nodiscard]] std::vector<uint8_t> BlurAlpha(
+		const std::vector<uint8_t> &src,
+		int w,
+		int h,
+		int radius) {
+	if (radius <= 0 || w <= 0 || h <= 0) {
+		return src;
+	}
+	auto cur = src;
+	auto tmp = std::vector<uint8_t>(src.size(), 0);
+	const int r = std::clamp(int(std::lround(radius * 0.55)), 1, 64);
+	const int div = 2 * r + 1;
+
+	for (int pass = 0; pass != 3; ++pass) {
+		// Horizontal
+		for (int y = 0; y < h; ++y) {
+			const size_t row = size_t(y) * w;
+			int acc = int(cur[row]) * (r + 1);
+			for (int k = 1; k <= r; ++k) {
+				acc += int(cur[row + std::min(k, w - 1)]);
+			}
+			for (int x = 0; x < w; ++x) {
+				tmp[row + x] = uint8_t(acc / div);
+				const int addIdx = std::min(x + r + 1, w - 1);
+				const int remIdx = std::max(x - r, 0);
+				acc += int(cur[row + addIdx]) - int(cur[row + remIdx]);
+			}
+		}
+		// Vertical
+		for (int x = 0; x < w; ++x) {
+			int acc = int(tmp[x]) * (r + 1);
+			for (int k = 1; k <= r; ++k) {
+				acc += int(tmp[size_t(std::min(k, h - 1)) * w + x]);
+			}
+			for (int y = 0; y < h; ++y) {
+				cur[size_t(y) * w + x] = uint8_t(acc / div);
+				const int addIdx = std::min(y + r + 1, h - 1);
+				const int remIdx = std::max(y - r, 0);
+				acc += int(tmp[size_t(addIdx) * w + x]) - int(tmp[size_t(remIdx) * w + x]);
+			}
+		}
+	}
+	return cur;
+}
+
+[[nodiscard]] QImage TintAlphaMask(
+		const std::vector<uint8_t> &mask,
+		int w,
+		int h,
+		QColor color,
+		double opacity,
+		double boost = 1.) {
+	auto out = QImage(w, h, QImage::Format_ARGB32_Premultiplied);
+	const int cr = color.red();
+	const int cg = color.green();
+	const int cb = color.blue();
+	const double scale = std::clamp(opacity, 0., 1.) * color.alphaF();
+	for (int y = 0; y < h; ++y) {
+		auto *dst = reinterpret_cast<QRgb*>(out.scanLine(y));
+		const size_t row = size_t(y) * w;
+		for (int x = 0; x < w; ++x) {
+			const uint8_t m = mask[row + x];
+			if (!m) {
+				dst[x] = 0;
+				continue;
+			}
+			const int a = std::clamp(int(std::lround(std::min(255., m * boost) * scale)), 0, 255);
+			dst[x] = qRgba((cr * a + 127) / 255, (cg * a + 127) / 255, (cb * a + 127) / 255, a);
+		}
+	}
+	return out;
 }
 
 [[nodiscard]] QString SerializeText(const TextSpec &spec) {
@@ -420,7 +631,67 @@ QString Document::nextLayerName() const {
 	}
 }
 
+void Document::invalidateStyleCache(int layerId) const {
+	if (layerId <= 0) {
+		_styleCache.clear();
+	} else {
+		_styleCache.erase(layerId);
+	}
+}
+
+const QImage &Document::styledLayerImage(const Layer &layer) const {
+	auto &entry = _styleCache[layer.id];
+	const auto imgKey = layer.image.cacheKey();
+	const auto maskKey = layer.mask.isNull() ? 0 : layer.mask.cacheKey();
+	const auto masked = !layer.mask.isNull() && layer.maskEnabled;
+	if (!entry.rendered.isNull()
+		&& entry.rendered.size() == layer.image.size()
+		&& entry.style == layer.style
+		&& entry.imageKey == imgKey
+		&& entry.maskKey == maskKey
+		&& entry.maskEnabled == masked) {
+		return entry.rendered;
+	}
+	auto base = layer.image;
+	if (masked) {
+		MultiplyByMask(base, QPoint(), layer.mask);
+	}
+	entry.rendered = RenderLayerStyle(base, layer.style);
+	entry.style = layer.style;
+	entry.imageKey = imgKey;
+	entry.maskKey = maskKey;
+	entry.maskEnabled = masked;
+	return entry.rendered;
+}
+
+void Document::setLayerStylePreview(int layerId, const LayerStyle &style) {
+	const auto i = indexOf(layerId);
+	if (i < 0) {
+		return;
+	}
+	_layers[i].style = style;
+	invalidateStyleCache(layerId);
+	_repaints.fire(QRect());
+}
+
+void Document::setStickerStyle(const LayerStyle &style) {
+	if (_stickerStyle == style) {
+		return;
+	}
+	_stickerStyle = style;
+	_repaints.fire(QRect());
+}
+
+int Document::activeStylePadding() const {
+	int pad = LayerStylePadding(_stickerStyle);
+	if (_active >= 0 && _active < int(_layers.size())) {
+		pad += LayerStylePadding(_layers[_active].style);
+	}
+	return pad;
+}
+
 void Document::structureChanged() {
+	invalidateStyleCache();
 	_active = std::clamp(_active, 0, int(_layers.size()) - 1);
 	_layersChanged.fire({});
 	_repaints.fire(QRect());
@@ -499,16 +770,237 @@ QImage RenderText(const TextSpec &spec, QSize size) {
 	return result;
 }
 
+int LayerStylePadding(const LayerStyle &style) {
+	if (!style.active()) {
+		return 0;
+	}
+	int pad = 0;
+	if (style.strokeEnabled && style.strokeWidth > 0) {
+		pad = std::max(pad, style.strokeWidth + 2);
+	}
+	if (style.outerGlowEnabled && style.outerGlowRadius > 0 && style.outerGlowOpacity > 0.) {
+		pad = std::max(pad, style.outerGlowRadius * 2 + 4);
+	}
+	if (style.dropShadowEnabled && style.dropShadowOpacity > 0.) {
+		const int off = std::max(std::abs(style.dropShadowOffsetX), std::abs(style.dropShadowOffsetY));
+		pad = std::max(pad, off + style.dropShadowBlur * 2 + 4);
+	}
+	return pad;
+}
+
+QImage RenderLayerStyle(const QImage &source, const LayerStyle &style) {
+	if (source.isNull() || !style.active()) {
+		return source;
+	}
+	auto base = source.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+	const int w = base.width();
+	const int h = base.height();
+	if (w <= 0 || h <= 0) {
+		return base;
+	}
+
+	// Extract raw alpha channel once for all outer/inner silhouette effects.
+	const bool needAlpha = (style.strokeEnabled && style.strokeWidth > 0)
+		|| (style.dropShadowEnabled && style.dropShadowOpacity > 0.)
+		|| (style.outerGlowEnabled && style.outerGlowRadius > 0 && style.outerGlowOpacity > 0.);
+	auto alpha = std::vector<uint8_t>();
+	bool hasAnyAlpha = false;
+	if (needAlpha) {
+		alpha.resize(size_t(w) * size_t(h));
+		for (int y = 0; y < h; ++y) {
+			const auto *line = reinterpret_cast<const QRgb*>(base.constScanLine(y));
+			const size_t row = size_t(y) * w;
+			for (int x = 0; x < w; ++x) {
+				const uint8_t a = uint8_t(qAlpha(line[x]));
+				alpha[row + x] = a;
+				if (a > 0) {
+					hasAnyAlpha = true;
+				}
+			}
+		}
+	}
+
+	// Color Overlay on base pixels (non-destructive tint).
+	if (style.colorOverlayEnabled && style.colorOverlayOpacity > 0.) {
+		auto p = QPainter(&base);
+		p.setCompositionMode(QPainter::CompositionMode_SourceAtop);
+		p.setOpacity(std::clamp(style.colorOverlayOpacity, 0., 1.));
+		p.fillRect(base.rect(), style.colorOverlayColor);
+	}
+
+	if (!needAlpha || !hasAnyAlpha) {
+		return base;
+	}
+
+	auto out = Blank(base.size());
+	auto p = QPainter(&out);
+	p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+
+	// 1. Drop Shadow (bottommost)
+	if (style.dropShadowEnabled && style.dropShadowOpacity > 0.) {
+		const auto blurred = (style.dropShadowBlur > 0)
+			? BlurAlpha(alpha, w, h, style.dropShadowBlur)
+			: alpha;
+		const auto shadowImg = TintAlphaMask(
+			blurred,
+			w,
+			h,
+			style.dropShadowColor,
+			style.dropShadowOpacity);
+		p.drawImage(style.dropShadowOffsetX, style.dropShadowOffsetY, shadowImg);
+	}
+
+	// 2. Outer Glow
+	if (style.outerGlowEnabled && style.outerGlowRadius > 0 && style.outerGlowOpacity > 0.) {
+		const auto blurred = BlurAlpha(alpha, w, h, style.outerGlowRadius);
+		const auto glowImg = TintAlphaMask(
+			blurred,
+			w,
+			h,
+			style.outerGlowColor,
+			style.outerGlowOpacity,
+			1.55);
+		p.drawImage(0, 0, glowImg);
+	}
+
+	// 3. Outside Stroke (or outside half of Center Stroke)
+	const bool hasStroke = style.strokeEnabled && style.strokeWidth > 0;
+	const double outerStrokeW = hasStroke
+		? ((style.strokePosition == LayerStyle::StrokePosition::Outside)
+			? double(style.strokeWidth)
+			: (style.strokePosition == LayerStyle::StrokePosition::Center)
+			? (style.strokeWidth * 0.5)
+			: 0.)
+		: 0.;
+	const double innerStrokeW = hasStroke
+		? ((style.strokePosition == LayerStyle::StrokePosition::Inside)
+			? double(style.strokeWidth)
+			: (style.strokePosition == LayerStyle::StrokePosition::Center)
+			? (style.strokeWidth * 0.5)
+			: 0.)
+		: 0.;
+
+	if (outerStrokeW > 0.) {
+		const auto dist = ComputeEdt2d(alpha, w, h, true);
+		auto strokeMask = std::vector<uint8_t>(size_t(w) * size_t(h), 0);
+		for (size_t i = 0; i != strokeMask.size(); ++i) {
+			const double cov = std::clamp(outerStrokeW + 0.5 - double(dist[i]), 0., 1.);
+			if (cov > 0.) {
+				strokeMask[i] = uint8_t(std::lround(cov * 255.));
+			}
+		}
+		p.drawImage(0, 0, TintAlphaMask(strokeMask, w, h, style.strokeColor, 1.));
+	}
+
+	// 4. Inside Stroke clipped onto base pixels
+	if (innerStrokeW > 0.) {
+		const auto dist = ComputeEdt2d(alpha, w, h, false);
+		auto strokeMask = std::vector<uint8_t>(size_t(w) * size_t(h), 0);
+		for (size_t i = 0; i != strokeMask.size(); ++i) {
+			if (!alpha[i]) {
+				continue;
+			}
+			const double cov = std::clamp(innerStrokeW + 0.5 - double(dist[i]), 0., 1.);
+			if (cov > 0.) {
+				strokeMask[i] = uint8_t(std::lround(cov * 255.));
+			}
+		}
+		auto bp = QPainter(&base);
+		bp.setCompositionMode(QPainter::CompositionMode_SourceAtop);
+		bp.drawImage(0, 0, TintAlphaMask(strokeMask, w, h, style.strokeColor, 1.));
+	}
+
+	// 5. Base layer pixels on top
+	p.drawImage(0, 0, base);
+	p.end();
+	return out;
+}
+
 QPainterPath ShapePath(const ShapeSpec &spec) {
 	auto path = QPainterPath();
 	using Kind = ShapeSpec::Kind;
+	const auto box = QRectF(spec.from, spec.to).normalized();
 	if (spec.kind == Kind::Line) {
 		path.moveTo(spec.from);
 		path.lineTo(spec.to);
 	} else if (spec.kind == Kind::Ellipse) {
-		path.addEllipse(QRectF(spec.from, spec.to).normalized());
+		path.addEllipse(box);
+	} else if (spec.kind == Kind::RoundedRect) {
+		const auto rad = std::min({
+			std::max(0., spec.cornerRadius),
+			box.width() * 0.5,
+			box.height() * 0.5,
+		});
+		path.addRoundedRect(box, rad, rad);
+	} else if (spec.kind == Kind::Polygon) {
+		const int n = std::clamp(spec.sides, 3, 24);
+		const auto c = box.center();
+		const auto rx = box.width() * 0.5;
+		const auto ry = box.height() * 0.5;
+		if (rx > 0.1 && ry > 0.1) {
+			auto poly = QPolygonF();
+			poly.reserve(n);
+			for (int i = 0; i < n; ++i) {
+				const double a = -M_PI * 0.5 + (2.0 * M_PI * i) / n;
+				poly.append(QPointF(c.x() + std::cos(a) * rx, c.y() + std::sin(a) * ry));
+			}
+			path.addPolygon(poly);
+			path.closeSubpath();
+		}
+	} else if (spec.kind == Kind::Star) {
+		const int n = std::clamp(spec.sides, 3, 24);
+		const auto c = box.center();
+		const auto rx = box.width() * 0.5;
+		const auto ry = box.height() * 0.5;
+		const double ratio = std::clamp(spec.innerRatio, 0.15, 0.85);
+		if (rx > 0.1 && ry > 0.1) {
+			auto poly = QPolygonF();
+			poly.reserve(n * 2);
+			for (int i = 0; i < n * 2; ++i) {
+				const double a = -M_PI * 0.5 + (M_PI * i) / n;
+				const double scale = (i % 2 == 0) ? 1.0 : ratio;
+				poly.append(QPointF(
+					c.x() + std::cos(a) * rx * scale,
+					c.y() + std::sin(a) * ry * scale));
+			}
+			path.addPolygon(poly);
+			path.closeSubpath();
+		}
+	} else if (spec.kind == Kind::Arrow) {
+		const auto d = spec.to - spec.from;
+		const double len = std::hypot(d.x(), d.y());
+		if (len > 1.0) {
+			const auto u = QPointF(d.x() / len, d.y() / len);
+			const auto n = QPointF(-u.y(), u.x());
+			if (spec.fill) {
+				const double hl = std::clamp(len * 0.34, spec.width * 2.2, len * 0.65);
+				const double hw = std::max(hl * 0.58, spec.width * 1.4);
+				const double sw = std::max(hw * 0.42, spec.width * 0.55);
+				const auto neck = spec.to - u * hl;
+				auto poly = QPolygonF{
+					spec.from + n * sw,
+					neck + n * sw,
+					neck + n * hw,
+					spec.to,
+					neck - n * hw,
+					neck - n * sw,
+					spec.from - n * sw,
+				};
+				path.addPolygon(poly);
+				path.closeSubpath();
+			} else {
+				const double hl = std::clamp(len * 0.28, spec.width * 2.5, len * 0.5);
+				const double hw = hl * 0.55;
+				const auto neck = spec.to - u * hl;
+				path.moveTo(spec.from);
+				path.lineTo(spec.to);
+				path.moveTo(neck + n * hw);
+				path.lineTo(spec.to);
+				path.lineTo(neck - n * hw);
+			}
+		}
 	} else {
-		path.addRect(QRectF(spec.from, spec.to).normalized());
+		path.addRect(box);
 	}
 	return spec.transform.map(path);
 }
@@ -586,11 +1078,18 @@ int Document::addTextLayer(TextSpec spec) {
 
 int Document::addShapeLayer(ShapeSpec spec) {
 	using Kind = ShapeSpec::Kind;
-	const auto name = (spec.kind == Kind::Line)
-		? u"Line"_q
-		: (spec.kind == Kind::Ellipse)
-		? u"Ellipse"_q
-		: u"Rectangle"_q;
+	const auto name = [&]() -> QString {
+		switch (spec.kind) {
+		case Kind::Line: return u"Line"_q;
+		case Kind::Rectangle: return u"Rectangle"_q;
+		case Kind::Ellipse: return u"Ellipse"_q;
+		case Kind::RoundedRect: return u"Rounded rect"_q;
+		case Kind::Polygon: return u"Polygon"_q;
+		case Kind::Star: return u"Star"_q;
+		case Kind::Arrow: return u"Arrow"_q;
+		}
+		return u"Shape"_q;
+	}();
 	return addVectorLayer(name, { .shape = spec }, u"Shape"_q);
 }
 
@@ -607,6 +1106,7 @@ void Document::applyVector(int layerId, const VectorState &state) {
 	} else if (state.shape) {
 		layer.image = RenderShape(*state.shape, _size);
 	}
+	invalidateStyleCache(layerId);
 }
 
 void Document::setText(
@@ -830,10 +1330,17 @@ void Document::mergeDown() {
 		}
 		merged.mask = QImage();
 	}
+	if (merged.style.active()) {
+		merged.image = RenderLayerStyle(merged.image, merged.style);
+		merged.style = LayerStyle();
+	}
 	{
 		auto upperImage = upper.image;
 		if (!upper.mask.isNull() && upper.maskEnabled) {
 			MultiplyByMask(upperImage, QPoint(), upper.mask);
+		}
+		if (upper.style.active()) {
+			upperImage = RenderLayerStyle(upperImage, upper.style);
 		}
 		auto p = QPainter(&merged.image);
 		p.setOpacity(upper.visible ? upper.opacity : 0.);
@@ -887,6 +1394,7 @@ void Document::setLayerProperty(
 		layer.alphaLocked = state.alphaLocked;
 		layer.maskEnabled = state.maskEnabled;
 		layer.maskLinked = state.maskLinked;
+		layer.style = state.style;
 		structureChanged();
 	};
 	structureChanged();
@@ -1087,6 +1595,7 @@ void Document::pushPixels(
 			_layers[i].text = std::nullopt;
 			_layers[i].shape = std::nullopt;
 		}
+		invalidateStyleCache(change.target.layerId);
 		list.push_back({
 			change.target,
 			rect,
@@ -1103,6 +1612,7 @@ void Document::pushPixels(
 		for (const auto &entry : list) {
 			if (const auto image = pixels(entry.target)) {
 				Blit(*image, entry.rect.topLeft(), undo ? entry.before : entry.after);
+				invalidateStyleCache(entry.target.layerId);
 				if (!entry.vector.empty()) {
 					auto &layer = _layers[indexOf(entry.target.layerId)];
 					layer.text = undo ? entry.vector.text : std::nullopt;
@@ -1110,9 +1620,12 @@ void Document::pushPixels(
 				}
 			}
 		}
+		const auto pad = activeStylePadding();
 		if (selection) {
 			_selection = path;
 			_repaints.fire(QRect());
+		} else if (pad > 0) {
+			_repaints.fire_copy(bounds.adjusted(-pad, -pad, pad, pad).intersected(this->rect()));
 		} else {
 			_repaints.fire_copy(bounds);
 		}
@@ -1186,156 +1699,197 @@ void Document::compositeFrame(
 	if (rect.isEmpty()) {
 		return;
 	}
-	auto p = QPainter(&target);
-	p.setCompositionMode(QPainter::CompositionMode_Source);
-	p.fillRect(rect, Qt::transparent);
 	const auto order = frame ? frames() : std::vector<int>();
 	const auto position = [&](int index) {
 		const auto i = ranges::find(order, index);
 		return (i == end(order)) ? -1 : int(i - begin(order));
 	};
 	const auto current = frame ? position(*frame) : -1;
-	for (auto i = 0; i != int(_layers.size()); ++i) {
-		const auto &layer = _layers[i];
-		if (!layer.visible || layer.opacity <= 0.) {
-			continue;
-		}
-		if (frame && i != *frame) {
-			const auto at = position(i);
-			if (at < 0) {
-				// The background.
-			} else if (!onion || current < 0) {
+
+	const auto compositeLayers = [&](QImage &dst, QRect r) {
+		auto p = QPainter(&dst);
+		p.setCompositionMode(QPainter::CompositionMode_Source);
+		p.fillRect(r, Qt::transparent);
+		for (auto i = 0; i != int(_layers.size()); ++i) {
+			const auto &layer = _layers[i];
+			if (!layer.visible || layer.opacity <= 0.) {
 				continue;
-			} else {
-				const auto distance = at - current;
-				if (distance < -2 || distance > 1 || !distance) {
+			}
+			if (frame && i != *frame) {
+				const auto at = position(i);
+				if (at < 0) {
+					// The background.
+				} else if (!onion || current < 0) {
+					continue;
+				} else {
+					const auto distance = at - current;
+					if (distance < -2 || distance > 1 || !distance) {
+						continue;
+					}
+					// The neighbours: earlier red, later green.
+					auto temp = layer.image.copy(r);
+					{
+						auto q = QPainter(&temp);
+						q.setCompositionMode(QPainter::CompositionMode_SourceAtop);
+						q.setOpacity(0.5);
+						q.fillRect(temp.rect(), (distance < 0)
+							? QColor(230, 60, 60)
+							: QColor(40, 170, 90));
+					}
+					p.setOpacity((distance == -1 || distance == 1) ? 0.3 : 0.14);
+					p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+					p.drawImage(r.topLeft(), temp);
 					continue;
 				}
-				// The neighbours: earlier red, later green.
-				auto temp = layer.image.copy(rect);
-				{
-					auto q = QPainter(&temp);
-					q.setCompositionMode(QPainter::CompositionMode_SourceAtop);
-					q.setOpacity(0.5);
-					q.fillRect(temp.rect(), (distance < 0)
-						? QColor(230, 60, 60)
-						: QColor(40, 170, 90));
-				}
-				p.setOpacity((distance == -1 || distance == 1) ? 0.3 : 0.14);
-				p.setCompositionMode(QPainter::CompositionMode_SourceOver);
-				p.drawImage(rect.topLeft(), temp);
+			}
+			const auto special = overlay && (i == _active);
+			const auto masked = !layer.mask.isNull()
+				&& (layer.maskEnabled || (special && _editMask));
+			const auto styled = layer.style.active();
+			if (!special && styled) {
+				// Fast cached path for non-destructive live LayerStyle.
+				const auto &cached = styledLayerImage(layer);
+				p.setOpacity(layer.opacity);
+				p.setCompositionMode(BlendMode(layer.blend));
+				p.drawImage(r.topLeft(), cached, r);
 				continue;
 			}
-		}
-		const auto special = overlay && (i == _active);
-		const auto masked = !layer.mask.isNull()
-			&& (layer.maskEnabled || (special && _editMask));
-		if (!special && !masked) {
-			p.setOpacity(layer.opacity);
-			p.setCompositionMode(BlendMode(layer.blend));
-			p.drawImage(rect.topLeft(), layer.image, rect);
-			continue;
-		}
-		const auto editMask = special && _editMask && !layer.mask.isNull();
-		// What is drawn and not committed goes over the pixels it edits.
-		const auto overlaid = [&](const QImage &base, bool image) {
-			auto temp = overlay->hideActive
-				? Blank(rect.size())
-				: (image && overlay->replacement)
-				? overlay->replacement->copy(rect)
-				: base.copy(rect);
-			auto q = QPainter(&temp);
-			q.translate(-rect.topLeft());
-			if (overlay->cutout) {
-				q.setCompositionMode(QPainter::CompositionMode_DestinationOut);
-				q.drawImage(0, 0, *overlay->cutout);
+			if (!special && !masked) {
+				p.setOpacity(layer.opacity);
+				p.setCompositionMode(BlendMode(layer.blend));
+				p.drawImage(r.topLeft(), layer.image, r);
+				continue;
 			}
-			if (overlay->stroke) {
-				const auto limited = !_selection.isEmpty();
-				const auto unpainted = limited ? temp.copy() : QImage();
-				auto mode = overlay->mode;
-				if (layer.alphaLocked
-					&& !editMask
-					&& mode == QPainter::CompositionMode_SourceOver) {
-					mode = QPainter::CompositionMode_SourceAtop;
+			const auto pad = (styled && special) ? LayerStylePadding(layer.style) : 0;
+			const auto workRect = (pad > 0)
+				? r.adjusted(-pad, -pad, pad, pad).intersected(this->rect())
+				: r;
+			const auto editMask = special && _editMask && !layer.mask.isNull();
+			// What is drawn and not committed goes over the pixels it edits.
+			const auto overlaid = [&](const QImage &base, bool image) {
+				auto temp = overlay->hideActive
+					? Blank(workRect.size())
+					: (image && overlay->replacement)
+					? overlay->replacement->copy(workRect)
+					: base.copy(workRect);
+				auto q = QPainter(&temp);
+				q.translate(-workRect.topLeft());
+				if (overlay->cutout) {
+					q.setCompositionMode(QPainter::CompositionMode_DestinationOut);
+					q.drawImage(0, 0, *overlay->cutout);
 				}
-				q.setCompositionMode(mode);
-				q.setOpacity(overlay->opacity);
-				q.drawImage(0, 0, *overlay->stroke);
-				for (const auto &copy : overlay->copies) {
-					q.save();
-					q.setTransform(copy, true);
-					q.setRenderHint(QPainter::SmoothPixmapTransform);
+				if (overlay->stroke) {
+					const auto limited = !_selection.isEmpty();
+					const auto unpainted = limited ? temp.copy() : QImage();
+					auto mode = overlay->mode;
+					if (layer.alphaLocked
+						&& !editMask
+						&& mode == QPainter::CompositionMode_SourceOver) {
+						mode = QPainter::CompositionMode_SourceAtop;
+					}
+					q.setCompositionMode(mode);
+					q.setOpacity(overlay->opacity);
 					q.drawImage(0, 0, *overlay->stroke);
-					q.restore();
+					for (const auto &copy : overlay->copies) {
+						q.save();
+						q.setTransform(copy, true);
+						q.setRenderHint(QPainter::SmoothPixmapTransform);
+						q.drawImage(0, 0, *overlay->stroke);
+						q.restore();
+					}
+					if (limited) {
+						q.end();
+						LimitToSelection(
+							temp,
+							temp.rect(),
+							unpainted,
+							selectionCoverage(),
+							workRect.topLeft());
+						q.begin(&temp);
+						q.translate(-workRect.topLeft());
+					}
 				}
-				if (limited) {
-					q.end();
-					LimitToSelection(
-						temp,
-						temp.rect(),
-						unpainted,
-						selectionCoverage(),
-						rect.topLeft());
-					q.begin(&temp);
-					q.translate(-rect.topLeft());
+				if (overlay->floating) {
+					q.setOpacity(1.);
+					q.setCompositionMode(QPainter::CompositionMode_SourceOver);
+					if (overlay->floatingTransform) {
+						q.setRenderHint(QPainter::SmoothPixmapTransform);
+						q.setRenderHint(QPainter::Antialiasing);
+						q.setTransform(*overlay->floatingTransform, true);
+						q.drawImage(0, 0, *overlay->floating);
+					} else {
+						q.drawImage(overlay->floatingAt, *overlay->floating);
+					}
 				}
-			}
-			if (overlay->floating) {
-				q.setOpacity(1.);
-				q.setCompositionMode(QPainter::CompositionMode_SourceOver);
+				return temp;
+			};
+			// A linked mask: emptied where its pixels were taken, shown moved.
+			const auto movedMask = [&](const QImage &base) {
+				auto temp = QImage(workRect.size(), QImage::Format_ARGB32_Premultiplied);
+				temp.fill(overlay->maskFill);
+				auto q = QPainter(&temp);
+				q.translate(-workRect.topLeft());
+				if (!overlay->hideActive) {
+					q.drawImage(workRect.topLeft(), base, workRect);
+					if (overlay->cutout) {
+						q.drawImage(0, 0, *overlay->cutout);
+					}
+				}
 				if (overlay->floatingTransform) {
 					q.setRenderHint(QPainter::SmoothPixmapTransform);
 					q.setRenderHint(QPainter::Antialiasing);
 					q.setTransform(*overlay->floatingTransform, true);
-					q.drawImage(0, 0, *overlay->floating);
+					q.drawImage(overlay->maskShift, *overlay->maskFloating);
 				} else {
-					q.drawImage(overlay->floatingAt, *overlay->floating);
+					q.drawImage(
+						overlay->floatingAt + overlay->maskShift,
+						*overlay->maskFloating);
+				}
+				q.end();
+				return temp;
+			};
+			auto temp = (special && !editMask)
+				? overlaid(layer.image, true)
+				: layer.image.copy(workRect);
+			if (masked) {
+				if (editMask) {
+					MultiplyByMask(temp, QPoint(), overlaid(layer.mask, false));
+				} else if (special && overlay->maskFloating) {
+					MultiplyByMask(temp, QPoint(), movedMask(layer.mask));
+				} else {
+					MultiplyByMask(temp, workRect.topLeft(), layer.mask);
 				}
 			}
-			return temp;
-		};
-		// A linked mask: emptied where its pixels were taken, shown moved.
-		const auto movedMask = [&](const QImage &base) {
-			auto temp = QImage(rect.size(), QImage::Format_ARGB32_Premultiplied);
-			temp.fill(overlay->maskFill);
-			auto q = QPainter(&temp);
-			q.translate(-rect.topLeft());
-			if (!overlay->hideActive) {
-				q.drawImage(rect.topLeft(), base, rect);
-				if (overlay->cutout) {
-					q.drawImage(0, 0, *overlay->cutout);
-				}
+			if (styled) {
+				temp = RenderLayerStyle(temp, layer.style);
 			}
-			if (overlay->floatingTransform) {
-				q.setRenderHint(QPainter::SmoothPixmapTransform);
-				q.setRenderHint(QPainter::Antialiasing);
-				q.setTransform(*overlay->floatingTransform, true);
-				q.drawImage(overlay->maskShift, *overlay->maskFloating);
+			p.setOpacity(layer.opacity);
+			p.setCompositionMode(BlendMode(layer.blend));
+			if (workRect == r) {
+				p.drawImage(r.topLeft(), temp);
 			} else {
-				q.drawImage(
-					overlay->floatingAt + overlay->maskShift,
-					*overlay->maskFloating);
-			}
-			q.end();
-			return temp;
-		};
-		auto temp = (special && !editMask)
-			? overlaid(layer.image, true)
-			: layer.image.copy(rect);
-		if (masked) {
-			if (editMask) {
-				MultiplyByMask(temp, QPoint(), overlaid(layer.mask, false));
-			} else if (special && overlay->maskFloating) {
-				MultiplyByMask(temp, QPoint(), movedMask(layer.mask));
-			} else {
-				MultiplyByMask(temp, rect.topLeft(), layer.mask);
+				p.drawImage(r.topLeft(), temp, r.translated(-workRect.topLeft()));
 			}
 		}
-		p.setOpacity(layer.opacity);
-		p.setCompositionMode(BlendMode(layer.blend));
-		p.drawImage(rect.topLeft(), temp);
+	};
+
+	if (!_stickerStyle.active()) {
+		compositeLayers(target, rect);
+		return;
 	}
+	const auto pad = LayerStylePadding(_stickerStyle);
+	const auto padded = rect.adjusted(-pad, -pad, pad, pad).intersected(this->rect());
+	if (_preStickerBuffer.size() != _size) {
+		_preStickerBuffer = Blank(_size);
+	}
+	compositeLayers(_preStickerBuffer, padded);
+	const auto patch = (padded == this->rect())
+		? _preStickerBuffer
+		: _preStickerBuffer.copy(padded);
+	const auto styled = RenderLayerStyle(patch, _stickerStyle);
+	auto tp = QPainter(&target);
+	tp.setCompositionMode(QPainter::CompositionMode_Source);
+	tp.drawImage(rect.topLeft(), styled, rect.translated(-padded.topLeft()));
 }
 
 QImage Document::flatten() const {
@@ -1435,6 +1989,11 @@ rpl::producer<> Document::historyMoves() const {
 }
 
 void Document::repaint(QRect rect) {
+	if (rect.isEmpty()) {
+		invalidateStyleCache();
+	} else if (const auto layer = active()) {
+		invalidateStyleCache(layer->id);
+	}
 	_repaints.fire_copy(rect);
 }
 
@@ -1474,6 +2033,11 @@ bool Document::saveOra(const QString &path) const {
 					_animation.onion ? 1 : 0).arg(
 					_animation.background ? 1 : 0));
 		}
+		if (_stickerStyle.active()) {
+			xml.writeAttribute(
+				u"xogram-sticker-style"_q,
+				SerializeLayerStyle(_stickerStyle));
+		}
 		xml.writeStartElement(u"stack"_q);
 		for (auto i = int(_layers.size()) - 1; i >= 0; --i) {
 			const auto &layer = _layers[i];
@@ -1497,6 +2061,9 @@ bool Document::saveOra(const QString &path) const {
 			}
 			if (layer.shape) {
 				xml.writeAttribute(u"xogram-shape"_q, SerializeShape(*layer.shape));
+			}
+			if (layer.style.active()) {
+				xml.writeAttribute(u"xogram-style"_q, SerializeLayerStyle(layer.style));
 			}
 			if (!layer.mask.isNull()) {
 				// Other apps show `src`, masked; xogram keeps both apart.
@@ -1612,10 +2179,12 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 		bool maskLinked = true;
 		QString text;
 		QString shape;
+		QString style;
 	};
 	auto entries = std::vector<Entry>();
 	auto size = QSize();
 	auto animation = Animation();
+	auto stickerStyle = LayerStyle();
 	auto xml = QXmlStreamReader(stack);
 	while (!xml.atEnd()) {
 		if (!xml.readNextStartElement()) {
@@ -1635,6 +2204,9 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 					.onion = (parts[1] == u"1"_q),
 					.background = (parts[2] == u"1"_q),
 				};
+			}
+			if (const auto ss = attributes.value(u"xogram-sticker-style"_q).toString(); !ss.isEmpty()) {
+				stickerStyle = ParseLayerStyle(ss);
 			}
 		} else if (xml.name() == u"layer"_q) {
 			entries.push_back({
@@ -1658,6 +2230,7 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 					!= u"false"_q),
 				.text = attributes.value(u"xogram-text"_q).toString(),
 				.shape = attributes.value(u"xogram-shape"_q).toString(),
+				.style = attributes.value(u"xogram-style"_q).toString(),
 			});
 		}
 	}
@@ -1713,6 +2286,9 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 		if (!entry.shape.isEmpty()) {
 			layer.shape = ParseShape(entry.shape);
 		}
+		if (!entry.style.isEmpty()) {
+			layer.style = ParseLayerStyle(entry.style);
+		}
 		layer.opacity = std::clamp(entry.opacity, 0., 1.);
 		layer.visible = entry.visible;
 		layer.locked = entry.locked;
@@ -1721,6 +2297,7 @@ std::unique_ptr<Document> Document::LoadOra(const QString &path) {
 	}
 	result->_active = int(result->_layers.size()) - 1;
 	result->_animation = animation;
+	result->_stickerStyle = stickerStyle;
 	result->markSaved();
 	return result;
 }

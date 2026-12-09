@@ -31,9 +31,14 @@ public:
 		Fn<void()> relayout);
 	~Host();
 
-	// `area` is the space between the chats list and the third column.
+	// `area` is the full-height space between the chats list and the third column.
+	// `topBarsHeight` is the height of top bars (player/call/export) above the chat.
 	// Returns how much width the panel takes away from the chat.
-	[[nodiscard]] int layout(QRect area, bool chatShown, bool oneColumn);
+	[[nodiscard]] int layout(
+		QRect area,
+		bool chatShown,
+		bool oneColumn,
+		int topBarsHeight = 0);
 	void raise();
 
 private:

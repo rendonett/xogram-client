@@ -8,8 +8,10 @@
 #include "xogram/studio/studio_select.h"
 #include "xogram/studio/studio_timeline.h"
 #include "media/media_video_encode.h"
+#include "xogram/media/sticker_pack_box.h"
 #include "xogram/plugins/xogram_plugins.h"
 #include "base/random.h"
+#include "base/timer.h"
 
 #include "api/api_common.h"
 #include "apiwrap.h"
@@ -36,12 +38,15 @@
 #include "styles/style_basic.h"
 #include "styles/style_widgets.h"
 
+#include <QtCore/QBuffer>
 #include <QtCore/QMimeData>
 #include <QtCore/QUrl>
 #include <QtGui/QDesktopServices>
 #include <QtGui/QDragEnterEvent>
 #include <QtGui/QDropEvent>
 #include <QtGui/QImageReader>
+#include <QtGui/QImageWriter>
+#include <QtWidgets/QColorDialog>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QComboBox>
@@ -64,6 +69,9 @@
 #include <QtWidgets/QSpinBox>
 #include <QtWidgets/QVBoxLayout>
 
+#include <algorithm>
+#include <cmath>
+
 namespace Xogram::Studio {
 namespace {
 
@@ -76,7 +84,7 @@ constexpr auto kMaxSide = 16384;
 [[nodiscard]] QString DialogStyle() {
 	const auto &t = CurrentTheme();
 	return u"QDialog { background: %1; } QLabel, QCheckBox { color: %2; } "
-		"QSpinBox, QLineEdit, QPlainTextEdit { background: %3; color: %2; "
+		"QSpinBox, QLineEdit, QPlainTextEdit, QComboBox { background: %3; color: %2; "
 		"border: 1px solid %4; border-radius: 6px; padding: 4px 6px; "
 		"selection-background-color: %5; } "
 		"QPushButton { background: %3; color: %2; border: 1px solid %4; "
@@ -470,6 +478,441 @@ void ShowBatch(QWidget *parent) {
 	dialog.exec();
 }
 
+// Live Telegram Chat Sticker Preview + Non-Destructive Sticker Finishing Dock.
+class StickerPreviewDock final : public Ui::RpWidget {
+public:
+	StickerPreviewDock(
+		QWidget *parent,
+		Fn<Document*()> document,
+		Fn<void()> onStyleChanged,
+		Fn<void()> onCutBg)
+	: RpWidget(parent)
+	, _document(std::move(document))
+	, _onStyleChanged(std::move(onStyleChanged))
+	, _onCutBg(std::move(onCutBg)) {
+		setMouseTracking(true);
+		const auto bgNames = std::array<QString, 3>{
+			u"Dark"_q, u"Light"_q, u"Wallpaper"_q,
+		};
+		for (int i = 0; i != 3; ++i) {
+			auto *btn = Ui::CreateChild<TextButton>(this, bgNames[i]);
+			btn->setActive(i == _bgMode);
+			btn->setClickedCallback([=](QPoint) {
+				_bgMode = i;
+				for (int k = 0; k != 3; ++k) {
+					_bgBtns[k]->setActive(k == _bgMode);
+				}
+				update();
+			});
+			_bgBtns[i] = btn;
+		}
+		_outlineSlider = Ui::CreateChild<ValueSlider>(this, ValueSlider::Args{
+			.label = u"Outline"_q,
+			.value = 0.,
+			.min = 0.,
+			.max = 20.,
+			.suffix = u" px"_q,
+			.changed = [=](double v) {
+				updateStickerStyle([=](LayerStyle &s) {
+					s.strokeWidth = std::clamp(int(std::lround(v)), 0, 20);
+					s.strokeEnabled = (s.strokeWidth > 0);
+					s.strokePosition = LayerStyle::StrokePosition::Outside;
+				});
+			},
+		});
+		_shadowToggle = Ui::CreateChild<TextButton>(this, u"Drop Shadow: OFF"_q);
+		_shadowToggle->setClickedCallback([=](QPoint) {
+			updateStickerStyle([](LayerStyle &s) {
+				s.dropShadowEnabled = !s.dropShadowEnabled;
+			});
+			syncFromDocument();
+		});
+		_shadowBlur = Ui::CreateChild<ValueSlider>(this, ValueSlider::Args{
+			.label = u"Shadow Blur"_q,
+			.value = 10.,
+			.min = 2.,
+			.max = 24.,
+			.suffix = u" px"_q,
+			.changed = [=](double v) {
+				updateStickerStyle([=](LayerStyle &s) {
+					s.dropShadowBlur = std::clamp(int(std::lround(v)), 2, 24);
+					if (!s.dropShadowEnabled) {
+						s.dropShadowEnabled = true;
+					}
+				});
+				syncFromDocument();
+			},
+		});
+		_shadowOpacity = Ui::CreateChild<ValueSlider>(this, ValueSlider::Args{
+			.label = u"Shadow Opacity"_q,
+			.value = 0.5,
+			.min = 0.05,
+			.max = 1.,
+			.suffix = u"%"_q,
+			.display = 100.,
+			.changed = [=](double v) {
+				updateStickerStyle([=](LayerStyle &s) {
+					s.dropShadowOpacity = std::clamp(v, 0.05, 1.);
+					if (!s.dropShadowEnabled) {
+						s.dropShadowEnabled = true;
+					}
+				});
+				syncFromDocument();
+			},
+		});
+		_cutBgBtn = Ui::CreateChild<TextButton>(this, u"✂ Cut Background"_q, true);
+		_cutBgBtn->setClickedCallback([=](QPoint) {
+			if (!_cuttingBg && _onCutBg) {
+				_onCutBg();
+			}
+		});
+		ThemeChanges() | rpl::on_next([=] { update(); }, lifetime());
+	}
+
+	void setPreviewImage(const QImage &img) {
+		if (img.isNull()) {
+			_chatPix = QPixmap();
+			_trayPix = QPixmap();
+		} else {
+			_chatPix = QPixmap::fromImage(img.scaled(
+				Px(160), Px(160), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+			_trayPix = QPixmap::fromImage(img.scaled(
+				Px(48), Px(48), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+		}
+		update();
+	}
+
+	void setEstimatedBytes(qint64 bytes) {
+		_estimatedBytes = bytes;
+		update();
+	}
+
+	void setCuttingBg(bool cutting) {
+		_cuttingBg = cutting;
+		_cutBgBtn->setText(cutting ? u"✂ Cutting BG…"_q : u"✂ Cut Background"_q);
+		relayout();
+		update();
+	}
+
+	void syncFromDocument() {
+		const auto doc = _document();
+		if (!doc) {
+			return;
+		}
+		const auto &s = doc->stickerStyle();
+		_outlineSlider->setValue(s.strokeEnabled ? double(s.strokeWidth) : 0.);
+		_outlineColor = s.strokeColor.isValid() ? s.strokeColor : QColor(Qt::white);
+		_shadowToggle->setActive(s.dropShadowEnabled);
+		_shadowToggle->setText(s.dropShadowEnabled
+			? u"Drop Shadow: ON"_q
+			: u"Drop Shadow: OFF"_q);
+		_shadowBlur->setValue(double(s.dropShadowBlur));
+		_shadowOpacity->setValue(s.dropShadowOpacity);
+		relayout();
+		update();
+	}
+
+protected:
+	void resizeEvent(QResizeEvent *) override {
+		relayout();
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto &theme = CurrentTheme();
+		p.fillRect(rect(), theme.window);
+		p.fillRect(0, 0, 1, height(), theme.border);
+
+		const auto hdrH = Px(24);
+		const auto drawHdr = [&](int y, const QString &title, const QString &rightText, QColor rightCol) {
+			p.fillRect(1, y, width() - 1, hdrH, QColor(0x23, 0x23, 0x28));
+			p.fillRect(1, y + hdrH - 1, width() - 1, 1, theme.border);
+			auto f = st::semiboldFont->f;
+			f.setPixelSize(std::max(10, f.pixelSize() - 1));
+			p.setFont(f);
+			p.setPen(theme.sub);
+			p.drawText(QRect(Px(10), y, width() - Px(20), hdrH), Qt::AlignVCenter | Qt::AlignLeft, title);
+			if (!rightText.isEmpty()) {
+				p.setPen(rightCol);
+				p.drawText(QRect(Px(10), y, width() - Px(20), hdrH), Qt::AlignVCenter | Qt::AlignRight, rightText);
+			}
+		};
+
+		// Header 1: Telegram Chat Preview + WebP Size badge
+		QString sizeTxt = u"…"_q;
+		QColor sizeCol = theme.sub;
+		if (_estimatedBytes >= 0) {
+			const int kb = int(std::ceil(_estimatedBytes / 1024.0));
+			sizeTxt = u"~%1 KB"_q.arg(kb);
+			sizeCol = (_estimatedBytes > 512 * 1024)
+				? QColor(0xff, 0x52, 0x60)
+				: (_estimatedBytes > 380 * 1024)
+				? QColor(0xff, 0xb0, 0x20)
+				: QColor(0x3d, 0xdc, 0x84);
+		}
+		drawHdr(0, u"TELEGRAM CHAT PREVIEW"_q, sizeTxt, sizeCol);
+
+		// Live Chat Mockup box
+		if (!_chatRect.isEmpty()) {
+			p.save();
+			QPainterPath clip;
+			clip.addRoundedRect(QRectF(_chatRect), Px(10), Px(10));
+			p.setClipPath(clip);
+			if (_bgMode == 0) {
+				// Dark Telegram chat background
+				QLinearGradient g(_chatRect.topLeft(), _chatRect.bottomRight());
+				g.setColorAt(0., QColor(0x0e, 0x16, 0x21));
+				g.setColorAt(1., QColor(0x13, 0x1e, 0x2c));
+				p.fillRect(_chatRect, g);
+			} else if (_bgMode == 1) {
+				// Light Telegram chat background
+				QLinearGradient g(_chatRect.topLeft(), _chatRect.bottomRight());
+				g.setColorAt(0., QColor(0xd7, 0xe8, 0xd4));
+				g.setColorAt(1., QColor(0xc7, 0xde, 0xc9));
+				p.fillRect(_chatRect, g);
+			} else {
+				// Telegram Gradient Wallpaper
+				QLinearGradient g(_chatRect.topLeft(), _chatRect.bottomRight());
+				g.setColorAt(0., QColor(0x1d, 0x3b, 0x70));
+				g.setColorAt(0.5, QColor(0x3b, 0x4f, 0x99));
+				g.setColorAt(1., QColor(0x7c, 0x43, 0x99));
+				p.fillRect(_chatRect, g);
+				QRadialGradient glow(
+					QPointF(_chatRect.right() - Px(28), _chatRect.top() + Px(30)),
+					_chatRect.width() * 0.65);
+				glow.setColorAt(0., QColor(0x6c, 0xd4, 0xff, 55));
+				glow.setColorAt(1., QColor(0, 0, 0, 0));
+				p.fillRect(_chatRect, glow);
+			}
+
+			// Neighbor incoming chat bubble at top-left
+			const bool lightBg = (_bgMode == 1);
+			const auto bubbleRect = QRect(
+				_chatRect.left() + Px(8),
+				_chatRect.top() + Px(8),
+				std::min(Px(148), _chatRect.width() - Px(24)),
+				Px(28));
+			p.setPen(Qt::NoPen);
+			p.setBrush(lightBg ? QColor(255, 255, 255, 240) : QColor(0x18, 0x25, 0x33, 235));
+			p.drawRoundedRect(bubbleRect, Px(10), Px(10));
+			auto bf = st::normalFont->f;
+			bf.setPixelSize(Px(11));
+			p.setFont(bf);
+			p.setPen(lightBg ? QColor(0x1b, 0x1e, 0x23) : QColor(0xf0, 0xf2, 0xf5));
+			p.drawText(bubbleRect.adjusted(Px(9), 0, -Px(34), 0), Qt::AlignVCenter | Qt::AlignLeft, u"Nice sticker!"_q);
+			bf.setPixelSize(Px(9));
+			p.setFont(bf);
+			p.setPen(lightBg ? QColor(0x78, 0x85, 0x92) : QColor(0x6c, 0x7e, 0x91));
+			p.drawText(bubbleRect.adjusted(0, 0, -Px(7), -Px(2)), Qt::AlignBottom | Qt::AlignRight, u"14:20"_q);
+
+			// Tray 48px inset preview card at bottom-left
+			const auto trayCard = QRect(
+				_chatRect.left() + Px(8),
+				_chatRect.bottom() - Px(72),
+				Px(62),
+				Px(64));
+			p.setBrush(lightBg ? QColor(255, 255, 255, 215) : QColor(0x16, 0x20, 0x2c, 215));
+			p.setPen(QPen(lightBg ? QColor(0, 0, 0, 28) : QColor(255, 255, 255, 28), 1.));
+			p.drawRoundedRect(trayCard, Px(8), Px(8));
+			if (!_trayPix.isNull()) {
+				const auto tsz = _trayPix.size().scaled(Px(44), Px(44), Qt::KeepAspectRatio);
+				const auto tdst = QRect(
+					trayCard.center().x() - tsz.width() / 2,
+					trayCard.top() + Px(4) + (Px(44) - tsz.height()) / 2,
+					tsz.width(),
+					tsz.height());
+				p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+				p.drawPixmap(tdst, _trayPix);
+			}
+			bf.setPixelSize(Px(9));
+			p.setFont(bf);
+			p.setPen(lightBg ? QColor(0x4b, 0x56, 0x62) : QColor(0x9a, 0xaa, 0xbc));
+			p.drawText(QRect(trayCard.left(), trayCard.bottom() - Px(14), trayCard.width(), Px(13)),
+				Qt::AlignCenter, u"Tray 48px"_q);
+
+			// Actual chat size (~160px) outgoing sticker on the right
+			const auto chatArea = QRect(
+				trayCard.right() + Px(6),
+				bubbleRect.bottom() + Px(6),
+				_chatRect.right() - (trayCard.right() + Px(14)),
+				_chatRect.bottom() - (bubbleRect.bottom() + Px(14)));
+			const auto displaySide = std::min({ Px(160), chatArea.width(), chatArea.height() });
+			if (!_chatPix.isNull() && displaySide > 8) {
+				const auto ssz = _chatPix.size().scaled(displaySide, displaySide, Qt::KeepAspectRatio);
+				const auto sdst = QRect(
+					chatArea.right() - ssz.width(),
+					chatArea.center().y() - ssz.height() / 2,
+					ssz.width(),
+					ssz.height());
+				p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+				p.drawPixmap(sdst, _chatPix);
+			}
+			// Floating Telegram time pill at bottom-right
+			const auto timePill = QRect(_chatRect.right() - Px(54), _chatRect.bottom() - Px(22), Px(46), Px(16));
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(0, 0, 0, 115));
+			p.drawRoundedRect(timePill, Px(8), Px(8));
+			p.setPen(QColor(255, 255, 255, 235));
+			p.drawText(timePill, Qt::AlignCenter, u"14:21 ✓✓"_q);
+
+			p.restore();
+			p.setPen(QPen(theme.border, 1.));
+			p.setBrush(Qt::NoBrush);
+			p.drawRoundedRect(QRectF(_chatRect), Px(10), Px(10));
+		}
+
+		// Header 2: Non-destructive Sticker Finishing
+		drawHdr(_finishingHdrY, u"STICKER FINISHING (LIVE)"_q, QString(), theme.sub);
+
+		// Outline color swatches
+		p.setFont(st::normalFont->f);
+		p.setPen(theme.sub);
+		p.drawText(QRect(Px(10), _swatchLabelY, width() - Px(20), Px(18)), Qt::AlignVCenter | Qt::AlignLeft, u"Outline Color"_q);
+		for (int i = 0; i != 6; ++i) {
+			const auto r = _swatchRects[i];
+			const bool isCustom = (i == 5);
+			const QColor col = isCustom ? _outlineColor : kSwatches[i];
+			const bool selected = isCustom
+				? std::none_of(kSwatches.begin(), kSwatches.end(), [&](const QColor &c) { return c == _outlineColor; })
+				: (_outlineColor == col);
+			if (isCustom) {
+				QConicalGradient cg(QRectF(r).center(), 0);
+				cg.setColorAt(0., QColor(255, 70, 80));
+				cg.setColorAt(0.33, QColor(80, 230, 120));
+				cg.setColorAt(0.66, QColor(70, 150, 255));
+				cg.setColorAt(1., QColor(255, 70, 80));
+				p.setBrush(cg);
+			} else {
+				p.setBrush(col);
+			}
+			p.setPen(selected ? QPen(theme.accent, 2.2) : QPen(theme.border, 1.));
+			p.drawRoundedRect(QRectF(r), Px(5), Px(5));
+			if (isCustom) {
+				p.setPen(QColor(255, 255, 255));
+				p.setFont(st::semiboldFont->f);
+				p.drawText(r, Qt::AlignCenter, u"+"_q);
+			}
+		}
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		if (e->button() != Qt::LeftButton) {
+			return;
+		}
+		for (int i = 0; i != 6; ++i) {
+			if (!_swatchRects[i].contains(e->pos())) {
+				continue;
+			}
+			QColor picked;
+			if (i == 5) {
+				picked = QColorDialog::getColor(_outlineColor, this, u"Sticker Outline Color"_q);
+				if (!picked.isValid()) {
+					return;
+				}
+			} else {
+				picked = kSwatches[i];
+			}
+			_outlineColor = picked;
+			updateStickerStyle([=](LayerStyle &s) {
+				s.strokeColor = picked;
+				if (!s.strokeEnabled) {
+					s.strokeEnabled = true;
+					if (s.strokeWidth <= 0) {
+						s.strokeWidth = 6;
+					}
+				}
+			});
+			syncFromDocument();
+			return;
+		}
+	}
+
+private:
+	const std::array<QColor, 5> kSwatches = {
+		QColor(255, 255, 255),
+		QColor(20, 20, 24),
+		QColor(255, 212, 59),
+		QColor(255, 77, 90),
+		QColor(56, 217, 255),
+	};
+
+	void updateStickerStyle(Fn<void(LayerStyle&)> mutate) {
+		const auto doc = _document();
+		if (!doc) {
+			return;
+		}
+		auto style = doc->stickerStyle();
+		mutate(style);
+		doc->setStickerStyle(style);
+		if (_onStyleChanged) {
+			_onStyleChanged();
+		}
+	}
+
+	void relayout() {
+		const auto pad = Px(10);
+		const auto w = std::max(0, width() - pad * 2);
+		auto y = Px(24) + Px(6);
+		// Background mode toggle row
+		const auto btnGap = Px(4);
+		const auto btnW = std::max(Px(40), (w - btnGap * 2) / 3);
+		for (int i = 0; i != 3; ++i) {
+			_bgBtns[i]->setGeometry(pad + i * (btnW + btnGap), y, btnW, Px(24));
+		}
+		y += Px(24) + Px(8);
+		// Live Telegram Chat Mockup
+		const auto chatH = std::clamp(height() - Px(330), Px(176), Px(236));
+		_chatRect = QRect(pad, y, w, chatH);
+		y += chatH + Px(10);
+
+		// Sticker Finishing Header
+		_finishingHdrY = y;
+		y += Px(24) + Px(8);
+
+		_outlineSlider->setGeometry(pad, y, w, Px(26));
+		y += Px(30);
+
+		_swatchLabelY = y;
+		y += Px(20);
+		const auto swGap = Px(5);
+		const auto swW = std::max(Px(20), (w - swGap * 5) / 6);
+		const auto swH = Px(24);
+		for (int i = 0; i != 6; ++i) {
+			_swatchRects[i] = QRect(pad + i * (swW + swGap), y, swW, swH);
+		}
+		y += swH + Px(10);
+
+		_shadowToggle->setGeometry(pad, y, w, Px(26));
+		y += Px(30);
+		_shadowBlur->setGeometry(pad, y, w, Px(26));
+		y += Px(30);
+		_shadowOpacity->setGeometry(pad, y, w, Px(26));
+		y += Px(34);
+		_cutBgBtn->setGeometry(pad, y, w, Px(30));
+	}
+
+	const Fn<Document*()> _document;
+	const Fn<void()> _onStyleChanged;
+	const Fn<void()> _onCutBg;
+	std::array<TextButton*, 3> _bgBtns = {};
+	int _bgMode = 0; // 0 Dark, 1 Light, 2 Wallpaper
+	QRect _chatRect;
+	int _finishingHdrY = 0;
+	int _swatchLabelY = 0;
+	std::array<QRect, 6> _swatchRects = {};
+	ValueSlider *_outlineSlider = nullptr;
+	QColor _outlineColor = Qt::white;
+	TextButton *_shadowToggle = nullptr;
+	ValueSlider *_shadowBlur = nullptr;
+	ValueSlider *_shadowOpacity = nullptr;
+	TextButton *_cutBgBtn = nullptr;
+	QPixmap _chatPix;
+	QPixmap _trayPix;
+	qint64 _estimatedBytes = -1;
+	bool _cuttingBg = false;
+};
+
 class Window final : public Ui::RpWidget {
 public:
 	explicit Window(OpenArgs args);
@@ -477,6 +920,9 @@ public:
 protected:
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
+	void mouseMoveEvent(QMouseEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
 	void keyPressEvent(QKeyEvent *e) override;
 	void keyReleaseEvent(QKeyEvent *e) override;
 	void closeEvent(QCloseEvent *e) override;
@@ -488,7 +934,27 @@ protected:
 	}
 
 private:
+	struct DocTab {
+		std::unique_ptr<Document> document;
+		QString title;
+		QString projectPath;
+		QPointF center;
+		double zoom = 1.;
+		double angle = 0.;
+		bool mirror = false;
+		bool hasView = false;
+	};
+
 	void setDocument(std::unique_ptr<Document> document);
+	void addDocumentTab(
+		std::unique_ptr<Document> document,
+		QString title,
+		QString projectPath = QString(),
+		bool replaceEmptyUntouched = false);
+	void switchDocumentTab(int index);
+	void closeDocumentTab(int index);
+	void saveActiveTabView();
+	void updateDocTabRects();
 	void layout();
 	void selectTool(Tool tool);
 	void settingsChanged();
@@ -497,6 +963,9 @@ private:
 	void exportAnimation();
 	void syncStyle();
 	void refreshPanels();
+	void scheduleStickerPreview();
+	void refreshStickerPreview();
+	void cutActiveLayerBgAsync();
 	void showTab(int index);
 	void showMenu(int index, QPoint at);
 	void loadSettings();
@@ -524,16 +993,27 @@ private:
 	void setPrimary(QColor color);
 	bool handleKey(QKeyEvent *e, bool press);
 	[[nodiscard]] QString statusText() const;
+	[[nodiscard]] std::unique_ptr<Document> buildStickerDocument() const;
 
 	OpenArgs _args;
 	ToolSettings _settings;
-	std::unique_ptr<Document> _document;
+	std::vector<DocTab> _docTabs;
+	int _activeDocTab = -1;
+	Document *_document = nullptr;
 	rpl::lifetime _documentLifetime;
 	QString _projectPath;
 	bool _finished = false;
 	bool _panelsHidden = false;
 	int _tab = 0;
 	QPoint _cursor;
+
+	// Multi-document tab strip hitboxes
+	std::vector<QRect> _docTabRects;
+	std::vector<QRect> _docTabCloseRects;
+	QRect _docTabAddRect;
+	int _hoverDocTab = -1;
+	int _hoverDocTabClose = -1;
+	bool _hoverDocTabAdd = false;
 
 	std::vector<TextButton*> _menus;
 	std::vector<TextButton*> _workspaces;
@@ -549,9 +1029,12 @@ private:
 	OptionsBar *_options = nullptr;
 	Toolbox *_toolbox = nullptr;
 	Canvas *_canvas = nullptr;
+	StickerPreviewDock *_stickerDock = nullptr;
+	base::Timer _stickerPreviewTimer;
+	uint64 _stickerEstGen = 0;
 	ColorDock *_color = nullptr;
 	Timeline *_timeline = nullptr;
-	int _styleOf = 0; // the text layer the options show
+	int _styleOf = 0; // the text/shape layer the options show
 	std::vector<TextButton*> _tabs;
 	LayersDock *_layers = nullptr;
 	BrushesDock *_brushes = nullptr;
@@ -570,9 +1053,11 @@ private:
 
 Window::Window(OpenArgs args)
 : RpWidget(nullptr)
-, _args(std::move(args)) {
+, _args(std::move(args))
+, _stickerPreviewTimer([=] { refreshStickerPreview(); }) {
 	setAttribute(Qt::WA_DeleteOnClose);
 	setAcceptDrops(true);
+	setMouseTracking(true);
 	setMinimumSize(Px(900), Px(560));
 	if (const auto main = Core::App().activePrimaryWindow()) {
 		setWindowIcon(main->widget()->windowIcon());
@@ -602,7 +1087,7 @@ Window::Window(OpenArgs args)
 	const auto docActs = std::vector<DocAct>{
 		{ u"↶"_q, [=] { if (_document) _document->undo(); } },
 		{ u"↷"_q, [=] { if (_document) _document->redo(); } },
-		{ u"Crop"_q, [=] { openCropDialog(); } },
+		{ u"Crop"_q, [=] { selectTool(Tool::Crop); } },
 		{ u"fx"_q, [=] { openLayerStylesDialog(); } },
 		{ u"Rulers"_q, [=] { _showRulers = !_showRulers; layout(); update(); } },
 		{ u"3×3"_q, [=] {
@@ -623,7 +1108,7 @@ Window::Window(OpenArgs args)
 	// PhotoCraft Quick FX Strip inside Inspector dock
 	struct QuickFxDef { QString label; Fn<void()> run; };
 	const auto quickFx = std::vector<QuickFxDef>{
-		{ u"Cut BG"_q, [=] { applyFilter(Filter::RemoveBg); } },
+		{ u"Cut BG"_q, [=] { cutActiveLayerBgAsync(); } },
 		{ u"Outline"_q, [=] { applyFilter(Filter::StickerOutline); } },
 		{ u"Meme"_q, [=] { addMemeCaption(); } },
 		{ u"Prism"_q, [=] { applyFilter(Filter::ChromaticPrism); } },
@@ -641,10 +1126,13 @@ Window::Window(OpenArgs args)
 		_sendBtn = Ui::CreateChild<TextButton>(this, u"✈ Send"_q, true);
 		_sendBtn->setClickedCallback([=](QPoint) { sendPictureToFriend(); });
 	}
+	const auto doneLabel = _args.stickerMode
+		? u"✓ Apply to Sticker Pack"_q
+		: (_args.done ? u"Done"_q : u"Save…"_q);
 	_done = Ui::CreateChild<TextButton>(
 		this,
-		_args.done ? u"Done"_q : u"Save…"_q,
-		bool(_args.done));
+		doneLabel,
+		bool(_args.done) || _args.stickerMode);
 	_done->setClickedCallback([=](QPoint) {
 		if (_args.done) {
 			finish();
@@ -666,15 +1154,26 @@ Window::Window(OpenArgs args)
 			_toolbox->refresh();
 		});
 	_canvas = Ui::CreateChild<Canvas>(this, &_settings);
+	_canvas->setStickerMode(_args.stickerMode);
 	_timeline = Ui::CreateChild<Timeline>(
 		this,
-		[=] { return _document.get(); },
+		[=] { return _document; },
 		[=] { exportAnimation(); });
 	_timeline->hide();
 	_options->setStyleCallback([=] { applyStyle(); });
 	_options->setTransformCallback([=](TransformAction action) {
 		_canvas->transformAction(action);
 	});
+	_options->setCropCallback([=](CropAction action) {
+		_canvas->cropAction(action);
+	});
+	if (_args.stickerMode) {
+		_stickerDock = Ui::CreateChild<StickerPreviewDock>(
+			this,
+			[=] { return _document; },
+			[=] { scheduleStickerPreview(); },
+			[=] { cutActiveLayerBgAsync(); });
+	}
 	_color = Ui::CreateChild<ColorDock>(this, [=](QColor color) {
 		_settings.primary = color;
 		_toolbox->refresh();
@@ -689,8 +1188,9 @@ Window::Window(OpenArgs args)
 		button->setClickedCallback([=](QPoint) { showTab(i); });
 		_tabs.push_back(button);
 	}
-	const auto document = [=] { return _document.get(); };
+	const auto document = [=] { return _document; };
 	_layers = Ui::CreateChild<LayersDock>(this, document);
+	_layers->setStylesCallback([=] { openLayerStylesDialog(); });
 	_brushes = Ui::CreateChild<BrushesDock>(this, &_settings, [=] {
 		settingsChanged();
 	});
@@ -715,24 +1215,36 @@ Window::Window(OpenArgs args)
 
 	// The document.
 	auto loaded = std::unique_ptr<Document>();
-	if (!_args.projectPath.isEmpty() && QFile::exists(_args.projectPath)) {
-		loaded = Document::LoadOra(_args.projectPath);
-		if (loaded) {
-			_projectPath = _args.projectPath;
+	auto ask = false;
+	if (_args.stickerMode) {
+		loaded = buildStickerDocument();
+	} else {
+		if (!_args.projectPath.isEmpty() && QFile::exists(_args.projectPath)) {
+			loaded = Document::LoadOra(_args.projectPath);
+			if (loaded) {
+				_projectPath = _args.projectPath;
+			}
+		}
+		if (!loaded && !_args.image.isNull()) {
+			loaded = std::make_unique<Document>(_args.image);
+			loaded->markSaved();
+		}
+		ask = !loaded;
+		if (!loaded) {
+			loaded = std::make_unique<Document>(_args.newSize, QColor(255, 255, 255));
+			loaded->markSaved();
 		}
 	}
-	if (!loaded && !_args.image.isNull()) {
-		loaded = std::make_unique<Document>(_args.image);
-		loaded->markSaved();
-	}
-	const auto ask = !loaded;
-	if (!loaded) {
-		loaded = std::make_unique<Document>(_args.newSize, QColor(255, 255, 255));
-		loaded->markSaved();
-	}
-	setDocument(std::move(loaded));
+	const auto initTitle = _args.title.isEmpty()
+		? (_args.stickerMode ? u"Sticker 512×512"_q : u"Untitled"_q)
+		: _args.title;
+	addDocumentTab(std::move(loaded), initTitle, _projectPath);
 	selectTool(_settings.tool);
 	applyWorkspace(0);
+	if (_stickerDock) {
+		_stickerDock->syncFromDocument();
+		refreshStickerPreview();
+	}
 
 	const auto screen = Core::App().activePrimaryWindow()
 		? Core::App().activePrimaryWindow()->widget()->screen()
@@ -740,8 +1252,9 @@ Window::Window(OpenArgs args)
 	const auto available = screen
 		? screen->availableGeometry()
 		: QRect(0, 0, 1280, 800);
+	const auto wantW = _args.stickerMode ? Px(1520) : Px(1360);
 	const auto size = QSize(
-		std::min(Px(1360), available.width() - Px(40)),
+		std::min(wantW, available.width() - Px(40)),
 		std::min(Px(860), available.height() - Px(40)));
 	setGeometry(QRect(
 		available.center() - QPoint(size.width() / 2, size.height() / 2),
@@ -760,6 +1273,49 @@ Window::Window(OpenArgs args)
 			}
 		});
 	}
+}
+
+std::unique_ptr<Document> Window::buildStickerDocument() const {
+	// 1. Restore full layered .ora draft if it exists and loads cleanly.
+	if (!_args.draftOraPath.isEmpty() && QFile::exists(_args.draftOraPath)) {
+		if (auto restored = Document::LoadOra(_args.draftOraPath)) {
+			return restored;
+		}
+	}
+	// 2. Otherwise create a true 512x512 transparent sticker canvas,
+	// scaling/centering any incoming image cleanly inside the 464x464 safe box (24px margin).
+	auto doc = std::make_unique<Document>(QSize(512, 512), QColor(Qt::transparent));
+	if (!_args.image.isNull() && !doc->layers().empty()) {
+		auto &layer = doc->layers().front();
+		layer.name = u"Sticker"_q;
+		const auto src = _args.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+		constexpr int kSafe = 464; // 512 - 24*2 safe margin for outline/shadow
+		const auto scaled = (src.width() > kSafe || src.height() > kSafe || (src.width() < 256 && src.height() < 256))
+			? src.scaled(kSafe, kSafe, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+			: src;
+		QPainter p(&layer.image);
+		p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+		p.drawImage(
+			(512 - scaled.width()) / 2,
+			(512 - scaled.height()) / 2,
+			scaled);
+	}
+	if (_args.stickerOutlinePx > 0 || _args.stickerDropShadow) {
+		LayerStyle ss;
+		ss.strokeEnabled = (_args.stickerOutlinePx > 0);
+		ss.strokeWidth = std::clamp(_args.stickerOutlinePx, 0, 20);
+		ss.strokeColor = _args.stickerOutlineColor.isValid()
+			? _args.stickerOutlineColor
+			: QColor(Qt::white);
+		ss.strokePosition = LayerStyle::StrokePosition::Outside;
+		ss.dropShadowEnabled = _args.stickerDropShadow;
+		ss.dropShadowBlur = 10;
+		ss.dropShadowOpacity = 0.50;
+		ss.dropShadowOffsetY = 6;
+		doc->setStickerStyle(ss);
+	}
+	doc->markSaved();
+	return doc;
 }
 
 void Window::loadSettings() {
@@ -807,18 +1363,227 @@ void Window::saveSettings() {
 	}
 }
 
-void Window::setDocument(std::unique_ptr<Document> document) {
+void Window::saveActiveTabView() {
+	if (_activeDocTab >= 0 && _activeDocTab < int(_docTabs.size()) && _canvas) {
+		auto &t = _docTabs[_activeDocTab];
+		t.center = _canvas->center();
+		t.zoom = _canvas->zoom();
+		t.angle = _canvas->angle();
+		t.mirror = _canvas->mirror();
+		t.hasView = true;
+		t.projectPath = _projectPath;
+		t.title = _args.title;
+	}
+}
+
+void Window::addDocumentTab(
+		std::unique_ptr<Document> document,
+		QString title,
+		QString projectPath,
+		bool replaceEmptyUntouched) {
+	if (!document) {
+		return;
+	}
+	if (title.isEmpty()) {
+		title = u"Untitled"_q;
+	}
+	if (replaceEmptyUntouched
+		&& _docTabs.size() == 1
+		&& _activeDocTab == 0
+		&& _docTabs[0].document
+		&& !_docTabs[0].document->modified()
+		&& _docTabs[0].projectPath.isEmpty()
+		&& _docTabs[0].title == u"Untitled"_q) {
+		_documentLifetime.destroy();
+		_canvas->setDocument(nullptr);
+		_docTabs[0].document = std::move(document);
+		_docTabs[0].title = std::move(title);
+		_docTabs[0].projectPath = std::move(projectPath);
+		_docTabs[0].hasView = false;
+		switchDocumentTab(0);
+		return;
+	}
+	saveActiveTabView();
+	_docTabs.push_back(DocTab{
+		.document = std::move(document),
+		.title = std::move(title),
+		.projectPath = std::move(projectPath),
+	});
+	switchDocumentTab(int(_docTabs.size()) - 1);
+}
+
+void Window::switchDocumentTab(int index) {
+	if (index < 0 || index >= int(_docTabs.size())) {
+		return;
+	}
+	if (_activeDocTab != index) {
+		saveActiveTabView();
+	}
 	_documentLifetime.destroy();
 	_canvas->setDocument(nullptr);
-	_document = std::move(document);
-	_canvas->setDocument(_document.get());
+	_activeDocTab = index;
+	auto &tab = _docTabs[_activeDocTab];
+	_document = tab.document.get();
+	_projectPath = tab.projectPath;
+	_args.title = tab.title;
+	_canvas->setDocument(_document);
+	if (tab.hasView) {
+		_canvas->setView(tab.center, tab.zoom, tab.angle, tab.mirror);
+	}
 	_document->layersChanged() | rpl::on_next([=] {
 		refreshPanels();
 		syncStyle();
+		if (_stickerDock) {
+			scheduleStickerPreview();
+		}
 	}, _documentLifetime);
+	_document->repaints() | rpl::on_next([=](QRect) {
+		if (_stickerDock) {
+			scheduleStickerPreview();
+		}
+	}, _documentLifetime);
+	if (_stickerDock) {
+		_stickerDock->syncFromDocument();
+		scheduleStickerPreview();
+	}
 	refreshPanels();
 	updateTitle();
 	layout();
+}
+
+void Window::closeDocumentTab(int index) {
+	if (index < 0 || index >= int(_docTabs.size())) {
+		return;
+	}
+	if (_docTabs.size() <= 1) {
+		close();
+		return;
+	}
+	auto &tab = _docTabs[index];
+	if (tab.document && tab.document->modified() && !_args.done) {
+		auto box = QMessageBox(this);
+		box.setStyleSheet(DialogStyle());
+		box.setWindowTitle(u"xogram Canvas"_q);
+		box.setText(u"Close \"%1\" without saving?"_q.arg(tab.title));
+		const auto discard = box.addButton(u"Discard"_q, QMessageBox::DestructiveRole);
+		box.addButton(u"Cancel"_q, QMessageBox::RejectRole);
+		box.exec();
+		if (box.clickedButton() != discard) {
+			return;
+		}
+	}
+	if (index == _activeDocTab) {
+		_documentLifetime.destroy();
+		_canvas->setDocument(nullptr);
+		_document = nullptr;
+	}
+	_docTabs.erase(_docTabs.begin() + index);
+	if (_activeDocTab >= int(_docTabs.size())) {
+		_activeDocTab = int(_docTabs.size()) - 1;
+	} else if (index < _activeDocTab) {
+		--_activeDocTab;
+	}
+	switchDocumentTab(_activeDocTab);
+}
+
+void Window::setDocument(std::unique_ptr<Document> document) {
+	if (_docTabs.empty() || _activeDocTab < 0) {
+		addDocumentTab(std::move(document), _args.title, _projectPath);
+		return;
+	}
+	_documentLifetime.destroy();
+	_canvas->setDocument(nullptr);
+	_docTabs[_activeDocTab].document = std::move(document);
+	_docTabs[_activeDocTab].projectPath = _projectPath;
+	_docTabs[_activeDocTab].title = _args.title.isEmpty() ? u"Untitled"_q : _args.title;
+	_docTabs[_activeDocTab].hasView = false;
+	switchDocumentTab(_activeDocTab);
+}
+
+void Window::scheduleStickerPreview() {
+	if (!_stickerDock || !_document) {
+		return;
+	}
+	_stickerPreviewTimer.callOnce(75);
+}
+
+void Window::refreshStickerPreview() {
+	if (!_stickerDock || !_document) {
+		return;
+	}
+	const auto flat = _document->flatten();
+	_stickerDock->setPreviewImage(flat);
+	const auto gen = ++_stickerEstGen;
+	const auto weak = base::make_weak(this);
+	crl::async([=] {
+		QByteArray buf;
+		QBuffer qbuf(&buf);
+		qbuf.open(QIODevice::WriteOnly);
+		const bool hasWebp = QImageWriter::supportedImageFormats().contains("webp");
+		QImageWriter writer(&qbuf, hasWebp ? "webp" : "png");
+		if (hasWebp) {
+			writer.setQuality(85);
+		}
+		writer.write(flat);
+		const auto bytes = qint64(buf.size());
+		crl::on_main(weak, [=] {
+			if (gen == _stickerEstGen) {
+				if (_stickerDock) {
+					_stickerDock->setEstimatedBytes(bytes);
+				}
+				if (_canvas) {
+					_canvas->setStickerEstimatedBytes(bytes);
+				}
+			}
+		});
+	});
+}
+
+void Window::cutActiveLayerBgAsync() {
+	if (!_document) {
+		return;
+	}
+	const auto layer = _document->active();
+	const auto target = _document->activeTarget();
+	const auto pixels = _document->activePixels();
+	if (!layer || layer->locked || !pixels || pixels->isNull()) {
+		return;
+	}
+	const auto before = *pixels;
+	const auto docPtr = _document;
+	const auto weak = base::make_weak(this);
+	if (_stickerDock) {
+		_stickerDock->setCuttingBg(true);
+	}
+	setCursor(Qt::BusyCursor);
+	crl::async([=] {
+		auto cut = Xogram::MediaTools::RemoveBackgroundSmart(before, 34)
+			.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+		crl::on_main(weak, [=, cut = std::move(cut)]() mutable {
+			unsetCursor();
+			if (_stickerDock) {
+				_stickerDock->setCuttingBg(false);
+			}
+			if (_document != docPtr || !_document) {
+				return;
+			}
+			const auto now = _document->pixels(target);
+			if (!now || now->size() != cut.size()) {
+				return;
+			}
+			const auto &selection = _document->selection();
+			if (!selection.isEmpty()) {
+				LimitToSelection(
+					cut,
+					cut.rect(),
+					before,
+					_document->selectionCoverage());
+			}
+			*now = std::move(cut);
+			_document->pushPixels(target, _document->rect(), before, u"Remove background"_q);
+			_document->repaint();
+		});
+	});
 }
 
 void Window::updateTitle() {
@@ -848,6 +1613,15 @@ void Window::refreshPanels() {
 
 void Window::selectTool(Tool tool) {
 	_settings.tool = tool;
+	if (tool == Tool::Line) {
+		_settings.shapeKind = ShapeSpec::Kind::Line;
+	} else if (tool == Tool::Ellipse) {
+		_settings.shapeKind = ShapeSpec::Kind::Ellipse;
+	} else if (tool == Tool::Rectangle
+		&& (_settings.shapeKind == ShapeSpec::Kind::Line
+			|| _settings.shapeKind == ShapeSpec::Kind::Ellipse)) {
+		_settings.shapeKind = ShapeSpec::Kind::Rectangle;
+	}
 	_styleOf = 0;
 	syncStyle();
 	_options->rebuild();
@@ -898,7 +1672,10 @@ void Window::applyStyle() {
 		_document->setText(layer->id, spec, u"Text style"_q);
 	} else if (IsShapeTool(_settings.tool) && layer->shape) {
 		auto spec = *layer->shape;
+		spec.kind = _settings.shapeKind;
 		spec.width = _settings.shapeWidth;
+		spec.cornerRadius = _settings.shapeCornerRadius;
+		spec.sides = _settings.shapeSides;
 		spec.fill = _settings.shapeFill;
 		spec.color = _settings.primary;
 		_document->setShape(layer->id, spec, u"Shape style"_q);
@@ -921,7 +1698,10 @@ void Window::syncStyle() {
 		_settings.primary = spec.color;
 	} else if (IsShapeTool(_settings.tool) && layer->shape) {
 		const auto &spec = *layer->shape;
+		_settings.shapeKind = spec.kind;
 		_settings.shapeWidth = spec.width;
+		_settings.shapeCornerRadius = spec.cornerRadius;
+		_settings.shapeSides = spec.sides;
 		_settings.shapeFill = spec.fill;
 		_settings.primary = spec.color;
 	} else {
@@ -1082,89 +1862,178 @@ void Window::openCropDialog() {
 }
 
 void Window::openLayerStylesDialog() {
-	if (!_document) return;
+	if (!_document) {
+		return;
+	}
 	const auto layer = _document->active();
-	if (!layer || layer->locked) return;
-	const auto pixels = _document->activePixels();
-	if (!pixels || pixels->isNull()) return;
+	if (!layer || layer->locked) {
+		return;
+	}
+	const int layerId = layer->id;
+	const LayerStyle originalStyle = layer->style;
+	auto cur = std::make_shared<LayerStyle>(originalStyle);
 
 	QDialog dlg(this);
-	dlg.setWindowTitle(u"Layer Styles (fx) — xogram Canvas"_q);
+	dlg.setWindowTitle(u"Live Layer Styles (fx) — %1"_q.arg(layer->name));
 	dlg.setStyleSheet(DialogStyle());
+	dlg.setMinimumWidth(420);
 	auto *lay = new QVBoxLayout(&dlg);
-	lay->setSpacing(8);
+	lay->setSpacing(10);
 
-	auto *modeBox = new QComboBox(&dlg);
-	modeBox->addItems({ u"Drop Shadow"_q, u"Outer Glow"_q, u"Outline / Stroke"_q });
-	lay->addWidget(modeBox);
+	auto *subHint = new QLabel(
+		u"Non-destructive live effects — Text and Shape layers stay fully editable!"_q,
+		&dlg);
+	subHint->setWordWrap(true);
+	lay->addWidget(subHint);
 
-	auto *radSpin = new QSpinBox(&dlg); radSpin->setRange(1, 60); radSpin->setValue(12); radSpin->setSuffix(u" px"_q);
-	auto *oxSpin = new QSpinBox(&dlg); oxSpin->setRange(-80, 80); oxSpin->setValue(6); oxSpin->setSuffix(u" px"_q);
-	auto *oySpin = new QSpinBox(&dlg); oySpin->setRange(-80, 80); oySpin->setValue(8); oySpin->setSuffix(u" px"_q);
-	auto *grid = new QGridLayout();
-	grid->addWidget(new QLabel(u"Size / Radius"_q, &dlg), 0, 0); grid->addWidget(radSpin, 0, 1);
-	grid->addWidget(new QLabel(u"Offset X"_q, &dlg), 1, 0); grid->addWidget(oxSpin, 1, 1);
-	grid->addWidget(new QLabel(u"Offset Y"_q, &dlg), 2, 0); grid->addWidget(oySpin, 2, 1);
-	lay->addLayout(grid);
-
-	auto *hint = new QLabel(u"Uses active Primary Color for Glow & Stroke; dark shadow for Drop Shadow."_q, &dlg);
-	hint->setWordWrap(true);
-	lay->addWidget(hint);
-
-	auto *btns = new QHBoxLayout();
-	btns->addStretch(1);
-	auto *cancel = new QPushButton(u"Cancel"_q, &dlg);
-	auto *ok = new QPushButton(u"Apply Layer Style"_q, &dlg); ok->setObjectName(u"accent"_q); ok->setDefault(true);
-	btns->addWidget(cancel); btns->addWidget(ok);
-	lay->addLayout(btns);
-	QObject::connect(cancel, &QPushButton::clicked, &dlg, &QDialog::reject);
-	QObject::connect(ok, &QPushButton::clicked, &dlg, &QDialog::accept);
-	if (dlg.exec() != QDialog::Accepted) return;
-
-	const QImage before = *pixels;
-	const int mode = modeBox->currentIndex();
-	const int rad = radSpin->value();
-	const int ox = (mode == 0) ? oxSpin->value() : 0;
-	const int oy = (mode == 0) ? oySpin->value() : 0;
-	const QColor col = (mode == 0) ? QColor(0, 0, 0, 165) : _settings.primary;
-
-	// Build tinted silhouette & dilate/soft-blur cleanly in-process
-	QImage matte(before.size(), QImage::Format_ARGB32_Premultiplied);
-	matte.fill(Qt::transparent);
-	{
-		QPainter mp(&matte);
-		mp.drawImage(0, 0, before);
-		mp.setCompositionMode(QPainter::CompositionMode_SourceIn);
-		mp.fillRect(matte.rect(), col);
-	}
-	QImage effect(before.size(), QImage::Format_ARGB32_Premultiplied);
-	effect.fill(Qt::transparent);
-	{
-		QPainter ep(&effect);
-		if (mode == 2) {
-			// Crisp Outline / Stroke around alpha contour
-			const int steps = 16;
-			for (int i = 0; i < steps; ++i) {
-				const double ang = i * (6.28318530718 / steps);
-				ep.drawImage(int(std::round(std::cos(ang) * rad)), int(std::round(std::sin(ang) * rad)), matte);
-			}
-		} else {
-			// Soft multi-pass shadow / glow
-			const int rings = std::max(4, rad / 2);
-			ep.setOpacity(1.0 / (rings * 1.35));
-			for (int r = 1; r <= rings; ++r) {
-				const double dist = (double(r) / rings) * rad;
-				for (int a = 0; a < 8; ++a) {
-					const double ang = a * (6.28318530718 / 8.0);
-					ep.drawImage(ox + int(std::round(std::cos(ang) * dist)), oy + int(std::round(std::sin(ang) * dist)), matte);
-				}
+	const auto previewNow = [&] {
+		if (_document) {
+			_document->setLayerStylePreview(layerId, *cur);
+			if (_stickerDock) {
+				scheduleStickerPreview();
 			}
 		}
-		ep.setOpacity(1.0);
-		ep.drawImage(0, 0, before);
+	};
+
+	const auto styleColorBtn = [](QPushButton *btn, QColor col) {
+		btn->setText(col.name().toUpper());
+		const bool bright = qGray(col.rgb()) > 150;
+		btn->setStyleSheet(u"QPushButton { background: %1; color: %2; border: 1px solid #4a4a55; "
+			"border-radius: 6px; padding: 4px 10px; font-weight: bold; }"_q
+			.arg(col.name(), bright ? u"#111116"_q : u"#ffffff"_q));
+	};
+
+	// --- 1. Stroke ---
+	auto *strokeChk = new QCheckBox(u"Stroke / Outline"_q, &dlg);
+	strokeChk->setChecked(cur->strokeEnabled);
+	lay->addWidget(strokeChk);
+	auto *strokeGrid = new QGridLayout();
+	auto *strokeW = new QSpinBox(&dlg); strokeW->setRange(1, 40); strokeW->setValue(std::clamp(cur->strokeWidth, 1, 40)); strokeW->setSuffix(u" px"_q);
+	auto *strokePos = new QComboBox(&dlg); strokePos->addItems({ u"Outside"_q, u"Center"_q, u"Inside"_q }); strokePos->setCurrentIndex(int(cur->strokePosition));
+	auto *strokeCol = new QPushButton(&dlg); styleColorBtn(strokeCol, cur->strokeColor);
+	strokeGrid->addWidget(new QLabel(u"Width"_q, &dlg), 0, 0); strokeGrid->addWidget(strokeW, 0, 1);
+	strokeGrid->addWidget(new QLabel(u"Position"_q, &dlg), 0, 2); strokeGrid->addWidget(strokePos, 0, 3);
+	strokeGrid->addWidget(new QLabel(u"Color"_q, &dlg), 1, 0); strokeGrid->addWidget(strokeCol, 1, 1);
+	lay->addLayout(strokeGrid);
+
+	// --- 2. Drop Shadow ---
+	auto *shadowChk = new QCheckBox(u"Drop Shadow"_q, &dlg);
+	shadowChk->setChecked(cur->dropShadowEnabled);
+	lay->addWidget(shadowChk);
+	auto *shadowGrid = new QGridLayout();
+	auto *shBlur = new QSpinBox(&dlg); shBlur->setRange(0, 40); shBlur->setValue(cur->dropShadowBlur); shBlur->setSuffix(u" px"_q);
+	auto *shOp = new QSpinBox(&dlg); shOp->setRange(0, 100); shOp->setValue(int(std::lround(cur->dropShadowOpacity * 100.))); shOp->setSuffix(u"%"_q);
+	auto *shOx = new QSpinBox(&dlg); shOx->setRange(-60, 60); shOx->setValue(cur->dropShadowOffsetX); shOx->setSuffix(u" px"_q);
+	auto *shOy = new QSpinBox(&dlg); shOy->setRange(-60, 60); shOy->setValue(cur->dropShadowOffsetY); shOy->setSuffix(u" px"_q);
+	auto *shCol = new QPushButton(&dlg); styleColorBtn(shCol, cur->dropShadowColor);
+	shadowGrid->addWidget(new QLabel(u"Blur"_q, &dlg), 0, 0); shadowGrid->addWidget(shBlur, 0, 1);
+	shadowGrid->addWidget(new QLabel(u"Opacity"_q, &dlg), 0, 2); shadowGrid->addWidget(shOp, 0, 3);
+	shadowGrid->addWidget(new QLabel(u"Offset X"_q, &dlg), 1, 0); shadowGrid->addWidget(shOx, 1, 1);
+	shadowGrid->addWidget(new QLabel(u"Offset Y"_q, &dlg), 1, 2); shadowGrid->addWidget(shOy, 1, 3);
+	shadowGrid->addWidget(new QLabel(u"Color"_q, &dlg), 2, 0); shadowGrid->addWidget(shCol, 2, 1);
+	lay->addLayout(shadowGrid);
+
+	// --- 3. Outer Glow ---
+	auto *glowChk = new QCheckBox(u"Outer Glow"_q, &dlg);
+	glowChk->setChecked(cur->outerGlowEnabled);
+	lay->addWidget(glowChk);
+	auto *glowGrid = new QGridLayout();
+	auto *glRad = new QSpinBox(&dlg); glRad->setRange(1, 40); glRad->setValue(std::clamp(cur->outerGlowRadius, 1, 40)); glRad->setSuffix(u" px"_q);
+	auto *glOp = new QSpinBox(&dlg); glOp->setRange(0, 100); glOp->setValue(int(std::lround(cur->outerGlowOpacity * 100.))); glOp->setSuffix(u"%"_q);
+	auto *glCol = new QPushButton(&dlg); styleColorBtn(glCol, cur->outerGlowColor);
+	glowGrid->addWidget(new QLabel(u"Radius"_q, &dlg), 0, 0); glowGrid->addWidget(glRad, 0, 1);
+	glowGrid->addWidget(new QLabel(u"Opacity"_q, &dlg), 0, 2); glowGrid->addWidget(glOp, 0, 3);
+	glowGrid->addWidget(new QLabel(u"Color"_q, &dlg), 1, 0); glowGrid->addWidget(glCol, 1, 1);
+	lay->addLayout(glowGrid);
+
+	// --- 4. Color Overlay ---
+	auto *ovChk = new QCheckBox(u"Color Overlay"_q, &dlg);
+	ovChk->setChecked(cur->colorOverlayEnabled);
+	lay->addWidget(ovChk);
+	auto *ovGrid = new QGridLayout();
+	auto *ovOp = new QSpinBox(&dlg); ovOp->setRange(0, 100); ovOp->setValue(int(std::lround(cur->colorOverlayOpacity * 100.))); ovOp->setSuffix(u"%"_q);
+	auto *ovCol = new QPushButton(&dlg); styleColorBtn(ovCol, cur->colorOverlayColor);
+	ovGrid->addWidget(new QLabel(u"Opacity"_q, &dlg), 0, 0); ovGrid->addWidget(ovOp, 0, 1);
+	ovGrid->addWidget(new QLabel(u"Color"_q, &dlg), 0, 2); ovGrid->addWidget(ovCol, 0, 3);
+	lay->addLayout(ovGrid);
+
+	// Live connections
+	QObject::connect(strokeChk, &QCheckBox::toggled, &dlg, [&](bool v) { cur->strokeEnabled = v; previewNow(); });
+	QObject::connect(strokeW, &QSpinBox::valueChanged, &dlg, [&](int v) { cur->strokeWidth = v; if (!cur->strokeEnabled) { strokeChk->setChecked(true); } else { previewNow(); } });
+	QObject::connect(strokePos, &QComboBox::currentIndexChanged, &dlg, [&](int i) { cur->strokePosition = LayerStyle::StrokePosition(std::clamp(i, 0, 2)); previewNow(); });
+	QObject::connect(strokeCol, &QPushButton::clicked, &dlg, [&] {
+		const auto c = QColorDialog::getColor(cur->strokeColor, &dlg, u"Stroke Color"_q);
+		if (c.isValid()) { cur->strokeColor = c; styleColorBtn(strokeCol, c); strokeChk->setChecked(true); previewNow(); }
+	});
+
+	QObject::connect(shadowChk, &QCheckBox::toggled, &dlg, [&](bool v) { cur->dropShadowEnabled = v; previewNow(); });
+	QObject::connect(shBlur, &QSpinBox::valueChanged, &dlg, [&](int v) { cur->dropShadowBlur = v; if (!cur->dropShadowEnabled) { shadowChk->setChecked(true); } else { previewNow(); } });
+	QObject::connect(shOp, &QSpinBox::valueChanged, &dlg, [&](int v) { cur->dropShadowOpacity = v / 100.; if (!cur->dropShadowEnabled) { shadowChk->setChecked(true); } else { previewNow(); } });
+	QObject::connect(shOx, &QSpinBox::valueChanged, &dlg, [&](int v) { cur->dropShadowOffsetX = v; previewNow(); });
+	QObject::connect(shOy, &QSpinBox::valueChanged, &dlg, [&](int v) { cur->dropShadowOffsetY = v; previewNow(); });
+	QObject::connect(shCol, &QPushButton::clicked, &dlg, [&] {
+		const auto c = QColorDialog::getColor(cur->dropShadowColor, &dlg, u"Drop Shadow Color"_q);
+		if (c.isValid()) { cur->dropShadowColor = c; styleColorBtn(shCol, c); shadowChk->setChecked(true); previewNow(); }
+	});
+
+	QObject::connect(glowChk, &QCheckBox::toggled, &dlg, [&](bool v) { cur->outerGlowEnabled = v; previewNow(); });
+	QObject::connect(glRad, &QSpinBox::valueChanged, &dlg, [&](int v) { cur->outerGlowRadius = v; if (!cur->outerGlowEnabled) { glowChk->setChecked(true); } else { previewNow(); } });
+	QObject::connect(glOp, &QSpinBox::valueChanged, &dlg, [&](int v) { cur->outerGlowOpacity = v / 100.; if (!cur->outerGlowEnabled) { glowChk->setChecked(true); } else { previewNow(); } });
+	QObject::connect(glCol, &QPushButton::clicked, &dlg, [&] {
+		const auto c = QColorDialog::getColor(cur->outerGlowColor, &dlg, u"Outer Glow Color"_q);
+		if (c.isValid()) { cur->outerGlowColor = c; styleColorBtn(glCol, c); glowChk->setChecked(true); previewNow(); }
+	});
+
+	QObject::connect(ovChk, &QCheckBox::toggled, &dlg, [&](bool v) { cur->colorOverlayEnabled = v; previewNow(); });
+	QObject::connect(ovOp, &QSpinBox::valueChanged, &dlg, [&](int v) { cur->colorOverlayOpacity = v / 100.; if (!cur->colorOverlayEnabled) { ovChk->setChecked(true); } else { previewNow(); } });
+	QObject::connect(ovCol, &QPushButton::clicked, &dlg, [&] {
+		const auto c = QColorDialog::getColor(cur->colorOverlayColor, &dlg, u"Color Overlay"_q);
+		if (c.isValid()) { cur->colorOverlayColor = c; styleColorBtn(ovCol, c); ovChk->setChecked(true); previewNow(); }
+	});
+
+	auto *btns = new QHBoxLayout();
+	auto *resetBtn = new QPushButton(u"Clear All"_q, &dlg);
+	btns->addWidget(resetBtn);
+	btns->addStretch(1);
+	auto *cancel = new QPushButton(u"Cancel"_q, &dlg);
+	auto *ok = new QPushButton(u"Apply Live Styles"_q, &dlg);
+	ok->setObjectName(u"accent"_q);
+	ok->setDefault(true);
+	btns->addWidget(cancel);
+	btns->addWidget(ok);
+	lay->addLayout(btns);
+
+	QObject::connect(resetBtn, &QPushButton::clicked, &dlg, [&] {
+		*cur = LayerStyle();
+		strokeChk->setChecked(false);
+		shadowChk->setChecked(false);
+		glowChk->setChecked(false);
+		ovChk->setChecked(false);
+		previewNow();
+	});
+	QObject::connect(cancel, &QPushButton::clicked, &dlg, &QDialog::reject);
+	QObject::connect(ok, &QPushButton::clicked, &dlg, &QDialog::accept);
+
+	if (dlg.exec() != QDialog::Accepted) {
+		if (_document) {
+			_document->setLayerStylePreview(layerId, originalStyle);
+			if (_stickerDock) {
+				scheduleStickerPreview();
+			}
+		}
+		return;
 	}
-	*pixels = std::move(effect);
-	_document->pushPixels(_document->activeTarget(), before.rect(), before, u"Layer style"_q);
+	if (_document && *cur != originalStyle) {
+		const auto idx = _document->indexOf(layerId);
+		if (idx >= 0) {
+			// Restore original before setLayerProperty so Undo cleanly reverts to originalStyle.
+			_document->setLayerStylePreview(layerId, originalStyle);
+			const LayerStyle finalStyle = *cur;
+			_document->setLayerProperty(idx, u"Layer styles"_q, [=](Layer &l) {
+				l.style = finalStyle;
+			});
+		}
+	}
 }
 
 void Window::showTab(int index) {
@@ -1184,13 +2053,73 @@ void Window::showTab(int index) {
 	layout();
 }
 
+void Window::updateDocTabRects() {
+	_docTabRects.clear();
+	_docTabCloseRects.clear();
+	_docTabAddRect = QRect();
+	const auto menu = Px(36);
+	const auto options = Px(40);
+	const auto docTab = Px(30);
+	const auto tools = _panelsHidden ? 0 : Px(72);
+	const auto dock = _panelsHidden ? 0 : Px(308);
+	const auto stickerW = (_stickerDock && !_panelsHidden) ? Px(264) : 0;
+	const auto top = menu + (_panelsHidden ? 0 : options);
+	const auto centerW = std::max(0, width() - tools - dock - stickerW);
+
+	int rightBound = tools + centerW - Px(6);
+	if (!_docActions.empty() && _docActions.front()->isVisible()) {
+		rightBound = _docActions.front()->x() - Px(8);
+	}
+	const int addW = _args.stickerMode ? 0 : Px(24);
+	const int avail = std::max(0, rightBound - (tools + Px(4)) - addW - Px(4));
+	const int count = int(_docTabs.size());
+	if (count <= 0 || avail < Px(48)) {
+		return;
+	}
+	int x = tools + Px(4);
+	const int maxPerTab = std::max(Px(88), std::min(Px(220), avail / count));
+	for (int i = 0; i != count; ++i) {
+		const auto &t = _docTabs[i];
+		const bool active = (i == _activeDocTab);
+		auto label = t.title.isEmpty() ? u"Untitled"_q : t.title;
+		if (t.document && t.document->modified()) {
+			label += u" •"_q;
+		}
+		if (active && _canvas) {
+			label += u" @ %1%"_q.arg(int(std::round(_canvas->zoom() * 100)));
+		}
+		const int closeSpace = (count > 1 || !_args.stickerMode) ? Px(22) : Px(8);
+		const int wantW = st::semiboldFont->width(label) + Px(18) + closeSpace;
+		const int w = std::min(maxPerTab, std::max(Px(76), wantW));
+		if (x + w > rightBound - addW) {
+			break;
+		}
+		const QRect tabR(x, top + Px(2), w, docTab - Px(2));
+		_docTabRects.push_back(tabR);
+		if (count > 1) {
+			_docTabCloseRects.push_back(QRect(
+				tabR.right() - Px(19),
+				tabR.top() + (tabR.height() - Px(16)) / 2,
+				Px(16),
+				Px(16)));
+		} else {
+			_docTabCloseRects.push_back(QRect());
+		}
+		x += w + Px(2);
+	}
+	if (addW > 0 && x + addW <= rightBound) {
+		_docTabAddRect = QRect(x + Px(2), top + Px(4), Px(22), docTab - Px(8));
+	}
+}
+
 void Window::layout() {
 	const auto menu = Px(36);
 	const auto options = Px(40);
 	const auto docTab = Px(30);
 	const auto status = Px(26);
-	const auto tools = _panelsHidden ? 0 : Px(50);
-	const auto dock = _panelsHidden ? 0 : Px(316);
+	const auto tools = _panelsHidden ? 0 : Px(72);
+	const auto dock = _panelsHidden ? 0 : Px(308);
+	const auto stickerW = (_stickerDock && !_panelsHidden) ? Px(264) : 0;
 
 	// Top bar: brand badge (34px) + menus on left; Workspace switcher + Export CTA on right
 	auto x = Px(36);
@@ -1227,7 +2156,7 @@ void Window::layout() {
 	_toolbox->setVisible(!_panelsHidden);
 
 	// Center column: Document Tab Strip + Optional Rulers + Canvas + optional Animation Timeline
-	const auto centerW = std::max(0, width() - tools - dock);
+	const auto centerW = std::max(0, width() - tools - dock - stickerW);
 	auto actX = tools + centerW - Px(6);
 	for (int i = int(_docActions.size()) - 1; i >= 0; --i) {
 		auto *btn = _docActions[i];
@@ -1237,6 +2166,7 @@ void Window::layout() {
 		btn->setVisible(centerW > Px(260));
 		actX -= Px(3);
 	}
+	updateDocTabRects();
 	const auto ruler = (_showRulers && !_panelsHidden) ? Px(18) : 0;
 	_canvas->setGeometry(
 		tools + ruler,
@@ -1245,6 +2175,12 @@ void Window::layout() {
 		std::max(0, bottom - top - docTab - ruler - strip));
 	_timeline->setGeometry(tools, bottom - strip, centerW, strip);
 	_timeline->setVisible(animation);
+
+	// Optional Live Telegram Chat Sticker Preview Dock (right of canvas when stickerMode == true)
+	if (_stickerDock) {
+		_stickerDock->setGeometry(tools + centerW, top, stickerW, std::max(0, bottom - top));
+		_stickerDock->setVisible(!_panelsHidden);
+	}
 
 	// Right docked Inspector:
 	//   [Color header + ColorDock] -> [Histogram 44px] -> [Quick FX 2-row grid] -> [Tab strip] -> [Active Panel]
@@ -1290,6 +2226,68 @@ void Window::layout() {
 	}
 }
 
+void Window::mousePressEvent(QMouseEvent *e) {
+	const auto pos = e->pos();
+	if (e->button() == Qt::LeftButton && _docTabAddRect.contains(pos)) {
+		newCanvas();
+		return;
+	}
+	for (int i = 0; i != int(_docTabRects.size()); ++i) {
+		if (e->button() == Qt::LeftButton
+			&& i < int(_docTabCloseRects.size())
+			&& _docTabCloseRects[i].contains(pos)) {
+			closeDocumentTab(i);
+			return;
+		}
+		if (_docTabRects[i].contains(pos)) {
+			if (e->button() == Qt::MiddleButton && _docTabs.size() > 1) {
+				closeDocumentTab(i);
+				return;
+			}
+			if (e->button() == Qt::LeftButton) {
+				switchDocumentTab(i);
+				return;
+			}
+		}
+	}
+	RpWidget::mousePressEvent(e);
+}
+
+void Window::mouseMoveEvent(QMouseEvent *e) {
+	const auto pos = e->pos();
+	int overTab = -1;
+	int overClose = -1;
+	for (int i = 0; i != int(_docTabRects.size()); ++i) {
+		if (_docTabRects[i].contains(pos)) {
+			overTab = i;
+			if (i < int(_docTabCloseRects.size()) && _docTabCloseRects[i].contains(pos)) {
+				overClose = i;
+			}
+			break;
+		}
+	}
+	const bool overAdd = _docTabAddRect.contains(pos);
+	if (overTab != _hoverDocTab || overClose != _hoverDocTabClose || overAdd != _hoverDocTabAdd) {
+		_hoverDocTab = overTab;
+		_hoverDocTabClose = overClose;
+		_hoverDocTabAdd = overAdd;
+		setCursor((overTab >= 0 || overAdd) ? style::cur_pointer : style::cur_default);
+		update();
+	}
+	RpWidget::mouseMoveEvent(e);
+}
+
+void Window::leaveEventHook(QEvent *e) {
+	if (_hoverDocTab >= 0 || _hoverDocTabClose >= 0 || _hoverDocTabAdd) {
+		_hoverDocTab = -1;
+		_hoverDocTabClose = -1;
+		_hoverDocTabAdd = false;
+		setCursor(style::cur_default);
+		update();
+	}
+	RpWidget::leaveEventHook(e);
+}
+
 void Window::resizeEvent(QResizeEvent *e) {
 	layout();
 }
@@ -1328,8 +2326,9 @@ void Window::paintEvent(QPaintEvent *e) {
 	const auto options = Px(40);
 	const auto docTab = Px(30);
 	const auto status = Px(26);
-	const auto tools = _panelsHidden ? 0 : Px(50);
-	const auto dock = _panelsHidden ? 0 : Px(316);
+	const auto tools = _panelsHidden ? 0 : Px(72);
+	const auto dock = _panelsHidden ? 0 : Px(308);
+	const auto stickerW = (_stickerDock && !_panelsHidden) ? Px(264) : 0;
 	const auto top = menu + (_panelsHidden ? 0 : options);
 
 	// Top bar slightly deeper ArtCraft chrome + PhotoCraft diamond prism badge
@@ -1355,25 +2354,55 @@ void Window::paintEvent(QPaintEvent *e) {
 		p.drawPolygon(inner);
 	}
 
-	// Document Tab Strip above Canvas (PhotoCraft / EffectCraft style)
-	const auto centerW = std::max(0, width() - tools - dock);
+	// Multi-Document Tab Strip above Canvas (PhotoCraft / EffectCraft style)
+	const auto centerW = std::max(0, width() - tools - dock - stickerW);
 	p.fillRect(tools, top, centerW, docTab, QColor(0x19, 0x19, 0x1c));
 	p.fillRect(tools, top + docTab - 1, centerW, 1, theme.border);
-	if (_document && centerW > Px(120)) {
-		const auto docName = _args.title.isEmpty() ? u"Untitled"_q : _args.title;
-		const auto tabLabel = u"%1%2  @ %3%  (RGBA/8)"_q
-			.arg(docName)
-			.arg(_document->modified() ? u" •"_q : QString())
-			.arg(int(std::round(_canvas->zoom() * 100)));
-		const auto tabW = std::min(centerW - Px(180), st::semiboldFont->width(tabLabel) + Px(28));
-		if (tabW > Px(80)) {
-			const auto tabRect = QRect(tools + Px(4), top + Px(2), tabW, docTab - Px(2));
-			p.fillRect(tabRect, theme.panel);
+	updateDocTabRects();
+	for (int i = 0; i != int(_docTabRects.size()) && i < int(_docTabs.size()); ++i) {
+		const auto &t = _docTabs[i];
+		const auto &tabRect = _docTabRects[i];
+		const bool active = (i == _activeDocTab);
+		const bool hover = (i == _hoverDocTab);
+		p.fillRect(tabRect, active ? theme.panel : (hover ? theme.hover : QColor(0x1f, 0x1f, 0x24)));
+		if (active) {
 			p.fillRect(tabRect.left(), tabRect.top(), tabRect.width(), 2, theme.accent);
-			p.setFont(st::semiboldFont->f);
-			p.setPen(theme.fg);
-			p.drawText(tabRect.adjusted(Px(10), 0, -Px(8), 0), Qt::AlignVCenter | Qt::AlignLeft, tabLabel);
 		}
+		p.fillRect(tabRect.right(), tabRect.top(), 1, tabRect.height(), theme.border);
+		auto label = t.title.isEmpty() ? u"Untitled"_q : t.title;
+		if (t.document && t.document->modified()) {
+			label += u" •"_q;
+		}
+		if (active && _canvas) {
+			label += u" @ %1%"_q.arg(int(std::round(_canvas->zoom() * 100)));
+		}
+		const auto closeR = (i < int(_docTabCloseRects.size())) ? _docTabCloseRects[i] : QRect();
+		const int textRight = closeR.isEmpty() ? Px(8) : Px(22);
+		const auto textRect = tabRect.adjusted(Px(8), 0, -textRight, 0);
+		p.setFont(active ? st::semiboldFont->f : st::normalFont->f);
+		p.setPen(active ? theme.fg : theme.sub);
+		p.drawText(
+			textRect,
+			Qt::AlignVCenter | Qt::AlignLeft,
+			(active ? st::semiboldFont : st::normalFont)->elided(label, std::max(10, textRect.width())));
+		if (!closeR.isEmpty()) {
+			if (i == _hoverDocTabClose) {
+				p.setPen(Qt::NoPen);
+				p.setBrush(QColor(255, 255, 255, 32));
+				p.drawRoundedRect(closeR, Px(3), Px(3));
+			}
+			p.setPen((i == _hoverDocTabClose) ? theme.fg : theme.sub);
+			p.setFont(st::semiboldFont->f);
+			p.drawText(closeR, Qt::AlignCenter, u"×"_q);
+		}
+	}
+	if (!_docTabAddRect.isEmpty()) {
+		p.setPen(Qt::NoPen);
+		p.setBrush(_hoverDocTabAdd ? theme.hover : Qt::transparent);
+		p.drawRoundedRect(_docTabAddRect, Px(4), Px(4));
+		p.setPen(_hoverDocTabAdd ? theme.fg : theme.sub);
+		p.setFont(st::semiboldFont->f);
+		p.drawText(_docTabAddRect, Qt::AlignCenter, u"+"_q);
 	}
 
 	// Canvas Rulers (top + left bars with live electric-blue cursor markers)
@@ -1473,7 +2502,7 @@ void Window::showMenu(int index, QPoint at) {
 			keys.isEmpty() ? text : (text + u"\t"_q + keys),
 			crl::guard(this, action));
 	};
-	const auto document = _document.get();
+	const auto document = _document;
 	switch (index) {
 	case 0:
 		add(u"New picture…"_q, u"Ctrl+N"_q, [=] { newCanvas(); });
@@ -1487,10 +2516,13 @@ void Window::showMenu(int index, QPoint at) {
 		});
 		if (_args.done) {
 			_menu->addSeparator();
-			add(u"Done"_q, u"Ctrl+Enter"_q, [=] { finish(); });
+			add(_args.stickerMode ? u"Apply to Sticker Pack"_q : u"Done"_q, u"Ctrl+Enter"_q, [=] { finish(); });
 		}
 		_menu->addSeparator();
-		add(u"Close"_q, u"Ctrl+W"_q, [=] { close(); });
+		if (_docTabs.size() > 1) {
+			add(u"Close tab"_q, u"Ctrl+W"_q, [=] { closeDocumentTab(_activeDocTab); });
+		}
+		add(u"Close window"_q, QString(), [=] { close(); });
 		break;
 	case 1:
 		add(u"Undo"_q, u"Ctrl+Z"_q, [=] { _document->undo(); });
@@ -1527,6 +2559,7 @@ void Window::showMenu(int index, QPoint at) {
 		add(u"Merge down"_q, u"Ctrl+E"_q, [=] { _document->mergeDown(); });
 		add(u"Delete"_q, QString(), [=] { _document->removeLayer(); });
 		_menu->addSeparator();
+		add(u"Live Layer Styles (fx)…"_q, QString(), [=] { openLayerStylesDialog(); });
 		add(u"Flatten the picture"_q, QString(), [=] { _document->flattenImage(); });
 		_menu->addSeparator();
 		if (const auto layer = _document->active(); layer && !layer->mask.isNull()) {
@@ -1552,6 +2585,9 @@ void Window::showMenu(int index, QPoint at) {
 		}
 		break;
 	case 4:
+		add(u"Crop (Interactive)"_q, u"C"_q, [=] { selectTool(Tool::Crop); });
+		add(u"Crop exact pixels…"_q, QString(), [=] { openCropDialog(); });
+		_menu->addSeparator();
 		add(u"Canvas size…"_q, QString(), [=] { canvasSize(); });
 		add(u"Picture size…"_q, QString(), [=] { imageSize(); });
 		_menu->addSeparator();
@@ -1564,7 +2600,7 @@ void Window::showMenu(int index, QPoint at) {
 		add(u"Ready for: sticker (512 px)"_q, QString(), [=] { readyFor(1); });
 		add(u"Ready for: story (1080×1920)"_q, QString(), [=] { readyFor(2); });
 		_menu->addSeparator();
-		add(u"Sticker magic: remove background"_q, QString(), [=] { applyFilter(Filter::RemoveBg); });
+		add(u"Sticker magic: remove background"_q, QString(), [=] { cutActiveLayerBgAsync(); });
 		add(u"Sticker magic: white outline + shadow"_q, QString(), [=] { applyFilter(Filter::StickerOutline); });
 		add(u"Meme caption (Top | Bottom)…"_q, QString(), [=] {
 			const auto raw = AskText(this, u"TOP TEXT | BOTTOM TEXT"_q);
@@ -1656,58 +2692,59 @@ void Window::showMenu(int index, QPoint at) {
 }
 
 void Window::newCanvas() {
-	const auto chosen = AskNewCanvas(this, _document->size(), _settings.secondary);
+	const auto initSize = _document ? _document->size() : _args.newSize;
+	const auto chosen = AskNewCanvas(this, initSize, _settings.secondary);
 	if (!chosen) {
 		return;
 	}
-	const auto apply = [=] {
-		auto document = std::make_unique<Document>(chosen->size, chosen->background);
-		document->markSaved();
-		_projectPath = QString();
-		setDocument(std::move(document));
-	};
-	if (_document->modified() && !_args.done) {
-		saveProject(apply);
-	} else {
-		apply();
-	}
+	auto document = std::make_unique<Document>(chosen->size, chosen->background);
+	document->markSaved();
+	const auto tabTitle = (_docTabs.empty())
+		? u"Untitled"_q
+		: u"Untitled %1"_q.arg(int(_docTabs.size()) + 1);
+	addDocumentTab(std::move(document), tabTitle);
 }
 
 void Window::openFile() {
-	FileDialog::GetOpenPath(
+	FileDialog::GetOpenPaths(
 		this,
-		u"Open a picture"_q,
+		u"Open pictures or projects"_q,
 		u"Pictures and projects (*.ora *.kra *.psd *.png *.jpg *.jpeg *.webp *.bmp *.gif);;All files (*)"_q,
 		crl::guard(this, [=](FileDialog::OpenResult &&result) {
 			if (result.paths.isEmpty()) {
 				return;
 			}
-			const auto path = result.paths.front();
-			auto document = std::unique_ptr<Document>();
-			auto error = QString();
-			auto nextProjectPath = QString();
-			if (path.endsWith(u".ora"_q, Qt::CaseInsensitive)) {
-				document = Document::LoadOra(path);
-				nextProjectPath = path;
-			} else if (IsImportable(path)) {
-				document = Document::Import(path, &error);
-			} else {
-				auto image = QImage(path);
-				if (!image.isNull()) {
-					document = std::make_unique<Document>(image);
-					document->markSaved();
+			for (const auto &path : result.paths) {
+				auto document = std::unique_ptr<Document>();
+				auto error = QString();
+				auto nextProjectPath = QString();
+				if (path.endsWith(u".ora"_q, Qt::CaseInsensitive)) {
+					document = Document::LoadOra(path);
+					nextProjectPath = path;
+				} else if (IsImportable(path)) {
+					document = Document::Import(path, &error);
+				} else {
+					QImageReader reader(path);
+					reader.setAutoTransform(true);
+					auto image = reader.read();
+					if (!image.isNull()) {
+						document = std::make_unique<Document>(image);
+						document->markSaved();
+					}
 				}
+				if (!document) {
+					QMessageBox::warning(
+						this,
+						u"xogram Canvas"_q,
+						error.isEmpty() ? u"Could not open the file."_q : error);
+					continue;
+				}
+				addDocumentTab(
+					std::move(document),
+					QFileInfo(path).completeBaseName(),
+					nextProjectPath,
+					true);
 			}
-			if (!document) {
-				QMessageBox::warning(
-					this,
-					u"xogram Studio"_q,
-					error.isEmpty() ? u"Could not open the file."_q : error);
-				return;
-			}
-			_projectPath = nextProjectPath;
-			_args.title = QFileInfo(path).completeBaseName();
-			setDocument(std::move(document));
 		}));
 }
 
@@ -1715,13 +2752,16 @@ void Window::saveProject(Fn<void()> after) {
 	const auto save = [=](const QString &path) {
 		if (_document->saveOra(path)) {
 			_projectPath = path;
+			if (_activeDocTab >= 0 && _activeDocTab < int(_docTabs.size())) {
+				_docTabs[_activeDocTab].projectPath = path;
+			}
 			_document->markSaved();
 			updateTitle();
 			if (after) {
 				after();
 			}
 		} else {
-			QMessageBox::warning(this, u"xogram Studio"_q, u"Could not save the project."_q);
+			QMessageBox::warning(this, u"xogram Canvas"_q, u"Could not save the project."_q);
 		}
 	};
 	if (!_projectPath.isEmpty() && !_args.done) {
@@ -1825,8 +2865,11 @@ void Window::dropEvent(QDropEvent *e) {
 		QImage placed(docSz, QImage::Format_ARGB32_Premultiplied);
 		placed.fill(Qt::transparent);
 		QImage scaled = src.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-		if (scaled.width() > docSz.width() || scaled.height() > docSz.height()) {
-			scaled = scaled.scaled(docSz, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+		const QSize fitBox = _args.stickerMode
+			? QSize(std::max(64, docSz.width() - 48), std::max(64, docSz.height() - 48))
+			: docSz;
+		if (scaled.width() > fitBox.width() || scaled.height() > fitBox.height()) {
+			scaled = scaled.scaled(fitBox, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 		}
 		QPainter p(&placed);
 		p.setRenderHint(QPainter::SmoothPixmapTransform, true);
@@ -1839,27 +2882,38 @@ void Window::dropEvent(QDropEvent *e) {
 		rebuildHistogram();
 	};
 	if (mime->hasUrls()) {
-		bool handled = false;
+		QStringList localPaths;
 		for (const QUrl &url : mime->urls()) {
-			if (!url.isLocalFile()) continue;
-			const QString path = url.toLocalFile();
+			if (url.isLocalFile()) {
+				localPaths.push_back(url.toLocalFile());
+			}
+		}
+		const bool openAsTabs = !_args.stickerMode && (localPaths.size() > 1);
+		bool handled = false;
+		for (const QString &path : localPaths) {
 			if (path.endsWith(u".ora"_q, Qt::CaseInsensitive)) {
 				if (auto doc = Document::LoadOra(path)) {
-					_projectPath = path;
-					setDocument(std::move(doc));
+					addDocumentTab(std::move(doc), QFileInfo(path).completeBaseName(), path, true);
 					handled = true;
 				}
 			} else if (IsImportable(path)) {
 				QString err;
 				if (auto doc = Document::Import(path, &err)) {
-					_projectPath.clear();
-					setDocument(std::move(doc));
+					addDocumentTab(std::move(doc), QFileInfo(path).completeBaseName(), QString(), true);
 					handled = true;
 				}
 			} else {
-				QImage img(path);
+				QImageReader reader(path);
+				reader.setAutoTransform(true);
+				const QImage img = reader.read();
 				if (!img.isNull()) {
-					addImageAsLayer(img, QFileInfo(path).completeBaseName());
+					if (openAsTabs) {
+						auto doc = std::make_unique<Document>(img);
+						doc->markSaved();
+						addDocumentTab(std::move(doc), QFileInfo(path).completeBaseName(), QString(), true);
+					} else {
+						addImageAsLayer(img, QFileInfo(path).completeBaseName());
+					}
 					handled = true;
 				}
 			}
@@ -1938,7 +2992,7 @@ void Window::exportAnimation() {
 					if (!saved) {
 						QMessageBox::warning(
 							this,
-							u"xogram Studio"_q,
+							u"xogram Canvas"_q,
 							u"Could not export the animation."_q);
 					}
 				});
@@ -1947,11 +3001,20 @@ void Window::exportAnimation() {
 }
 
 void Window::finish() {
-	if (!_args.done || _finished) {
+	if (!_args.done || _finished || !_document) {
 		return;
 	}
 	_finished = true;
-	_args.done(_document->flatten(), *_document);
+	if (_args.stickerMode && !_args.draftOraPath.isEmpty()) {
+		QDir().mkpath(QFileInfo(_args.draftOraPath).absolutePath());
+		(void)_document->saveOra(_args.draftOraPath);
+	}
+	// Flatten bakes all live LayerStyles + Sticker Finishing (outline/shadow) at 512x512 RGBA.
+	auto baked = _document->flatten();
+	if (_args.stickerMode && baked.size() != QSize(512, 512)) {
+		baked = baked.scaled(512, 512, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+	}
+	_args.done(std::move(baked), *_document);
 	_document->markSaved();
 	close();
 }
@@ -2163,7 +3226,7 @@ void Window::canvasSize() {
 		p.drawImage(shift, image);
 		return result;
 	});
-	_canvas->setDocument(_document.get());
+	_canvas->setDocument(_document);
 }
 
 void Window::imageSize() {
@@ -2175,7 +3238,7 @@ void Window::imageSize() {
 	_document->transformImage(u"Picture size"_q, size, [=](const QImage &image) {
 		return image.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 	});
-	_canvas->setDocument(_document.get());
+	_canvas->setDocument(_document);
 }
 
 void Window::readyFor(int kind) {
@@ -2221,7 +3284,7 @@ void Window::readyFor(int kind) {
 			return result;
 		});
 	}
-	_canvas->setDocument(_document.get());
+	_canvas->setDocument(_document);
 	_canvas->fit();
 }
 
@@ -2270,7 +3333,7 @@ void Window::turn(bool clockwise) {
 		[=](const QImage &image) {
 			return image.transformed(QTransform().rotate(clockwise ? 90 : -90));
 		});
-	_canvas->setDocument(_document.get());
+	_canvas->setDocument(_document);
 }
 
 void Window::addText(QPoint at) {
@@ -2330,6 +3393,9 @@ bool Window::handleKey(QKeyEvent *e, bool press) {
 		switch (key) {
 		case Qt::Key_B: return tool(Tool::Brush);
 		case Qt::Key_E: return tool(Tool::Eraser);
+		case Qt::Key_S: return tool(Tool::CloneStamp);
+		case Qt::Key_O: return tool(Tool::DodgeBurn);
+		case Qt::Key_C: return tool(Tool::Crop);
 		case Qt::Key_G: return tool(Tool::Fill);
 		case Qt::Key_I: return tool(Tool::Picker);
 		case Qt::Key_V: return tool(Tool::Move);
@@ -2338,7 +3404,10 @@ bool Window::handleKey(QKeyEvent *e, bool press) {
 		case Qt::Key_W: return tool(Tool::Wand);
 		case Qt::Key_Return:
 		case Qt::Key_Enter:
-			if (_canvas->transforming()) {
+			if (_canvas->cropping()) {
+				_canvas->cropAction(CropAction::Apply);
+				return true;
+			} else if (_canvas->transforming()) {
 				_canvas->transformAction(TransformAction::Apply);
 				return true;
 			} else if (_document->animation().on) {
@@ -2387,6 +3456,10 @@ bool Window::handleKey(QKeyEvent *e, bool press) {
 			const auto factor = (key == Qt::Key_BracketRight) ? 1.15 : (1. / 1.15);
 			auto &size = (_settings.tool == Tool::Eraser)
 				? _settings.eraserSize
+				: (_settings.tool == Tool::CloneStamp)
+				? _settings.cloneSize
+				: (_settings.tool == Tool::DodgeBurn)
+				? _settings.dodgeSize
 				: _settings.brushSize;
 			size = std::clamp(size * factor, 1., 1000.);
 			_options->syncSize();
@@ -2435,7 +3508,19 @@ bool Window::handleKey(QKeyEvent *e, bool press) {
 		case Qt::Key_S: saveProject(); return true;
 		case Qt::Key_O: openFile(); return true;
 		case Qt::Key_N: newCanvas(); return true;
-		case Qt::Key_W: close(); return true;
+		case Qt::Key_W:
+			if (_docTabs.size() > 1) {
+				closeDocumentTab(_activeDocTab);
+			} else {
+				close();
+			}
+			return true;
+		case Qt::Key_Tab:
+			if (_docTabs.size() > 1) {
+				switchDocumentTab((_activeDocTab + 1) % int(_docTabs.size()));
+				return true;
+			}
+			return false;
 		case Qt::Key_Equal: _canvas->zoomBy(1.25); return true;
 		case Qt::Key_Minus: _canvas->zoomBy(0.8); return true;
 		case Qt::Key_0: _canvas->fit(); return true;
@@ -2451,6 +3536,13 @@ bool Window::handleKey(QKeyEvent *e, bool press) {
 		}
 	} else if (ctrlShift) {
 		switch (key) {
+		case Qt::Key_Tab:
+		case Qt::Key_Backtab:
+			if (_docTabs.size() > 1) {
+				switchDocumentTab((_activeDocTab + int(_docTabs.size()) - 1) % int(_docTabs.size()));
+				return true;
+			}
+			return false;
 		case Qt::Key_Z: _document->redo(); return true;
 		case Qt::Key_N: _document->addLayer(QString()); return true;
 		case Qt::Key_I: invertSelection(); return true;
@@ -2494,18 +3586,23 @@ bool Window::eventHook(QEvent *e) {
 
 void Window::closeEvent(QCloseEvent *e) {
 	saveSettings();
-	if (!_document || !_document->modified() || _finished) {
+	const bool anyModified = std::any_of(_docTabs.begin(), _docTabs.end(), [](const DocTab &t) {
+		return t.document && t.document->modified();
+	});
+	if (!_document || !anyModified || _finished) {
 		e->accept();
 		return;
 	}
 	auto box = QMessageBox(this);
 	box.setStyleSheet(DialogStyle());
-	box.setWindowTitle(u"xogram Studio"_q);
-	box.setText(_args.done
+	box.setWindowTitle(u"xogram Canvas"_q);
+	box.setText(_args.stickerMode
+		? u"Apply changes to Sticker Pack before closing?"_q
+		: _args.done
 		? u"Keep the changes of the picture?"_q
 		: u"Save the project before closing?"_q);
 	const auto keep = box.addButton(
-		_args.done ? u"Done"_q : u"Save…"_q,
+		_args.stickerMode ? u"Apply to Pack"_q : (_args.done ? u"Done"_q : u"Save…"_q),
 		QMessageBox::AcceptRole);
 	const auto discard = box.addButton(u"Discard"_q, QMessageBox::DestructiveRole);
 	box.addButton(u"Cancel"_q, QMessageBox::RejectRole);

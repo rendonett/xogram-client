@@ -2465,6 +2465,9 @@ void MainWidget::orderWidgets() {
 	if (_dialogs) {
 		_dialogs->raiseWithTooltip();
 	}
+	if (_notes) {
+		_notes->raise();
+	}
 	if (_player) {
 		_player->raise();
 	}
@@ -2485,9 +2488,6 @@ void MainWidget::orderWidgets() {
 	}
 	if (_thirdColumnResizeArea) {
 		_thirdColumnResizeArea->raise();
-	}
-	if (_notes) {
-		_notes->raise();
 	}
 	if (_connecting) {
 		_connecting->raise();
@@ -2805,10 +2805,11 @@ void MainWidget::updateControlsGeometry() {
 			_contentScrollAddToY);
 		if (_hider) _hider->setGeometry(0, 0, dialogsWidth, height());
 		if (_notes) {
-			_notes->layout(
+			[[maybe_unused]] const auto notesWidth = _notes->layout(
 				mainSectionGeometry,
 				_controller->mainSectionShown(),
-				true);
+				true,
+				0);
 		}
 	} else {
 		auto thirdSectionWidth = _thirdSection ? _thirdColumnWidth : 0;
@@ -2849,11 +2850,12 @@ void MainWidget::updateControlsGeometry() {
 			mainSectionWidth -= _notes->layout(
 				QRect(
 					dialogsWidth,
-					mainSectionTop,
+					0,
 					mainSectionWidth,
-					height() - mainSectionTop),
+					height()),
 				_controller->mainSectionShown(),
-				false);
+				false,
+				mainSectionTop);
 		}
 		if (_callTopBar) {
 			_callTopBar->resizeToWidth(mainSectionWidth);

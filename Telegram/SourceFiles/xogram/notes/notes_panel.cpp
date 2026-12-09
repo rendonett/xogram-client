@@ -6611,9 +6611,14 @@ void Host::destroyPanel() {
 	_resize = nullptr;
 }
 
-int Host::layout(QRect area, bool chatShown, bool oneColumn) {
+int Host::layout(QRect area, bool chatShown, bool oneColumn, int topBarsHeight) {
 	_areaRight = area.x() + area.width();
 	_areaWidth = area.width();
+	const auto belowTopBars = QRect(
+		area.x(),
+		area.y() + topBarsHeight,
+		area.width(),
+		std::max(0, area.height() - topBarsHeight));
 
 	const auto floating = !Shown() && !chatShown && !oneColumn;
 	if (floating) {
@@ -6626,7 +6631,7 @@ int Host::layout(QRect area, bool chatShown, bool oneColumn) {
 		}
 		_floating->moveToLeft(
 			_areaRight - _floating->width() - st::notesRowMargin,
-			area.y());
+			belowTopBars.y());
 		_floating->raise();
 	} else {
 		_floating = nullptr;
@@ -6641,7 +6646,7 @@ int Host::layout(QRect area, bool chatShown, bool oneColumn) {
 	if (oneColumn || !chatShown) {
 		_resize = nullptr;
 		_panel->setCompact(false);
-		_panel->setGeometry(area);
+		_panel->setGeometry(belowTopBars);
 		_panel->raise();
 		return 0;
 	}
@@ -6650,10 +6655,12 @@ int Host::layout(QRect area, bool chatShown, bool oneColumn) {
 	if (maximal < minimal) {
 		_resize = nullptr;
 		_panel->setCompact(true);
-		_panel->setGeometry(area);
+		_panel->setGeometry(belowTopBars);
 		_panel->raise();
 		return 0;
 	}
+	// Side-column split mode: Notes owns its own column full-height from y = 0
+	// while top bars (_player/_callTopBar/_exportTopBar) span only the chat width.
 	const auto saved = Current().columnWidth
 		? style::ConvertScale(Current().columnWidth)
 		: st::notesColumnDefaultWidth;

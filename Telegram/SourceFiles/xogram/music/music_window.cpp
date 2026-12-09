@@ -30,6 +30,7 @@
 #include "styles/style_menu_icons.h"
 #include "ui/chat/attach/attach_prepare.h"
 #include "ui/layers/generic_box.h"
+#include "ui/layers/layer_widget.h"
 #include "ui/layers/show.h"
 #include "ui/rp_widget.h"
 #include "ui/widgets/popup_menu.h"
@@ -82,6 +83,7 @@
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QFileDialog>
+#include <QtWidgets/QFontComboBox>
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QGridLayout>
 #include <QtWidgets/QHBoxLayout>
@@ -130,6 +132,12 @@ struct SkinColors {
 	bool beatPulse = true;
 	bool hoverShimmer = true;
 	bool dynamicCoverColor = true;
+	QString dockStyle = u"glass"_q;
+	QString rowDensity = u"normal"_q;
+	QString fontFamily;
+	int fontScalePct = 100;
+	QString animSpeed = u"normal"_q;
+	int topBarVizOpacity = 85;
 };
 
 [[nodiscard]] double ColorLum(const QColor &c) {
@@ -207,6 +215,58 @@ struct SkinColors {
 		c.sub = QColor(0x8e, 0xa2, 0xb8);
 		c.border = QColor(0x26, 0x36, 0x4a);
 		c.dockBg = QColor(0x10, 0x16, 0x24, 224);
+		return c;
+	}
+	if (themeId == u"midnight_velvet"_q) {
+		c.bg = QColor(0x0d, 0x08, 0x0c);
+		c.rail = QColor(0x08, 0x05, 0x08);
+		c.card = QColor(0x19, 0x10, 0x17);
+		c.surfaceHover = QColor(0x26, 0x18, 0x24);
+		c.accent = QColor(0xe5, 0xb8, 0x69);
+		c.accent2 = QColor(0xc0, 0x84, 0xfc);
+		c.fg = QColor(0xfa, 0xf3, 0xf8);
+		c.sub = QColor(0xa8, 0x92, 0xa4);
+		c.border = QColor(0x3b, 0x26, 0x38);
+		c.dockBg = QColor(0x16, 0x0e, 0x14, 236);
+		return c;
+	}
+	if (themeId == u"nordic_frost"_q) {
+		c.bg = QColor(0x0b, 0x11, 0x18);
+		c.rail = QColor(0x08, 0x0d, 0x13);
+		c.card = QColor(0x14, 0x1e, 0x2a);
+		c.surfaceHover = QColor(0x1c, 0x2a, 0x3b);
+		c.accent = QColor(0x7d, 0xd3, 0xfc);
+		c.accent2 = QColor(0xe2, 0xe8, 0xf0);
+		c.fg = QColor(0xf1, 0xf6, 0xfc);
+		c.sub = QColor(0x8b, 0xa0, 0xb8);
+		c.border = QColor(0x2b, 0x3f, 0x56);
+		c.dockBg = QColor(0x11, 0x1a, 0x24, 226);
+		return c;
+	}
+	if (themeId == u"monolith_pro"_q) {
+		c.bg = QColor(0x09, 0x09, 0x0b);
+		c.rail = QColor(0x06, 0x06, 0x08);
+		c.card = QColor(0x12, 0x12, 0x15);
+		c.surfaceHover = QColor(0x1c, 0x1c, 0x21);
+		c.accent = QColor(0xf5, 0x9e, 0x0b);
+		c.accent2 = QColor(0x10, 0xb9, 0x81);
+		c.fg = QColor(0xf4, 0xf4, 0xf5);
+		c.sub = QColor(0x88, 0x88, 0x94);
+		c.border = QColor(0x27, 0x27, 0x2a);
+		c.dockBg = QColor(0x10, 0x10, 0x13, 244);
+		return c;
+	}
+	if (themeId == u"solaris_sunset"_q) {
+		c.bg = QColor(0x0e, 0x0a, 0x12);
+		c.rail = QColor(0x09, 0x07, 0x0d);
+		c.card = QColor(0x1b, 0x13, 0x22);
+		c.surfaceHover = QColor(0x28, 0x1c, 0x32);
+		c.accent = QColor(0xfb, 0x71, 0x85);
+		c.accent2 = QColor(0xf5, 0x9e, 0x0b);
+		c.fg = QColor(0xfc, 0xf2, 0xf5);
+		c.sub = QColor(0xb0, 0x95, 0xa8);
+		c.border = QColor(0x3f, 0x29, 0x45);
+		c.dockBg = QColor(0x18, 0x11, 0x1f, 232);
 		return c;
 	}
 	if (themeId == u"paper_minimal"_q) {
@@ -296,14 +356,22 @@ struct SkinColors {
 	c.beatPulse = th.beatPulse;
 	c.hoverShimmer = th.hoverShimmer;
 	c.dynamicCoverColor = th.dynamicCoverColor;
+	c.dockStyle = th.dockStyle;
+	c.rowDensity = th.rowDensity;
+	c.fontFamily = th.fontFamily;
+	c.fontScalePct = std::clamp(th.fontScalePct, 85, 120);
+	c.animSpeed = th.animSpeed;
+	c.topBarVizOpacity = std::clamp(th.topBarVizOpacity, 20, 100);
 	return c;
 }
 
 [[nodiscard]] QString EffectiveHeroEffect(const SkinColors &c) {
 	if (!c.heroEffect.isEmpty() && c.heroEffect != u"auto"_q) return c.heroEffect;
-	if (c.themeId == u"vinyl_studio"_q) return u"vinyl"_q;
-	if (c.themeId == u"liquid_glass"_q || c.themeId == u"aurora_mist"_q) return u"aurora"_q;
+	if (c.themeId == u"vinyl_studio"_q || c.themeId == u"midnight_velvet"_q) return u"vinyl"_q;
+	if (c.themeId == u"liquid_glass"_q || c.themeId == u"aurora_mist"_q
+		|| c.themeId == u"nordic_frost"_q || c.themeId == u"solaris_sunset"_q) return u"aurora"_q;
 	if (c.themeId == u"cyber_synth"_q) return u"cyber_bars"_q;
+	if (c.themeId == u"monolith_pro"_q) return u"vu_master"_q;
 	if (c.themeId == u"paper_minimal"_q) return u"circular"_q;
 	return u"dot_matrix"_q;
 }
@@ -405,6 +473,7 @@ struct SkinColors {
 enum class Glyph {
 	Logo, Home, Search, Artist, Library, Theme, Eq, Settings,
 	Play, Pause, Prev, Next, Lyrics, Dislike, Radio, Download, Pin, Tune, Close,
+	Heart, HeartFilled, Volume, VolumeMute, ForwardSaved,
 };
 
 void DrawGlyph(QPainter &p, Glyph g, const QRectF &box, const QColor &col, double stroke = 1.75) {
@@ -599,6 +668,52 @@ void DrawGlyph(QPainter &p, Glyph g, const QRectF &box, const QColor &col, doubl
 		p.drawLine(QPointF(cx + s * 0.62, cy - s * 0.62), QPointF(cx - s * 0.62, cy + s * 0.62));
 		break;
 	}
+	case Glyph::Heart:
+	case Glyph::HeartFilled: {
+		QPainterPath hp;
+		hp.moveTo(cx, cy + s * 0.78);
+		hp.cubicTo(cx - s * 1.12, cy + s * 0.15, cx - s * 0.96, cy - s * 0.88, cx, cy - s * 0.24);
+		hp.cubicTo(cx + s * 0.96, cy - s * 0.88, cx + s * 1.12, cy + s * 0.15, cx, cy + s * 0.78);
+		hp.closeSubpath();
+		if (g == Glyph::HeartFilled) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(0xf4, 0x3f, 0x5e));
+		}
+		p.drawPath(hp);
+		break;
+	}
+	case Glyph::Volume:
+	case Glyph::VolumeMute: {
+		QPainterPath spk;
+		spk.moveTo(cx - s * 0.82, cy - s * 0.28);
+		spk.lineTo(cx - s * 0.36, cy - s * 0.28);
+		spk.lineTo(cx + s * 0.12, cy - s * 0.72);
+		spk.lineTo(cx + s * 0.12, cy + s * 0.72);
+		spk.lineTo(cx - s * 0.36, cy + s * 0.28);
+		spk.lineTo(cx - s * 0.82, cy + s * 0.28);
+		spk.closeSubpath();
+		p.drawPath(spk);
+		if (g == Glyph::Volume) {
+			p.drawArc(QRectF(cx - s * 0.12, cy - s * 0.42, s * 0.68, s * 0.84), -48 * 16, 96 * 16);
+			p.drawArc(QRectF(cx - s * 0.02, cy - s * 0.70, s * 0.96, s * 1.40), -44 * 16, 88 * 16);
+		} else {
+			p.drawLine(QPointF(cx + s * 0.36, cy - s * 0.32), QPointF(cx + s * 0.88, cy + s * 0.32));
+			p.drawLine(QPointF(cx + s * 0.88, cy - s * 0.32), QPointF(cx + s * 0.36, cy + s * 0.32));
+		}
+		break;
+	}
+	case Glyph::ForwardSaved: {
+		// Clean Bookmark / Saved Messages icon
+		QPainterPath bm;
+		bm.moveTo(cx - s * 0.56, cy - s * 0.82);
+		bm.lineTo(cx + s * 0.56, cy - s * 0.82);
+		bm.lineTo(cx + s * 0.56, cy + s * 0.84);
+		bm.lineTo(cx, cy + s * 0.36);
+		bm.lineTo(cx - s * 0.56, cy + s * 0.84);
+		bm.closeSubpath();
+		p.drawPath(bm);
+		break;
+	}
 	}
 	p.restore();
 }
@@ -740,39 +855,53 @@ private:
 	const QString menuBg = c.isLight ? u"#ffffff"_q : MixColor(c.bg, c.fg, 0.07).name();
 	const int rCard = (c.themeId == u"cyber_synth"_q) ? std::min(c.radius, 8) : c.radius;
 	const int rBtn = std::max(6, rCard - 3);
-	const QString cardBg = (c.themeId == u"liquid_glass"_q)
+	const QString cardBg = (c.themeId == u"liquid_glass"_q || c.themeId == u"nordic_frost"_q)
 		? u"rgba(255,255,255,0.068)"_q
 		: (c.isLight ? u"rgba(255,255,255,0.82)"_q : u"rgba(%1,0.048)"_q.arg(rgbBase));
 	const QString cardBorder = (c.themeId == u"cyber_synth"_q)
 		? u"rgba(%1,%2,%3,0.34)"_q.arg(c.accent.red()).arg(c.accent.green()).arg(c.accent.blue())
-		: (c.isLight ? u"rgba(0,0,0,0.09)"_q : u"rgba(255,255,255,0.09)"_q);
-	const QString railBg = (c.themeId == u"liquid_glass"_q || c.themeId == u"aurora_mist"_q)
+		: (c.themeId == u"monolith_pro"_q
+			? u"rgba(255,255,255,0.13)"_q
+			: (c.isLight ? u"rgba(0,0,0,0.09)"_q : u"rgba(255,255,255,0.09)"_q));
+	const QString railBg = (c.themeId == u"liquid_glass"_q || c.themeId == u"aurora_mist"_q || c.themeId == u"nordic_frost"_q)
 		? u"rgba(%1,%2,%3,0.68)"_q.arg(c.rail.red()).arg(c.rail.green()).arg(c.rail.blue())
 		: c.rail.name();
+	const double fScale = std::clamp(c.fontScalePct, 85, 120) / 100.0;
+	const int basePx = std::max(10, int(std::lround(12.0 * fScale)));
+	const int titlePx = std::max(13, int(std::lround(17.0 * fScale)));
+	const int mutedPx = std::max(9, int(std::lround(11.0 * fScale)));
+	const QString fontDecl = c.fontFamily.trimmed().isEmpty()
+		? QString()
+		: u"font-family: \"%1\"; "_q.arg(QString(c.fontFamily).replace(u"\""_q, QString()));
 
 	QString css = QString::fromLatin1(R"(
-		QWidget { background: transparent; color: $FG$; font-size: 12px; }
-		QFrame#LeftRail { background: $RAIL$; border-right: 1px solid rgba($RGB$,0.08); }
+		QWidget { background: transparent; color: $FG$; $FONT$font-size: $BASEPX$px; }
+		QFrame#LeftRail { background: $RAIL$; border-right: 1px solid rgba($RGB$,0.08); border-top-left-radius: $ROUTER$px; border-bottom-left-radius: $ROUTER$px; }
+		QFrame#TopNavRail { background: $RAIL$; border-bottom: 1px solid rgba($RGB$,0.08); border-top-left-radius: $ROUTER$px; border-top-right-radius: $ROUTER$px; }
+		QFrame#RightRail { background: $RAIL$; border-left: 1px solid rgba($RGB$,0.08); border-top-right-radius: $ROUTER$px; border-bottom-right-radius: $ROUTER$px; }
 		QFrame#Card { background: $CARD_BG$; border: 1px solid $CARD_BORDER$; border-radius: $RCARD$px; }
 		QLabel#Section { color: $SUB$; font-size: 10px; font-weight: 700; letter-spacing: 1.1px; }
-		QLabel#SectionTitle { color: $FG$; font-size: 17px; font-weight: 800; letter-spacing: -0.2px; }
-		QLabel#Muted { color: $SUB$; font-size: 11px; }
+		QLabel#SectionTitle { color: $FG$; font-size: $TITLEPX$px; font-weight: 800; letter-spacing: -0.2px; }
+		QLabel#Muted { color: $SUB$; font-size: $MUTEDPX$px; }
 		QPushButton { background: rgba($RGB$,0.07); border: 1px solid rgba($RGB$,0.12); border-radius: $RBTN$px; padding: 6px 13px; color: $FG$; font-weight: 600; }
 		QPushButton:hover { background: rgba($RGB$,0.14); border-color: rgba($RGB$,0.26); }
-		QPushButton#WaveChip { padding: 4px 14px; min-height: 20px; max-height: 28px; border-radius: 13px; font-size: 11.5px; background: rgba($RGB$,0.06); border: 1px solid rgba($RGB$,0.10); color: $SUB$; }
+		QPushButton#WaveChip { padding: 4px 13px; min-height: 20px; max-height: 28px; border-radius: 13px; font-size: $MUTEDPX$px; background: rgba($RGB$,0.06); border: 1px solid rgba($RGB$,0.10); color: $SUB$; }
 		QPushButton#WaveChip:hover { color: $FG$; background: rgba($RGB$,0.12); }
 		QPushButton#WaveChip:checked { background: $ACC_BG$; border-color: $ACC_BG$; color: $ACC_FG$; font-weight: 700; }
+		QPushButton#PlatformChip { padding: 3px 10px; min-height: 18px; max-height: 24px; border-radius: 11px; font-size: 10.5px; background: rgba($RGB$,0.05); border: 1px solid rgba($RGB$,0.10); color: $SUB$; font-weight: 600; }
+		QPushButton#PlatformChip:hover { color: $FG$; background: rgba($RGB$,0.12); }
+		QPushButton#PlatformChip:checked { background: $ACC_BG$; border-color: $ACC_BG$; color: $ACC_FG$; font-weight: 700; }
 		QPushButton#AccentBtn { background: $ACC_BG$; border: none; color: $ACC_FG$; border-radius: $RCARD$px; font-weight: 700; padding: 7px 16px; }
 		QPushButton#AccentBtn:hover { background: $ACC_HOV$; }
-		QPushButton#GlassPill { background: rgba($RGB$,0.08); border: 1px solid rgba($RGB$,0.14); min-height: 20px; max-height: 28px; border-radius: 13px; color: $FG$; font-weight: 600; padding: 4px 13px; font-size: 11.5px; }
+		QPushButton#GlassPill { background: rgba($RGB$,0.08); border: 1px solid rgba($RGB$,0.14); min-height: 20px; max-height: 28px; border-radius: 13px; color: $FG$; font-weight: 600; padding: 4px 13px; font-size: $MUTEDPX$px; }
 		QPushButton#GlassPill:hover { background: rgba($RGB$,0.16); border-color: rgba($RGB$,0.26); }
-		QLineEdit, QComboBox { background: rgba($RGB$,0.06); border: 1px solid rgba($RGB$,0.12); border-radius: $RBTN$px; padding: 6px 10px; color: $FG$; }
-		QLineEdit:focus, QComboBox:focus { border-color: $ACC_BG$; }
+		QLineEdit, QComboBox, QFontComboBox { background: rgba($RGB$,0.06); border: 1px solid rgba($RGB$,0.12); border-radius: $RBTN$px; padding: 6px 10px; color: $FG$; }
+		QLineEdit:focus, QComboBox:focus, QFontComboBox:focus { border-color: $ACC_BG$; }
 		QLineEdit#SearchBar { background: rgba($RGB$,0.075); border: 1px solid rgba($RGB$,0.13); border-radius: 17px; padding: 6px 18px; font-size: 13px; color: $FG$; selection-background-color: $ACC_BG$; selection-color: $ACC_FG$; }
 		QLineEdit#SearchBar:focus { border-color: $ACC_BG$; background: rgba($RGB$,0.11); }
 		QListWidget { background: transparent; border: none; outline: none; }
 		QListWidget::item { border-radius: $RBTN$px; }
-		QComboBox QAbstractItemView { background: $MENU_BG$; border: 1px solid rgba($RGB$,0.14); selection-background-color: rgba($RGB$,0.16); color: $FG$; }
+		QComboBox QAbstractItemView, QFontComboBox QAbstractItemView { background: $MENU_BG$; border: 1px solid rgba($RGB$,0.14); selection-background-color: rgba($RGB$,0.16); color: $FG$; }
 		QCheckBox { spacing: 8px; font-weight: 600; color: $FG$; }
 		QCheckBox::indicator { width: 16px; height: 16px; border-radius: 5px; border: 1.5px solid rgba($RGB$,0.34); background: rgba($RGB$,0.06); }
 		QCheckBox::indicator:hover { border-color: $ACC_BG$; }
@@ -787,13 +916,21 @@ private:
 		QScrollBar::handle:vertical { background: rgba($RGB$,0.18); border-radius: 2px; min-height: 28px; }
 		QScrollBar::handle:vertical:hover { background: rgba($RGB$,0.38); }
 		QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+		QScrollBar:horizontal { height: 4px; background: transparent; margin: 1px 4px; }
+		QScrollBar::handle:horizontal { background: rgba($RGB$,0.18); border-radius: 2px; min-width: 28px; }
+		QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
 		QMenu { background: $MENU_BG$; border: 1px solid rgba($RGB$,0.14); border-radius: 12px; padding: 6px; color: $FG$; }
 		QMenu::item { padding: 7px 14px; border-radius: 7px; }
 		QMenu::item:selected { background: rgba($RGB$,0.14); color: $FG$; }
 		QMenu::separator { height: 1px; background: rgba($RGB$,0.09); margin: 4px 8px; }
 	)");
 	css.replace(u"$FG$"_q, c.fg.name());
+	css.replace(u"$FONT$"_q, fontDecl);
+	css.replace(u"$BASEPX$"_q, QString::number(basePx));
+	css.replace(u"$TITLEPX$"_q, QString::number(titlePx));
+	css.replace(u"$MUTEDPX$"_q, QString::number(mutedPx));
 	css.replace(u"$RAIL$"_q, railBg);
+	css.replace(u"$ROUTER$"_q, QString::number(c.radius));
 	css.replace(u"$RGB$"_q, rgbBase);
 	css.replace(u"$CARD_BG$"_q, cardBg);
 	css.replace(u"$CARD_BORDER$"_q, cardBorder);
@@ -816,6 +953,8 @@ enum TrackItemRole : int {
 	RoleSubtitleExtra = Qt::UserRole + 15,
 	RoleIsPlaying = Qt::UserRole + 16,
 	RoleCoverUrl = Qt::UserRole + 17,
+	RoleIsLiked = Qt::UserRole + 18,
+	RoleOfflineCached = Qt::UserRole + 19,
 };
 
 // ============================================================================
@@ -831,8 +970,15 @@ public:
 	void setGridCellSize(const QSize &sz) { _cellSize = sz; }
 	void setAnimPhase(double phase) { _animPhase = phase; }
 
+	static QRect HeartHitRect(const QRect &itemRect) {
+		const QRect r = itemRect.adjusted(2, 2, -2, -2);
+		return QRect(r.right() - 28, r.top() + (r.height() - 24) / 2, 24, 24);
+	}
+
 	QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override {
-		return _cellSize.isValid() ? _cellSize : QSize(280, 56);
+		if (_cellSize.isValid()) return _cellSize;
+		const int h = (_skin.rowDensity == u"compact"_q) ? 46 : (_skin.rowDensity == u"cozy"_q ? 66 : 56);
+		return QSize(280, h);
 	}
 
 	void paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &idx) const override {
@@ -944,40 +1090,52 @@ public:
 			DrawGlyph(*p, Glyph::Play, artR.adjusted(10, 10, -10, -10), Qt::white);
 		}
 
-		// Duration on right
+		// Heart button on far right + Duration beside it
+		const bool isLiked = idx.data(RoleIsLiked).toBool() || IsTrackLiked(artist, title);
+		const bool isOffline = idx.data(RoleOfflineCached).toBool();
+		const QRectF heartR(r.right() - 26, r.top() + (r.height() - 18) * 0.5, 18, 18);
+		if (isLiked) {
+			DrawGlyph(*p, Glyph::HeartFilled, heartR, QColor(0xf4, 0x3f, 0x5e));
+		} else if (hovered || selected) {
+			QColor hc = _skin.sub; hc.setAlpha(185);
+			DrawGlyph(*p, Glyph::Heart, heartR, hc, 1.5);
+		}
+		const double rightReserve = 30.0;
 		const double durW = dur.isEmpty() ? 0.0 : 40.0;
 		if (!dur.isEmpty()) {
 			auto df = opt.font;
-			df.setPixelSize(11);
+			df.setPixelSize(std::max(9, int(std::lround(11.0 * (_skin.fontScalePct / 100.0)))));
 			p->setFont(df);
 			p->setPen(_skin.sub);
-			p->drawText(QRectF(r.right() - durW - 8, r.top(), durW, r.height()),
+			p->drawText(QRectF(r.right() - rightReserve - durW - 4, r.top(), durW, r.height()),
 				Qt::AlignRight | Qt::AlignVCenter, dur);
 		}
 
 		// Title + Artist/Badge
 		const double textX = artR.right() + 11;
-		const double textW = std::max(40.0, r.right() - textX - durW - 12);
+		const double textW = std::max(40.0, r.right() - textX - durW - rightReserve - 8);
 
 		auto tf = opt.font;
-		tf.setPixelSize(12.8);
+		if (!_skin.fontFamily.isEmpty()) tf.setFamily(_skin.fontFamily);
+		tf.setPixelSize(std::max(10, int(std::lround(12.8 * (_skin.fontScalePct / 100.0)))));
 		tf.setBold(true);
 		p->setFont(tf);
 		const QColor playingCol = _skin.isLight
 			? accCol.darker(115)
 			: ((_skin.themeId == u"obsidian_dot"_q) ? QColor(0x6e, 0xe7, 0xb7) : accCol.lighter(128));
 		p->setPen(isPlaying ? playingCol : _skin.fg);
-		p->drawText(QRectF(textX, r.top() + 7, textW, 20), Qt::AlignLeft | Qt::AlignVCenter,
+		p->drawText(QRectF(textX, r.top() + (r.height() < 50 ? 4 : 7), textW, 20), Qt::AlignLeft | Qt::AlignVCenter,
 			QFontMetrics(tf).elidedText(title, Qt::ElideRight, int(textW)));
 
 		double subX = textX;
+		const double badgeY = r.top() + (r.height() < 50 ? 25 : 30);
 		if (!badge.isEmpty()) {
 			auto bf = opt.font;
 			bf.setPixelSize(8.5);
 			bf.setBold(true);
 			p->setFont(bf);
 			const double bw = QFontMetrics(bf).horizontalAdvance(badge) + 8;
-			const QRectF bR(subX, r.top() + 30, bw, 14);
+			const QRectF bR(subX, badgeY, bw, 14);
 			QColor bBg = badgeCol;
 			bBg.setAlpha(_skin.isLight ? 34 : 42);
 			p->setBrush(bBg);
@@ -986,6 +1144,21 @@ public:
 			p->setPen(_skin.isLight ? badgeCol.darker(125) : badgeCol.lighter(150));
 			p->drawText(bR, Qt::AlignCenter, badge);
 			subX += bw + 6;
+		}
+		if (isOffline) {
+			auto of = opt.font;
+			of.setPixelSize(8.0);
+			of.setBold(true);
+			p->setFont(of);
+			const QString oLbl = u"OFFLINE"_q;
+			const double ow = QFontMetrics(of).horizontalAdvance(oLbl) + 7;
+			const QRectF oR(subX, badgeY, ow, 14);
+			p->setBrush(QColor(0x22, 0xc5, 0x5e, 38));
+			p->setPen(Qt::NoPen);
+			p->drawRoundedRect(oR, 4, 4);
+			p->setPen(_skin.isLight ? QColor(0x15, 0x80, 0x3d) : QColor(0x4a, 0xde, 0x80));
+			p->drawText(oR, Qt::AlignCenter, oLbl);
+			subX += ow + 6;
 		}
 
 		const QString subText = extra.isEmpty() ? artist : (artist + u" · "_q + extra);
@@ -1041,7 +1214,7 @@ void SendFileWithCaptionToFriend(const QString &filePath, const QString &caption
 	});
 }
 
-void UploadAudioToTelegramProfile(const QString &filePath) {
+void SendAudioToTelegramSaved(const QString &filePath) {
 	const auto window = Core::App().activePrimaryWindow();
 	const auto controller = window ? window->sessionController() : nullptr;
 	if (!controller || filePath.isEmpty() || !QFileInfo::exists(filePath)) return;
@@ -1050,24 +1223,35 @@ void UploadAudioToTelegramProfile(const QString &filePath) {
 	const auto selfHistory = session->data().history(session->user());
 	auto list = Storage::PrepareMediaList(QStringList{ filePath }, st::sendMediaPreviewSize, session->premium());
 	if (list.error != Ui::PreparedList::Error::None || list.files.empty()) {
-		controller->showToast(u"Could not prepare audio file."_q);
+		controller->showToast(u"Не удалось подготовить аудиофайл."_q);
 		return;
 	}
-	controller->showToast(u"Uploading audio to Telegram Profile…"_q);
-	const auto weakCtrl = base::make_weak(controller);
-	const auto life = std::make_shared<rpl::lifetime>();
-	const auto done = std::make_shared<bool>(false);
-	session->data().newItemAdded() | rpl::on_next([=](not_null<HistoryItem*> item) {
-		if (*done || item->history() != selfHistory) return;
-		const auto doc = item->media() ? item->media()->document() : nullptr;
-		if (!doc || !doc->isAudioFile()) return;
-		*done = true;
-		session->data().savedMusic().save(doc, Data::FileOriginMessage(item->fullId()));
-		if (const auto c = weakCtrl.get()) c->showToast(u"★ Track pinned to your Telegram Profile!"_q);
-		life->destroy();
-	}, *life);
-	QTimer::singleShot(60000, [life] { life->destroy(); });
+	controller->showToast(u"★ Пересылаем трек в Избранное…"_q);
 	session->api().sendFiles(std::move(list), SendMediaType::File, nullptr, Api::SendAction(selfHistory, Api::SendOptions()));
+}
+
+void ForwardTelegramTrackToSaved(const FullMsgId &fullId, DocumentData *doc) {
+	const auto window = Core::App().activePrimaryWindow();
+	const auto controller = window ? window->sessionController() : nullptr;
+	if (!controller || !doc) return;
+	const auto session = &controller->session();
+	const auto selfHistory = session->data().history(session->user());
+	if (const auto item = session->data().message(fullId)) {
+		Data::ForwardDraft draft;
+		draft.ids = MessageIdsList{ fullId };
+		session->api().forwardMessages(
+			selfHistory->resolveForwardDraft(std::move(draft)),
+			Api::SendAction(selfHistory, Api::SendOptions()),
+			nullptr);
+		controller->showToast(u"★ Трек переслан в Избранное!"_q);
+		return;
+	}
+	const auto path = doc->filepath(true);
+	if (!path.isEmpty() && QFileInfo::exists(path)) {
+		SendAudioToTelegramSaved(path);
+	} else {
+		controller->showToast(u"Трек ещё не загружен на диск."_q);
+	}
 }
 
 // ============================================================================
@@ -1225,12 +1409,13 @@ protected:
 		const QColor a1 = (_skin.dynamicCoverColor && _coverCol.isValid()) ? _coverCol : _skin.accent;
 		const QColor a2 = _skin.accent2.isValid() ? _skin.accent2 : a1.lighter(130);
 
-		if (_skin.themeId == u"liquid_glass"_q || _skin.themeId == u"aurora_mist"_q) {
+		if (_skin.themeId == u"liquid_glass"_q || _skin.themeId == u"aurora_mist"_q
+				|| _skin.themeId == u"nordic_frost"_q || _skin.themeId == u"solaris_sunset"_q) {
 			// Drifting luminous aurora orbs behind glass surfaces
 			const double o1x = r.width() * (0.28 + 0.12 * std::sin(_phase * 0.24));
 			const double o1y = r.height() * (0.22 + 0.10 * std::cos(_phase * 0.19));
 			QRadialGradient g1(QPointF(o1x, o1y), r.width() * 0.52 * bassBoost);
-			QColor c1 = a1; c1.setAlpha(int((_skin.themeId == u"aurora_mist"_q ? 72 : 58) * glowScale));
+			QColor c1 = a1; c1.setAlpha(int((_skin.themeId == u"aurora_mist"_q || _skin.themeId == u"solaris_sunset"_q ? 72 : 56) * glowScale));
 			g1.setColorAt(0.0, c1);
 			g1.setColorAt(1.0, Qt::transparent);
 			p.fillRect(r, g1);
@@ -1238,10 +1423,30 @@ protected:
 			const double o2x = r.width() * (0.78 + 0.11 * std::cos(_phase * 0.21));
 			const double o2y = r.height() * (0.68 + 0.12 * std::sin(_phase * 0.27));
 			QRadialGradient g2(QPointF(o2x, o2y), r.width() * 0.48 * bassBoost);
-			QColor c2 = a2; c2.setAlpha(int((_skin.themeId == u"aurora_mist"_q ? 68 : 50) * glowScale));
+			QColor c2 = a2; c2.setAlpha(int((_skin.themeId == u"aurora_mist"_q || _skin.themeId == u"solaris_sunset"_q ? 68 : 48) * glowScale));
 			g2.setColorAt(0.0, c2);
 			g2.setColorAt(1.0, Qt::transparent);
 			p.fillRect(r, g2);
+		} else if (_skin.themeId == u"midnight_velvet"_q) {
+			// Plush velvet theatrical spotlight from top-right + deep plum glow
+			QRadialGradient vel(QPointF(r.width() * 0.76, r.height() * 0.12), r.width() * 0.68 * bassBoost);
+			QColor v1 = a1; v1.setAlpha(int(44 * glowScale));
+			QColor v2 = a2; v2.setAlpha(int(26 * glowScale));
+			vel.setColorAt(0.0, v1);
+			vel.setColorAt(0.45, v2);
+			vel.setColorAt(1.0, Qt::transparent);
+			p.fillRect(r, vel);
+		} else if (_skin.themeId == u"monolith_pro"_q) {
+			// Ultra-clean carbon studio grid hairline
+			p.setPen(QColor(255, 255, 255, 7));
+			for (int x = 64; x < int(r.width()); x += 64) {
+				p.drawLine(x, 0, x, int(r.height()));
+			}
+			QRadialGradient mg(QPointF(r.width() * 0.5, r.height() * 0.0), r.width() * 0.55);
+			QColor mc = a1; mc.setAlpha(int(24 * glowScale * bassBoost));
+			mg.setColorAt(0.0, mc);
+			mg.setColorAt(1.0, Qt::transparent);
+			p.fillRect(r, mg);
 		} else if (_skin.themeId == u"cyber_synth"_q) {
 			// Synthwave horizon glow + subtle perspective grid + fine scanlines
 			const double hy = r.height() * 0.56;
@@ -1309,6 +1514,16 @@ protected:
 				p.drawEllipse(QPointF(px, py), rad, rad);
 			}
 		}
+
+		// Crisp outer frame hairline (frameless MusicLayerWidget — zero GenericBox corner bleed!)
+		p.setClipping(false);
+		p.setBrush(Qt::NoBrush);
+		QColor rim = _skin.isLight ? QColor(0, 0, 0, 28) : QColor(255, 255, 255, 24);
+		if (_skin.themeId == u"cyber_synth"_q) {
+			rim = QColor(_skin.accent.red(), _skin.accent.green(), _skin.accent.blue(), 80);
+		}
+		p.setPen(QPen(rim, 1.0));
+		p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), _skin.radius, _skin.radius);
 	}
 
 private:
@@ -1643,6 +1858,47 @@ protected:
 			hl.setColorAt(1.0, glow);
 			p.setPen(QPen(QBrush(hl), 1.2));
 			p.drawLine(QPointF(fieldX, midY + 1.0), QPointF(r.right() - 12, midY + 1.0));
+		} else if (fx == u"vu_master"_q) {
+			// --- MONOLITH PRO: PRECISION STUDIO MASTERING STEREO VU / LED BAR CONSOLE ---
+			const double meterX = fieldX + 12.0;
+			const double meterW = std::max(120.0, fieldW - 28.0);
+			const int segs = 28;
+			const double segW = (meterW - (segs - 1) * 3.0) / double(segs);
+			const double rowY[2] = { r.height() * 0.34, r.height() * 0.58 };
+			const char *chLbl[2] = { "L", "R" };
+			auto lf = font(); lf.setPixelSize(10); lf.setBold(true);
+			p.setFont(lf);
+			for (int ch = 0; ch < 2; ++ch) {
+				float lvl = 0.0f;
+				for (int k = 0; k < 12; ++k) {
+					lvl += _smooth[(ch * 12 + k) % 24];
+				}
+				lvl = std::clamp((lvl / 12.0f) * 1.45f + (_playing ? 0.14f : 0.03f), 0.02f, 1.0f);
+				const int litSegs = int(std::round(lvl * segs));
+				p.setPen(_skin.sub);
+				p.drawText(QRectF(meterX - 18.0, rowY[ch] - 2.0, 14.0, 22.0), Qt::AlignCenter, QString::fromLatin1(chLbl[ch]));
+				p.setPen(Qt::NoPen);
+				for (int s = 0; s < segs; ++s) {
+					const double ratio = double(s) / double(segs - 1);
+					QColor sc = (ratio < 0.65)
+						? glow2
+						: ((ratio < 0.86) ? glow : QColor(0xf4, 0x3f, 0x5e));
+					if (s > litSegs) {
+						sc = _skin.isLight ? QColor(0, 0, 0, 18) : QColor(255, 255, 255, 16);
+					}
+					p.setBrush(sc);
+					p.drawRoundedRect(QRectF(meterX + s * (segW + 3.0), rowY[ch], segW, 18.0), 2.0, 2.0);
+				}
+			}
+			// Precision dB scale ticks
+			p.setPen(_skin.sub);
+			auto df = font(); df.setPixelSize(8.5);
+			p.setFont(df);
+			const char *ticks[5] = { "-48dB", "-24dB", "-12dB", "-3dB", "0dB" };
+			for (int t = 0; t < 5; ++t) {
+				const double tx = meterX + (double(t) / 4.0) * (meterW - 28.0);
+				p.drawText(QRectF(tx, r.height() * 0.77, 36.0, 14.0), Qt::AlignLeft | Qt::AlignVCenter, QString::fromLatin1(ticks[t]));
+			}
 		} else if (fx == u"circular"_q) {
 			// --- RADIAL 24-RAY PULSE RING (Clean for Paper Minimal & Circular Mode!) ---
 			const double baseR = 38.0 + (_skin.beatPulse ? double(_bassPulse) * 6.0 : 0.0);
@@ -2062,10 +2318,14 @@ protected:
 		QPainter p(this);
 		p.setRenderHint(QPainter::Antialiasing, true);
 		p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-		const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-		const double rad = (_skin.themeId == u"cyber_synth"_q) ? std::min(10.0, double(_skin.radius)) : std::clamp(double(_skin.radius) + 4.0, 8.0, 24.0);
-		const double glowScale = _skin.glowPct / 100.0;
-		const double blurOp = (_skin.blurPct / 100.0) * (_skin.isLight ? 0.16 : 0.42);
+		const QRectF r = (_skin.dockStyle == u"floating"_q)
+			? QRectF(rect()).adjusted(14.5, 2.5, -14.5, -2.5)
+			: QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+		const double rad = (_skin.dockStyle == u"monolith"_q || _skin.themeId == u"cyber_synth"_q || _skin.themeId == u"monolith_pro"_q)
+			? std::min(10.0, double(_skin.radius))
+			: (_skin.dockStyle == u"floating"_q ? 26.0 : std::clamp(double(_skin.radius) + 4.0, 8.0, 24.0));
+		const double glowScale = (_skin.dockStyle == u"monolith"_q) ? (_skin.glowPct / 220.0) : (_skin.glowPct / 100.0);
+		const double blurOp = (_skin.dockStyle == u"monolith"_q) ? 0.0 : ((_skin.blurPct / 100.0) * (_skin.isLight ? 0.16 : 0.42));
 		const QColor activeTint = (_skin.dynamicCoverColor && _tint.isValid()) ? _tint : _skin.accent;
 
 		QPainterPath path;
@@ -2213,6 +2473,39 @@ protected:
 				p.setBrush(MixColor(pal.accent, pal.accent2, double(b) / 9.0));
 				p.drawRoundedRect(QRectF(art.right() - 88 + b * 7.5, 48 - bh, 4.5, bh), 1.5, 1.5);
 			}
+		} else if (_themeId == u"midnight_velvet"_q) {
+			QRadialGradient vg(QPointF(art.right() - 28, art.top() + 26), 68);
+			vg.setColorAt(0.0, QColor(pal.accent.red(), pal.accent.green(), pal.accent.blue(), 130));
+			vg.setColorAt(0.55, QColor(pal.accent2.red(), pal.accent2.green(), pal.accent2.blue(), 70));
+			vg.setColorAt(1.0, Qt::transparent);
+			p.fillRect(art, vg);
+			p.setBrush(QColor(0x16, 0x0d, 0x14));
+			p.setPen(QPen(pal.accent, 1.1));
+			p.drawEllipse(QPointF(art.right() - 34, art.top() + 32), 18, 18);
+			p.setPen(Qt::NoPen);
+			p.setBrush(pal.accent);
+			p.drawEllipse(QPointF(art.right() - 34, art.top() + 32), 6, 6);
+		} else if (_themeId == u"nordic_frost"_q || _themeId == u"solaris_sunset"_q) {
+			QRadialGradient g1(QPointF(art.left() + art.width() * 0.3, art.top() + 24), 68);
+			g1.setColorAt(0.0, QColor(pal.accent.red(), pal.accent.green(), pal.accent.blue(), 155));
+			g1.setColorAt(1.0, Qt::transparent);
+			p.fillRect(art, g1);
+			QRadialGradient g2(QPointF(art.left() + art.width() * 0.78, art.top() + 36), 62);
+			g2.setColorAt(0.0, QColor(pal.accent2.red(), pal.accent2.green(), pal.accent2.blue(), 145));
+			g2.setColorAt(1.0, Qt::transparent);
+			p.fillRect(art, g2);
+			p.setBrush(QColor(255, 255, 255, 24));
+			p.setPen(QPen(QColor(255, 255, 255, 80), 0.8));
+			p.drawRoundedRect(QRectF(art.left() + 12, art.top() + 16, art.width() - 24, 30), 8, 8);
+		} else if (_themeId == u"monolith_pro"_q) {
+			p.setPen(Qt::NoPen);
+			for (int s = 0; s < 14; ++s) {
+				QColor sc = (s < 9) ? pal.accent2 : ((s < 12) ? pal.accent : QColor(0xf4, 0x3f, 0x5e));
+				p.setBrush(s < 11 ? sc : QColor(255, 255, 255, 22));
+				p.drawRoundedRect(QRectF(art.left() + 14 + s * 10, art.top() + 20, 7, 10), 1.5, 1.5);
+				p.setBrush(s < 9 ? sc : QColor(255, 255, 255, 22));
+				p.drawRoundedRect(QRectF(art.left() + 14 + s * 10, art.top() + 34, 7, 10), 1.5, 1.5);
+			}
 		} else if (_themeId == u"paper_minimal"_q) {
 			p.setPen(Qt::NoPen);
 			p.setBrush(QColor(0, 0, 0, 20));
@@ -2342,10 +2635,11 @@ struct CatalogTrackRef {
 
 class LeftClickPlayFilter final : public QObject {
 public:
-	LeftClickPlayFilter(QListWidget *list, Fn<void()> onPlay)
+	LeftClickPlayFilter(QListWidget *list, Fn<void()> onPlay, Fn<void(int)> onToggleLike = nullptr)
 	: QObject(list)
 	, _list(list)
-	, _onPlay(std::move(onPlay)) {
+	, _onPlay(std::move(onPlay))
+	, _onToggleLike(std::move(onToggleLike)) {
 		if (_list && _list->viewport()) {
 			_list->viewport()->installEventFilter(this);
 		}
@@ -2358,6 +2652,13 @@ protected:
 			if (me->button() == Qt::LeftButton) {
 				const auto idx = _list->indexAt(me->pos());
 				if (idx.isValid()) {
+					if (_onToggleLike) {
+						const QRect heartR = TrackRowDelegate::HeartHitRect(_list->visualRect(idx));
+						if (heartR.adjusted(-4, -4, 4, 4).contains(me->pos())) {
+							_onToggleLike(idx.row());
+							return true;
+						}
+					}
 					_list->setCurrentIndex(idx);
 					if (_onPlay) _onPlay();
 				}
@@ -2369,6 +2670,7 @@ protected:
 private:
 	QListWidget *_list = nullptr;
 	Fn<void()> _onPlay;
+	Fn<void(int)> _onToggleLike;
 };
 
 // ============================================================================
@@ -2421,25 +2723,25 @@ public:
 		auto *root = _rootCanvas;
 		wrap->addWidget(_rootCanvas);
 
-		auto *rootLay = new QHBoxLayout(root);
-		rootLay->setContentsMargins(0, 0, 0, 0);
-		rootLay->setSpacing(0);
+		_outerBox = new QBoxLayout(QBoxLayout::LeftToRight, root);
+		_outerBox->setContentsMargins(0, 0, 0, 0);
+		_outerBox->setSpacing(0);
 
-		// --- ULTRA-SLIM 58px LEFT VECTOR RAIL ---
-		auto *rail = new QFrame(root);
-		rail->setObjectName(u"LeftRail"_q);
-		rail->setFixedWidth(58);
-		auto *rl = new QVBoxLayout(rail);
-		rl->setContentsMargins(8, 14, 8, 14);
-		rl->setSpacing(8);
-		rl->setAlignment(Qt::AlignHCenter);
+		// --- CUSTOMIZABLE VECTOR NAVIGATION RAIL (Left / Right / Compact Top) ---
+		_railFrame = new QFrame(root);
+		_railFrame->setObjectName(u"LeftRail"_q);
+		_railFrame->setFixedWidth(58);
+		_railLayout = new QBoxLayout(QBoxLayout::TopToBottom, _railFrame);
+		_railLayout->setContentsMargins(8, 14, 8, 14);
+		_railLayout->setSpacing(8);
+		_railLayout->setAlignment(Qt::AlignHCenter);
 
-		auto *logoBtn = new VectorIconButton(Glyph::Logo, 40, false, rail);
+		auto *logoBtn = new VectorIconButton(Glyph::Logo, 40, false, _railFrame);
 		logoBtn->setToolTip(u"xogram Music · Моя волна"_q);
 		connect(logoBtn, &QPushButton::clicked, this, [=] { switchTab(0); clearSearchAndShowHome(); });
-		rl->addWidget(logoBtn);
+		_railLayout->addWidget(logoBtn);
 		_animButtons.push_back(logoBtn);
-		rl->addSpacing(8);
+		_railLayout->addSpacing(8);
 
 		auto *navGroup = new QButtonGroup(this);
 		navGroup->setExclusive(true);
@@ -2448,13 +2750,13 @@ public:
 			{ Glyph::Home, u"Главная · Для тебя"_q, 0 },
 			{ Glyph::Artist, u"Артист"_q, 1 },
 			{ Glyph::Library, u"Плейлисты и перенос"_q, 2 },
-			{ Glyph::Theme, u"Внешний вид · Темы и Анимации"_q, 3 },
+			{ Glyph::Theme, u"Внешний вид · Темы, Шрифты и Макет"_q, 3 },
 			{ Glyph::Eq, u"Эквалайзер и эффекты"_q, 4 },
 			{ Glyph::Settings, u"Источники, прокси и аккаунты"_q, 5 },
 		};
 		for (int i = 0; i < int(railItems.size()); ++i) {
-			if (i == 3) rl->addStretch(1);
-			auto *btn = new VectorIconButton(railItems[i].glyph, 40, false, rail);
+			if (i == 3) _railLayout->addStretch(1);
+			auto *btn = new VectorIconButton(railItems[i].glyph, 40, false, _railFrame);
 			btn->setCheckable(true);
 			btn->setToolTip(railItems[i].tip);
 			navGroup->addButton(btn, i);
@@ -2462,22 +2764,25 @@ public:
 				switchTab(page);
 				if (page == 0) clearSearchAndShowHome();
 			});
-			rl->addWidget(btn);
+			_railLayout->addWidget(btn);
 			_navBtns.push_back(btn);
 			_animButtons.push_back(btn);
 		}
-		rootLay->addWidget(rail);
+		_outerBox->addWidget(_railFrame);
 
-		// --- RIGHT MAIN STAGE (Top Glass Search/Close Bar + Stacked Pages + STATIC Frosted Glass Dock) ---
-		auto *stageWrap = new QVBoxLayout();
-		stageWrap->setContentsMargins(18, 12, 18, 12);
-		stageWrap->setSpacing(10);
+		// --- MAIN STAGE (Top Search/Close Bar + Stacked Pages + STATIC Customizable Dock) ---
+		_stageHost = new QWidget(root);
+		_stageWrap = new QVBoxLayout(_stageHost);
+		_stageWrap->setContentsMargins(18, 12, 18, 12);
+		_stageWrap->setSpacing(10);
 
 		// Minimal Floating Header: Pill Search Bar + Live Background Status + Close-to-BG button
-		auto *topBar = new QHBoxLayout();
+		auto *topBarWidget = new QWidget(_stageHost);
+		auto *topBar = new QHBoxLayout(topBarWidget);
+		topBar->setContentsMargins(0, 0, 0, 0);
 		topBar->setSpacing(8);
 
-		_searchEdit = new QLineEdit(root);
+		_searchEdit = new QLineEdit(topBarWidget);
 		_searchEdit->setObjectName(u"SearchBar"_q);
 		_searchEdit->setFixedHeight(38);
 		_searchEdit->setClearButtonEnabled(true);
@@ -2503,40 +2808,41 @@ public:
 		});
 		topBar->addWidget(_searchEdit, 1);
 
-		_bgStatusLbl = new QLabel(u"● В фоне"_q, root);
+		_bgStatusLbl = new QLabel(u"● В фоне"_q, topBarWidget);
 		_bgStatusLbl->setStyleSheet(u"font-size: 11px; color: #8a8f9e; padding: 4px 10px; background: rgba(255,255,255,0.05); border-radius: 11px;"_q);
 		topBar->addWidget(_bgStatusLbl);
 
-		auto *closeBtn = new VectorIconButton(Glyph::Close, 34, false, root);
+		auto *closeBtn = new VectorIconButton(Glyph::Close, 34, false, topBarWidget);
 		closeBtn->setToolTip(u"Свернуть в фон (музыка и радио продолжат играть)"_q);
 		connect(closeBtn, &QPushButton::clicked, this, [=] {
 			if (_onRequestClose) _onRequestClose();
 		});
 		topBar->addWidget(closeBtn);
 		_animButtons.push_back(closeBtn);
-		stageWrap->addLayout(topBar);
+		_topHeaderWidget = topBarWidget;
+		_stageWrap->addWidget(_topHeaderWidget);
 
-		_stack = new QStackedWidget(root);
+		_stack = new QStackedWidget(_stageHost);
 		_stack->addWidget(buildMainTab());
 		_stack->addWidget(buildArtistTab());
 		_stack->addWidget(buildPlaylistsTab());
 		_stack->addWidget(buildAppearanceTab());
 		_stack->addWidget(buildEqTab());
 		_stack->addWidget(buildServicesTab());
-		stageWrap->addWidget(_stack, 1);
+		_stageWrap->addWidget(_stack, 1);
 
-		// --- STATIC FLOATING FROSTED-GLASS BOTTOM DOCK (Locked pixel center regardless of title length!) ---
-		_dockBar = new GlassDockBar(root);
+		// --- STATIC FLOATING FROSTED-GLASS DOCK (Locked pixel center regardless of title length!) ---
+		_dockBar = new GlassDockBar(_stageHost);
 		auto *bl = new QHBoxLayout(_dockBar);
 		bl->setContentsMargins(14, 10, 14, 10);
 		bl->setSpacing(10);
 
-		// LEFT WING: STRICT FIXED WIDTH (256px) so center transport NEVER moves!
+		// LEFT WING: STRICT FIXED WIDTH (316px) symmetric with RIGHT WING so center NEVER shifts!
 		auto *leftWing = new QWidget(_dockBar);
-		leftWing->setFixedWidth(256);
+		leftWing->setFixedWidth(316);
 		auto *lwl = new QHBoxLayout(leftWing);
 		lwl->setContentsMargins(0, 0, 0, 0);
-		lwl->setSpacing(10);
+		lwl->setSpacing(8);
 
 		_dockCoverLbl = new QLabel(u"♫"_q, leftWing);
 		_dockCoverLbl->setFixedSize(46, 46);
@@ -2548,13 +2854,19 @@ public:
 		dockMeta->setSpacing(2);
 		_dockTitleLbl = new QLabel(u"Нет трека"_q, leftWing);
 		_dockTitleLbl->setStyleSheet(u"font-size: 13px; font-weight: 700; color: #ffffff;"_q);
-		_dockTitleLbl->setFixedWidth(196);
+		_dockTitleLbl->setFixedWidth(218);
 		_dockArtistLbl = new QLabel(u"Выбери трек или волну"_q, leftWing);
 		_dockArtistLbl->setObjectName(u"Muted"_q);
-		_dockArtistLbl->setFixedWidth(196);
+		_dockArtistLbl->setFixedWidth(218);
 		dockMeta->addWidget(_dockTitleLbl);
 		dockMeta->addWidget(_dockArtistLbl);
 		lwl->addLayout(dockMeta);
+
+		_dockLikeBtn = new VectorIconButton(Glyph::Heart, 30, false, leftWing);
+		_dockLikeBtn->setToolTip(u"Добавить в Любимые (♥)"_q);
+		connect(_dockLikeBtn, &QPushButton::clicked, this, [=] { toggleLikeActiveTrack(); });
+		lwl->addWidget(_dockLikeBtn);
+		_animButtons.push_back(_dockLikeBtn);
 		bl->addWidget(leftWing);
 
 		// CENTER WING: MATHEMATICALLY LOCKED TO EXACT CENTER (stretch=1)
@@ -2612,54 +2924,78 @@ public:
 		centerCol->addLayout(seekRow);
 		bl->addLayout(centerCol, 1);
 
-		// RIGHT WING: SYMMETRIC STRICT FIXED WIDTH (256px) -> center stays 100% STATIC!
+		// RIGHT WING: STRICT SYMMETRIC FIXED WIDTH (316px) -> center stays 100% STATIC and quality pill never clips!
 		auto *rightWing = new QWidget(_dockBar);
-		rightWing->setFixedWidth(256);
+		rightWing->setFixedWidth(316);
 		auto *rwl = new QHBoxLayout(rightWing);
 		rwl->setContentsMargins(0, 0, 0, 0);
-		rwl->setSpacing(4);
+		rwl->setSpacing(3);
 		rwl->addStretch(1);
 
 		_dockQualityLbl = new QLabel(u"48kHz"_q, rightWing);
 		_dockQualityLbl->setFixedHeight(20);
 		_dockQualityLbl->setAlignment(Qt::AlignCenter);
-		_dockQualityLbl->setStyleSheet(u"font-size: 9.5px; font-weight: 700; color: #a5b4fc; background: rgba(99,102,241,0.18); border: 1px solid rgba(165,180,252,0.22); padding: 0px 7px; border-radius: 9px;"_q);
+		_dockQualityLbl->setStyleSheet(u"font-size: 9.5px; font-weight: 700; color: #a5b4fc; background: rgba(99,102,241,0.18); border: 1px solid rgba(165,180,252,0.22); padding: 0px 6px; border-radius: 9px;"_q);
 		_dockQualityLbl->setVisible(false);
 		rwl->addWidget(_dockQualityLbl, 0, Qt::AlignVCenter);
 
-		auto *dockLyrBtn = new VectorIconButton(Glyph::Lyrics, 30, false, rightWing);
+		// Direct In-Dock Volume & Mute Control (synced bidirectionally with Telegram + OpenAL!)
+		_volBtn = new VectorIconButton(Glyph::Volume, 26, false, rightWing);
+		_volBtn->setToolTip(u"Громкость / Без звука"_q);
+		connect(_volBtn, &QPushButton::clicked, this, [=] {
+			const double cur = Core::App().settings().songVolume();
+			const double next = (cur > 0.001)
+				? 0.0
+				: std::max(0.25, Core::App().settings().rememberedSongVolume());
+			applyMasterVolume(next);
+		});
+		rwl->addWidget(_volBtn);
+		_animButtons.push_back(_volBtn);
+
+		_volSlider = new QSlider(Qt::Horizontal, rightWing);
+		_volSlider->setRange(0, 100);
+		_volSlider->setFixedWidth(56);
+		_volSlider->setToolTip(u"Громкость воспроизведения"_q);
+		_volSlider->setValue(int(std::lround(Core::App().settings().songVolume() * 100.0)));
+		connect(_volSlider, &QSlider::valueChanged, this, [=](int pct) {
+			if (_updatingVol) return;
+			applyMasterVolume(double(pct) / 100.0);
+		});
+		rwl->addWidget(_volSlider, 0, Qt::AlignVCenter);
+
+		auto *dockLyrBtn = new VectorIconButton(Glyph::Lyrics, 26, false, rightWing);
 		dockLyrBtn->setToolTip(u"Текст песни (LRCLIB)"_q);
 		connect(dockLyrBtn, &QPushButton::clicked, this, [=] { openLyricsForSelectedOrCurrent(); });
 		rwl->addWidget(dockLyrBtn);
 		_animButtons.push_back(dockLyrBtn);
 
-		auto *dockDislikeBtn = new VectorIconButton(Glyph::Dislike, 30, false, rightWing);
-		dockDislikeBtn->setToolTip(u"Дизлайк: убрать артиста из очереди"_q);
+		auto *dockDislikeBtn = new VectorIconButton(Glyph::Dislike, 26, false, rightWing);
+		dockDislikeBtn->setToolTip(u"Дизлайк: убрать артиста из очереди и волны"_q);
 		connect(dockDislikeBtn, &QPushButton::clicked, this, [=] { dislikeCurrentTrack(); });
 		rwl->addWidget(dockDislikeBtn);
 		_animButtons.push_back(dockDislikeBtn);
 
-		auto *dockRadioBtn = new VectorIconButton(Glyph::Radio, 30, false, rightWing);
+		auto *dockRadioBtn = new VectorIconButton(Glyph::Radio, 26, false, rightWing);
 		dockRadioBtn->setToolTip(u"Радио по текущему треку"_q);
 		connect(dockRadioBtn, &QPushButton::clicked, this, [=] { startTrackRadioFromSelected(); });
 		rwl->addWidget(dockRadioBtn);
 		_animButtons.push_back(dockRadioBtn);
 
-		auto *dlNowBtn = new VectorIconButton(Glyph::Download, 30, false, rightWing);
+		auto *dlNowBtn = new VectorIconButton(Glyph::Download, 26, false, rightWing);
 		dlNowBtn->setToolTip(u"Сохранить трек на диск"_q);
 		connect(dlNowBtn, &QPushButton::clicked, this, [=] { downloadActiveTrack(); });
 		rwl->addWidget(dlNowBtn);
 		_animButtons.push_back(dlNowBtn);
 
-		auto *pinNowBtn = new VectorIconButton(Glyph::Pin, 30, false, rightWing);
-		pinNowBtn->setToolTip(u"Закрепить играющий трек в профиль Telegram"_q);
-		connect(pinNowBtn, &QPushButton::clicked, this, [=] { pinActiveTrackToProfile(); });
-		rwl->addWidget(pinNowBtn);
-		_animButtons.push_back(pinNowBtn);
+		auto *saveFavBtn = new VectorIconButton(Glyph::ForwardSaved, 26, false, rightWing);
+		saveFavBtn->setToolTip(u"Переслать в Избранное"_q);
+		connect(saveFavBtn, &QPushButton::clicked, this, [=] { sendActiveTrackToSaved(); });
+		rwl->addWidget(saveFavBtn);
+		_animButtons.push_back(saveFavBtn);
 
 		bl->addWidget(rightWing);
-		stageWrap->addWidget(_dockBar);
-		rootLay->addLayout(stageWrap, 1);
+		_stageWrap->addWidget(_dockBar);
+		_outerBox->addWidget(_stageHost, 1);
 
 		// Subscribe LIVE to Telegram's native Media::Player::instance() (stays alive in background!)
 		const auto mp = ::Media::Player::instance();
@@ -2702,13 +3038,16 @@ public:
 			NotifyThemeSettingsChanged();
 		}, _lifetime);
 
-		// Live sync Telegram's top-bar volume & mute slider with external xogram Music playback!
+		// Live sync Telegram's top-bar volume & mute slider with external xogram Music playback & in-dock slider!
 		Core::App().settings().songVolumeChanges(
 		) | rpl::on_next([=] {
+			const double vol = Core::App().settings().songVolume();
 			if (_localAudio) {
-				_localAudio->setVolume(Core::App().settings().songVolume());
+				_localAudio->setVolume(vol);
 			}
+			syncVolumeUi(vol);
 		}, _lifetime);
+		syncVolumeUi(Core::App().settings().songVolume());
 
 		// Adaptive timer: 30ms (~33 FPS smooth animations) when visible, 250ms in background (0% UI cost!)
 		_tickTimer.setInterval(30);
@@ -2729,7 +3068,7 @@ public:
 		syncFromTelegramPlayer();
 		switchTab(initialTab);
 		searchTelegramMusic(QString());
-		setMinimumHeight(680);
+		setMinimumHeight(540);
 	}
 
 	~MusicHubWidget() override {
@@ -2834,6 +3173,7 @@ public:
 
 private:
 	enum class Mode { TelegramLive, LocalEq };
+	enum class PlaybackOrigin { MainList, Playlist, Artist, Wave };
 
 	struct UnifiedRow {
 		enum class Kind {
@@ -2848,6 +3188,7 @@ private:
 			Audius,
 			Catalog,
 			Local,
+			Liked,
 		};
 		Kind kind = Kind::Telegram;
 		int index = -1;
@@ -2870,10 +3211,85 @@ private:
 		}
 	}
 
+	void applyMasterVolume(double vol01) {
+		vol01 = std::clamp(vol01, 0.0, 1.0);
+		if (vol01 > 0.001) {
+			Core::App().settings().setRememberedSongVolume(vol01);
+		}
+		Core::App().settings().setSongVolume(vol01);
+		Core::App().saveSettingsDelayed();
+		::Media::Player::mixer()->setSongVolume(vol01);
+		if (_localAudio) {
+			_localAudio->setVolume(vol01);
+		}
+		syncVolumeUi(vol01);
+	}
+
+	void syncVolumeUi(double vol01) {
+		_updatingVol = true;
+		if (_volSlider) {
+			_volSlider->setValue(int(std::lround(std::clamp(vol01, 0.0, 1.0) * 100.0)));
+		}
+		if (_volBtn) {
+			_volBtn->setGlyph(vol01 <= 0.001 ? Glyph::VolumeMute : Glyph::Volume);
+		}
+		_updatingVol = false;
+	}
+
+	void applyLayoutPositions() {
+		const auto &th = Current().theme;
+		// 1. Navigation rail position: left | right | top
+		if (_outerBox && _railFrame && _railLayout) {
+			if (th.railPosition == u"top"_q) {
+				_outerBox->setDirection(QBoxLayout::TopToBottom);
+				_railFrame->setObjectName(u"TopNavRail"_q);
+				_railFrame->setMinimumWidth(0);
+				_railFrame->setMaximumWidth(QWIDGETSIZE_MAX);
+				_railFrame->setFixedHeight(52);
+				_railLayout->setDirection(QBoxLayout::LeftToRight);
+				_railLayout->setContentsMargins(14, 6, 14, 6);
+				_railLayout->setAlignment(Qt::AlignVCenter);
+			} else {
+				_outerBox->setDirection(th.railPosition == u"right"_q
+					? QBoxLayout::RightToLeft
+					: QBoxLayout::LeftToRight);
+				_railFrame->setObjectName(th.railPosition == u"right"_q ? u"RightRail"_q : u"LeftRail"_q);
+				_railFrame->setMinimumHeight(0);
+				_railFrame->setMaximumHeight(QWIDGETSIZE_MAX);
+				_railFrame->setFixedWidth(58);
+				_railLayout->setDirection(QBoxLayout::TopToBottom);
+				_railLayout->setContentsMargins(8, 14, 8, 14);
+				_railLayout->setAlignment(Qt::AlignHCenter);
+			}
+			_railFrame->style()->unpolish(_railFrame);
+			_railFrame->style()->polish(_railFrame);
+		}
+		// 2. Dock position: bottom | top (inside _stageWrap)
+		if (_stageWrap && _dockBar && _topHeaderWidget && _stack) {
+			const bool dockTop = (th.dockPosition == u"top"_q);
+			const int targetIdx = dockTop ? 1 : 2;
+			if (_stageWrap->indexOf(_dockBar) != targetIdx) {
+				_stageWrap->removeWidget(_dockBar);
+				_stageWrap->insertWidget(targetIdx, _dockBar);
+			}
+		}
+		// 3. Hero visibility & row density
+		if (_hero) {
+			_hero->setVisible(th.showHeroBanner);
+		}
+		updateHomeVsSearchMode(_searchEdit && !_searchEdit->text().trimmed().isEmpty());
+	}
+
 	void applySkin() {
 		const QColor coverAmb = _hero ? _hero->ambientColor() : QColor();
 		const auto colors = ResolveSkinColors(Current().theme, coverAmb);
+		applyLayoutPositions();
 		setStyleSheet(HubStyleSheet(colors));
+		if (!colors.fontFamily.isEmpty()) {
+			QFont f = font();
+			f.setFamily(colors.fontFamily);
+			setFont(f);
+		}
 		if (_rootCanvas) {
 			_rootCanvas->setSkin(colors);
 			_rootCanvas->setCoverAmbient(coverAmb);
@@ -2901,7 +3317,7 @@ private:
 			const QColor textCol = colors.isLight ? acc.darker(135) : acc.lighter(135);
 			_dockQualityLbl->setStyleSheet(
 				u"font-size: 9.5px; font-weight: 700; color: %1; background: rgba(%2,%3,%4,0.16); "
-				"border: 1px solid rgba(%2,%3,%4,0.28); padding: 0px 7px; border-radius: 9px;"_q
+				"border: 1px solid rgba(%2,%3,%4,0.28); padding: 0px 6px; border-radius: 9px;"_q
 					.arg(textCol.name()).arg(acc.red()).arg(acc.green()).arg(acc.blue()));
 		}
 		if (_trackList) _trackList->viewport()->update();
@@ -2910,6 +3326,7 @@ private:
 		if (_topBarPreview) _topBarPreview->update();
 		syncAppearanceUi();
 		updateSidebarQueueInfo();
+		refreshHomeLikedShelf();
 	}
 
 	void publishExternalPlayback(bool emitSignal) {
@@ -3051,7 +3468,423 @@ private:
 			_dockArtistLbl->setToolTip(rawA);
 		}
 		setPlayIcon(playing);
+		updateDockLikeState();
 		updateSidebarQueueInfo();
+	}
+
+	static QString platformKeyForSource(TrackSource src) {
+		switch (src) {
+		case TrackSource::TelegramProfile: return u"tg"_q;
+		case TrackSource::VkMusic: return u"vk"_q;
+		case TrackSource::SoundCloud: return u"sc"_q;
+		case TrackSource::YandexMusic: return u"ym"_q;
+		case TrackSource::Spotify: return u"spotify"_q;
+		case TrackSource::YouTube: return u"yt"_q;
+		case TrackSource::Audius: return u"audius"_q;
+		case TrackSource::LocalFile: return u"local"_q;
+		case TrackSource::WebLink: return u"itunes"_q;
+		}
+		return u"itunes"_q;
+	}
+
+	static QString platformDisplayName(const QString &key) {
+		if (key == u"tg"_q) return u"Telegram"_q;
+		if (key == u"vk"_q) return u"VK"_q;
+		if (key == u"sc"_q) return u"SoundCloud"_q;
+		if (key == u"ym"_q) return u"Яндекс"_q;
+		if (key == u"spotify"_q) return u"Spotify"_q;
+		if (key == u"yt"_q) return u"YouTube"_q;
+		if (key == u"audius"_q) return u"Audius"_q;
+		if (key == u"local"_q) return u"Локальные"_q;
+		if (key == u"itunes"_q) return u"iTunes"_q;
+		return key.toUpper();
+	}
+
+	static bool isPlatformAllowed(const QStringList &allowed, const QString &key) {
+		if (allowed.isEmpty()) return true;
+		return allowed.contains(key);
+	}
+
+	static QString canonicalProviderToPlatformKey(const QString &provider) {
+		const QString p = provider.toLower();
+		if (p.contains(u"telegram"_q) || p == u"tg"_q) return u"tg"_q;
+		if (p.contains(u"vk"_q)) return u"vk"_q;
+		if (p.contains(u"sound"_q) || p == u"sc"_q) return u"sc"_q;
+		if (p.contains(u"yandex"_q) || p == u"ym"_q) return u"ym"_q;
+		if (p.contains(u"audius"_q)) return u"audius"_q;
+		if (p.contains(u"spotify"_q)) return u"spotify"_q;
+		if (p.contains(u"youtube"_q) || p == u"yt"_q) return u"yt"_q;
+		if (p.contains(u"local"_q)) return u"local"_q;
+		return u"itunes"_q;
+	}
+
+	MusicTrack musicTrackForRow(int r) const {
+		MusicTrack mt;
+		if (r < 0 || r >= int(_rows.size())) return mt;
+		const auto &row = _rows[r];
+		if (row.kind == UnifiedRow::Kind::Liked && row.index >= 0 && row.index < int(Current().likedTracks.size())) {
+			return Current().likedTracks[row.index];
+		}
+		if (row.kind == UnifiedRow::Kind::Telegram && row.index >= 0 && row.index < int(_tgTracks.size())) {
+			const auto &tg = _tgTracks[row.index];
+			mt.id = u"tg_%1"_q.arg(tg.fullId.msg.bare);
+			mt.title = tg.title;
+			mt.artist = tg.artist;
+			mt.durationSec = tg.durationSec;
+			mt.source = TrackSource::TelegramProfile;
+			if (tg.doc) {
+				const QString loc = tg.doc->location().name();
+				if (!loc.isEmpty() && QFileInfo::exists(loc)) mt.localPath = loc;
+			}
+			return mt;
+		}
+		if (row.kind == UnifiedRow::Kind::Vk && row.index >= 0 && row.index < int(Current().vkLibrary.size())) {
+			return Current().vkLibrary[row.index];
+		}
+		if (row.kind == UnifiedRow::Kind::ApiTrack) {
+			const auto &list = (_searchType == u"lyrics"_q && _apiResult.merged.empty()) ? _directLyrics : _apiResult.merged;
+			if (row.index >= 0 && row.index < int(list.size())) {
+				const auto &t = list[row.index];
+				mt.id = t.externalId;
+				mt.providerTrackId = t.externalId;
+				mt.title = t.title;
+				mt.artist = t.artists.join(u", "_q);
+				mt.album = t.album;
+				mt.durationSec = t.durationMs / 1000;
+				mt.coverUrl = t.coverUrl;
+				mt.externalUrl = t.previewUrl;
+				const QString pk = canonicalProviderToPlatformKey(t.provider);
+				if (pk == u"sc"_q) mt.source = TrackSource::SoundCloud;
+				else if (pk == u"ym"_q) mt.source = TrackSource::YandexMusic;
+				else if (pk == u"vk"_q) mt.source = TrackSource::VkMusic;
+				else if (pk == u"tg"_q) mt.source = TrackSource::TelegramProfile;
+				else mt.source = TrackSource::WebLink;
+				return mt;
+			}
+		}
+		if (row.kind == UnifiedRow::Kind::SoundCloud && row.index >= 0 && row.index < int(_scTracks.size())) {
+			return catalogToMusicTrack(_scTracks[row.index]);
+		}
+		if (row.kind == UnifiedRow::Kind::Yandex && row.index >= 0 && row.index < int(_ymTracks.size())) {
+			return catalogToMusicTrack(_ymTracks[row.index]);
+		}
+		if (row.kind == UnifiedRow::Kind::Audius && row.index >= 0 && row.index < int(_audiusTracks.size())) {
+			return catalogToMusicTrack(_audiusTracks[row.index]);
+		}
+		if (row.kind == UnifiedRow::Kind::Catalog && row.index >= 0 && row.index < int(_catalogTracks.size())) {
+			return catalogToMusicTrack(_catalogTracks[row.index]);
+		}
+		if (row.kind == UnifiedRow::Kind::Local && row.index >= 0 && row.index < int(Current().library.size())) {
+			return Current().library[row.index];
+		}
+		return mt;
+	}
+
+	MusicTrack activeTrackAsMusicTrack() const {
+		if (_mode == Mode::LocalEq && !_currentLocalTrack.title.isEmpty()) {
+			return _currentLocalTrack;
+		}
+		if (_mode == Mode::TelegramLive) {
+			const auto cur = ::Media::Player::instance()->current(AudioMsgId::Type::Song);
+			if (const auto doc = cur.audio()) {
+				MusicTrack mt;
+				mt.source = TrackSource::TelegramProfile;
+				mt.id = u"tg_%1"_q.arg(cur.contextId().msg.bare);
+				if (const auto s = doc->song()) {
+					mt.title = s->title.trimmed();
+					mt.artist = s->performer.trimmed();
+				}
+				if (mt.title.isEmpty()) mt.title = doc->filename();
+				if (mt.artist.isEmpty()) mt.artist = u"Telegram Audio"_q;
+				mt.durationSec = int(doc->duration() / 1000);
+				const QString loc = doc->location().name();
+				if (!loc.isEmpty() && QFileInfo::exists(loc)) mt.localPath = loc;
+				return mt;
+			}
+		}
+		if (!_activeCanonical.title.isEmpty()) {
+			MusicTrack mt;
+			mt.id = _activeCanonical.externalId;
+			mt.providerTrackId = _activeCanonical.externalId;
+			mt.title = _activeCanonical.title;
+			mt.artist = _activeCanonical.artists.join(u", "_q);
+			mt.album = _activeCanonical.album;
+			mt.durationSec = _activeCanonical.durationMs / 1000;
+			mt.coverUrl = _activeCanonical.coverUrl;
+			mt.externalUrl = _activeCanonical.previewUrl;
+			mt.source = TrackSource::WebLink;
+			return mt;
+		}
+		return {};
+	}
+
+	void updateDockLikeState() {
+		if (!_dockLikeBtn) return;
+		const auto active = activeTrackAsMusicTrack();
+		const bool liked = !active.title.isEmpty() && IsTrackLiked(active.artist, active.title);
+		_dockLikeBtn->setGlyph(liked ? Glyph::HeartFilled : Glyph::Heart);
+		_dockLikeBtn->setToolTip(liked ? u"Убрать из Любимых (♥)"_q : u"Добавить в Любимые (♥)"_q);
+	}
+
+	void syncPlatformFilterChips() {
+		const auto &sel = Current().searchPlatforms;
+		for (auto *b : _platformFilterChips) {
+			if (!b) continue;
+			const QString key = b->property("platKey").toString();
+			b->setChecked(key.isEmpty() ? sel.isEmpty() : sel.contains(key));
+		}
+	}
+
+	void copyToOfflineLikesCache(const QString &artist, const QString &title, const QString &srcFile) {
+		if (srcFile.isEmpty() || !QFileInfo::exists(srcFile)) return;
+		const QString dir = MusicOfflineLikesDir();
+		QDir().mkpath(dir);
+		const QString keyHash = QString::fromLatin1(
+			QCryptographicHash::hash(TrackLikeKey(artist, title).toUtf8(), QCryptographicHash::Sha1).toHex().left(16));
+		QString ext = QFileInfo(srcFile).suffix().toLower();
+		if (ext.isEmpty()) ext = u"mp3"_q;
+		const QString dest = QDir(dir).filePath(u"like_%1.%2"_q.arg(keyHash, ext));
+		if (QFileInfo(srcFile).canonicalFilePath() != QFileInfo(dest).canonicalFilePath()) {
+			QFile::remove(dest);
+			if (!QFile::copy(srcFile, dest)) return;
+		}
+		SetLikedTrackOfflinePath(artist, title, dest);
+		refreshCombinedList();
+		refreshHomeLikedShelf();
+	}
+
+	void cacheLikedTrackOfflineAsync(const MusicTrack &mt) {
+		if (!Current().cacheLikedTracksOffline || mt.title.isEmpty()) return;
+		if (const auto *existing = FindLikedTrack(mt.artist, mt.title)) {
+			if (!existing->localPath.isEmpty() && QFileInfo::exists(existing->localPath)
+				&& existing->localPath.startsWith(MusicOfflineLikesDir())) {
+				return;
+			}
+		}
+		// 1. Instant copy if we already have a local/cached audio file
+		if (!mt.localPath.isEmpty() && QFileInfo::exists(mt.localPath)) {
+			copyToOfflineLikesCache(mt.artist, mt.title, mt.localPath);
+			return;
+		}
+		const auto weak = QPointer<MusicHubWidget>(this);
+		const QString artist = mt.artist;
+		const QString title = mt.title;
+		// 2. Check Telegram doc cache
+		if (mt.source == TrackSource::TelegramProfile) {
+			const auto cur = ::Media::Player::instance()->current(AudioMsgId::Type::Song);
+			if (const auto doc = cur.audio()) {
+				const QString loc = doc->location().name();
+				if (!loc.isEmpty() && QFileInfo::exists(loc)) {
+					copyToOfflineLikesCache(artist, title, loc);
+					return;
+				}
+			}
+			for (const auto &tg : _tgTracks) {
+				if (TrackLikeKey(tg.artist, tg.title) == TrackLikeKey(artist, title) && tg.doc) {
+					const QString loc = tg.doc->location().name();
+					if (!loc.isEmpty() && QFileInfo::exists(loc)) {
+						copyToOfflineLikesCache(artist, title, loc);
+						return;
+					}
+					const QString dir = MusicOfflineLikesDir();
+					QDir().mkpath(dir);
+					const QString keyHash = QString::fromLatin1(
+						QCryptographicHash::hash(TrackLikeKey(artist, title).toUtf8(), QCryptographicHash::Sha1).toHex().left(16));
+					QString ext = QFileInfo(tg.doc->filename()).suffix().toLower();
+					if (ext.isEmpty()) ext = u"mp3"_q;
+					const QString dest = QDir(dir).filePath(u"like_%1.%2"_q.arg(keyHash, ext));
+					tg.doc->save(Data::FileOriginMessage(tg.fullId), dest);
+					SetLikedTrackOfflinePath(artist, title, dest);
+					return;
+				}
+			}
+		}
+		// 3. Provider direct cache or yt-dlp
+		CatalogTrackRef ct;
+		ct.source = mt.source;
+		ct.id = mt.providerTrackId.isEmpty() ? mt.id : mt.providerTrackId;
+		ct.title = mt.title;
+		ct.artist = mt.artist;
+		ct.durationSec = mt.durationSec;
+		ct.coverUrl = mt.coverUrl;
+		if (mt.source == TrackSource::SoundCloud && !ct.id.isEmpty() && !ServiceToken(u"soundcloud"_q).isEmpty()) {
+			resolveAndCacheSoundCloud(ct, 0, [weak, artist, title](const QString &p) {
+				if (weak) weak->copyToOfflineLikesCache(artist, title, p);
+			});
+			return;
+		}
+		if (mt.source == TrackSource::YandexMusic && !ct.id.isEmpty() && !ServiceToken(u"yandex"_q).isEmpty()) {
+			resolveAndCacheYandex(ct, 0, [weak, artist, title](const QString &p) {
+				if (weak) weak->copyToOfflineLikesCache(artist, title, p);
+			});
+			return;
+		}
+		if (mt.source == TrackSource::Audius && !ct.id.isEmpty()) {
+			resolveAndCacheAudius(ct, 0, [weak, artist, title](const QString &p) {
+				if (weak) weak->copyToOfflineLikesCache(artist, title, p);
+			});
+			return;
+		}
+		if (Current().ytDlpEnabled && !_ytDlpPath.isEmpty()) {
+			CanonicalTrackMeta meta;
+			meta.title = mt.title;
+			if (!mt.artist.isEmpty()) meta.artists << mt.artist;
+			meta.durationMs = mt.durationSec * 1000;
+			resolveAndCacheViaYtDlp(meta, 0, true, [weak, artist, title](const QString &p) {
+				if (weak) weak->copyToOfflineLikesCache(artist, title, p);
+			}, nullptr);
+		}
+	}
+
+	void cacheAllLikedTracksOffline() {
+		int queued = 0;
+		for (const auto &t : Current().likedTracks) {
+			if (t.localPath.isEmpty() || !QFileInfo::exists(t.localPath)) {
+				cacheLikedTrackOfflineAsync(t);
+				++queued;
+				if (queued >= 12) break; // keep background caching polite
+			}
+		}
+		if (queued > 0) {
+			ShowToast(u"⬇ Офлайн-кэширование запущено для %1 лайкнутых треков…"_q.arg(queued));
+		} else {
+			ShowToast(u"✓ Все лайкнутые треки уже закэшированы офлайн!"_q);
+		}
+	}
+
+	void toggleLikeTrack(MusicTrack mt) {
+		if (mt.title.isEmpty()) return;
+		// Check existing offline file before unliking so we can clean up disk space if removed
+		QString oldOffline;
+		if (const auto *ex = FindLikedTrack(mt.artist, mt.title)) {
+			if (ex->localPath.startsWith(MusicOfflineLikesDir())) {
+				oldOffline = ex->localPath;
+			}
+		}
+		const bool nowLiked = ToggleLikeTrack(mt);
+		if (nowLiked) {
+			QStringList arts;
+			if (!mt.artist.isEmpty()) arts << mt.artist;
+			LocalMusicStateDb::Instance().recordCompletion(arts, mt.title);
+			if (Current().cacheLikedTracksOffline) {
+				cacheLikedTrackOfflineAsync(mt);
+				ShowToast(u"♥ Добавлено в Любимые (сохраняем офлайн…): %1"_q.arg(mt.title));
+			} else {
+				ShowToast(u"♥ Добавлено в Любимые: %1"_q.arg(mt.title));
+			}
+		} else {
+			if (!oldOffline.isEmpty() && QFileInfo::exists(oldOffline)) {
+				QFile::remove(oldOffline);
+			}
+			ShowToast(u"Убрано из Любимых: %1"_q.arg(mt.title));
+		}
+		updateDockLikeState();
+		refreshHomeLikedShelf();
+		if (!_activeHomeLikesFilter.isEmpty()) {
+			refreshCombinedList();
+		} else if (_trackList) {
+			_trackList->viewport()->update();
+		}
+	}
+
+	void toggleLikeRow(int r) {
+		const auto mt = musicTrackForRow(r);
+		if (!mt.title.isEmpty()) toggleLikeTrack(mt);
+	}
+
+	void toggleLikeActiveTrack() {
+		auto mt = activeTrackAsMusicTrack();
+		if (mt.title.isEmpty() && _trackList) {
+			mt = musicTrackForRow(_trackList->currentRow());
+		}
+		if (!mt.title.isEmpty()) toggleLikeTrack(mt);
+	}
+
+	void refreshHomeLikedShelf() {
+		if (!_likedShelfLay) return;
+		while (auto *it = _likedShelfLay->takeAt(0)) {
+			if (auto *w = it->widget()) w->deleteLater();
+			delete it;
+		}
+
+		// Count total & per-platform likes
+		const auto &likes = Current().likedTracks;
+		QHash<QString, int> counts;
+		int offlineCount = 0;
+		for (const auto &t : likes) {
+			const QString pk = platformKeyForSource(t.source);
+			counts[pk] = counts.value(pk, 0) + 1;
+			if (!t.localPath.isEmpty() && QFileInfo::exists(t.localPath)) ++offlineCount;
+		}
+
+		auto addShelfPill = [&](const QString &label, const QString &filterKey, const QString &tip) {
+			auto *btn = new QPushButton(label, _homeSection);
+			btn->setObjectName(u"PlatformChip"_q);
+			btn->setCheckable(true);
+			btn->setChecked(_activeHomeLikesFilter == filterKey);
+			btn->setToolTip(tip);
+			connect(btn, &QPushButton::clicked, this, [=, fk = filterKey, lbl = label] {
+				if (_activeHomeLikesFilter == fk) {
+					_activeHomeLikesFilter.clear();
+					_activeHomeFilterLabel.clear();
+				} else {
+					_activeHomeLikesFilter = fk;
+					_activeHomeFilterLabel = lbl;
+				}
+				updateHomeVsSearchMode(false);
+				refreshHomeLikedShelf();
+				refreshCombinedList();
+			});
+			_likedShelfLay->addWidget(btn);
+		};
+
+		addShelfPill(
+			u"♥ Все лайки (%1)"_q.arg(likes.size()),
+			u"all"_q,
+			u"Все лайкнутые треки со всех площадок"_q);
+
+		const std::vector<QString> order = { u"sc"_q, u"vk"_q, u"ym"_q, u"tg"_q, u"spotify"_q, u"yt"_q, u"itunes"_q, u"audius"_q, u"local"_q };
+		for (const auto &pk : order) {
+			const int cnt = counts.value(pk, 0);
+			if (cnt > 0) {
+				addShelfPill(
+					u"♥ %1 (%2)"_q.arg(platformDisplayName(pk)).arg(cnt),
+					pk,
+					u"Плейлист лайкнутых треков площадки %1"_q.arg(platformDisplayName(pk)));
+			}
+		}
+
+		if (!Current().vkLibrary.empty()) {
+			addShelfPill(
+				u"VK Библиотека (%1)"_q.arg(Current().vkLibrary.size()),
+				u"vk_lib"_q,
+				u"Перенесённые треки из твоего аккаунта VK Музыки"_q);
+		}
+
+		_likedShelfLay->addStretch(1);
+
+		auto *offBtn = new QPushButton(
+			Current().cacheLikedTracksOffline
+				? (offlineCount > 0 ? u"⬇ Офлайн: ВКЛ (%1)"_q.arg(offlineCount) : u"⬇ Офлайн: ВКЛ"_q)
+				: u"Офлайн-кэш: ВЫКЛ"_q,
+			_homeSection);
+		offBtn->setObjectName(u"PlatformChip"_q);
+		offBtn->setCheckable(true);
+		offBtn->setChecked(Current().cacheLikedTracksOffline);
+		offBtn->setToolTip(u"Автоматически сохранять лайкнутые треки на диск, чтобы слушать без интернета"_q);
+		connect(offBtn, &QPushButton::clicked, this, [=](bool on) {
+			Current().cacheLikedTracksOffline = on;
+			Save();
+			refreshHomeLikedShelf();
+			if (on && !Current().likedTracks.empty()) {
+				cacheAllLikedTracksOffline();
+			} else {
+				ShowToast(on
+					? u"⬇ Офлайн-кэширование лайков включено!"_q
+					: u"Офлайн-кэширование лайков выключено."_q);
+			}
+		});
+		_likedShelfLay->addWidget(offBtn);
 	}
 
 	void setDockCover(const QImage &img) {
@@ -3190,8 +4023,40 @@ private:
 				ShowToast(u"Язык волны: "_q + l);
 			});
 		}
+		auto *platMenu = menu.addMenu(Current().wavePlatforms.isEmpty()
+			? u"Площадки радио/волны (Все)"_q
+			: u"Площадки радио/волны (%1)"_q.arg(Current().wavePlatforms.join(u", "_q).toUpper()));
+		auto *allPlatAct = platMenu->addAction(u"Все площадки"_q);
+		allPlatAct->setCheckable(true);
+		allPlatAct->setChecked(Current().wavePlatforms.isEmpty());
+		connect(allPlatAct, &QAction::triggered, this, [=] {
+			Current().wavePlatforms.clear();
+			Save();
+			ShowToast(u"Радио и Волна: все площадки"_q);
+		});
+		platMenu->addSeparator();
+		const std::vector<std::pair<QString, QString>> wavePlats = {
+			{ u"sc"_q, u"SoundCloud"_q },
+			{ u"vk"_q, u"VK Музыка"_q },
+			{ u"ym"_q, u"Яндекс Музыка"_q },
+			{ u"tg"_q, u"Telegram"_q },
+			{ u"local"_q, u"Локальные файлы"_q },
+		};
+		for (const auto &[pid, plbl] : wavePlats) {
+			auto *a = platMenu->addAction(plbl);
+			a->setCheckable(true);
+			a->setChecked(Current().wavePlatforms.contains(pid));
+			connect(a, &QAction::triggered, this, [=, key = pid] {
+				if (Current().wavePlatforms.contains(key)) Current().wavePlatforms.removeAll(key);
+				else Current().wavePlatforms.append(key);
+				Save();
+				ShowToast(Current().wavePlatforms.isEmpty()
+					? u"Радио и Волна: все площадки"_q
+					: u"Площадки радио: "_q + Current().wavePlatforms.join(u", "_q).toUpper());
+			});
+		}
 		menu.addSeparator();
-		auto *skinMenu = menu.addMenu(u"Тема плеера"_q);
+		auto *skinMenu = menu.addMenu(u"Тема плеера (10 стилей)"_q);
 		struct ThemeEntry { QString id; QString label; };
 		const std::vector<ThemeEntry> themes = {
 			{ u"obsidian_dot"_q, u"Obsidian Dot (Nothing OLED)"_q },
@@ -3199,6 +4064,10 @@ private:
 			{ u"vinyl_studio"_q, u"Vinyl Studio (Винил 33⅓ RPM)"_q },
 			{ u"cyber_synth"_q, u"Cyber Synth (3D Неон · CRT)"_q },
 			{ u"aurora_mist"_q, u"Aurora Mist (Сфера · Боке)"_q },
+			{ u"midnight_velvet"_q, u"Midnight Velvet (Бархат · Золото)"_q },
+			{ u"nordic_frost"_q, u"Nordic Frost (Скандинавский лёд)"_q },
+			{ u"monolith_pro"_q, u"Monolith Pro (Мастеринг VU)"_q },
+			{ u"solaris_sunset"_q, u"Solaris Sunset (Закат · Шёлк)"_q },
 			{ u"paper_minimal"_q, u"Paper Minimal (Светлая)"_q },
 		};
 		for (const auto &th : themes) {
@@ -3214,7 +4083,7 @@ private:
 			});
 		}
 		skinMenu->addSeparator();
-		skinMenu->addAction(u"✦  Кастомизация, цвета и верхняя панель…"_q, this, [=] {
+		skinMenu->addAction(u"✦  Кастомизация, шрифты, макет и верхняя панель…"_q, this, [=] {
 			switchTab(3);
 		});
 		if (anchor) {
@@ -3230,8 +4099,14 @@ private:
 		const int r = idx.row();
 		if (r < 0 || r >= int(_rows.size())) return;
 
+		const auto mt = musicTrackForRow(r);
+		const bool liked = !mt.title.isEmpty() && IsTrackLiked(mt.artist, mt.title);
+
 		QMenu menu(this);
 		menu.addAction(u"▶  Воспроизвести"_q, this, [=] { playSelectedRow(); });
+		menu.addAction(liked ? u"💔  Убрать из Любимых"_q : u"♥  Добавить в Любимые"_q, this, [=] {
+			toggleLikeRow(r);
+		});
 		menu.addAction(u"+  Добавить в очередь"_q, this, [=] { enqueueSelectedRowManual(); });
 		menu.addAction(u"📻  Радио по треку"_q, this, [=] { startTrackRadioFromSelected(); });
 		menu.addSeparator();
@@ -3240,9 +4115,18 @@ private:
 		menu.addSeparator();
 		menu.addAction(u"+  В плейлист…"_q, this, [=] { addSelectedRowToPlaylist(); });
 		menu.addAction(u"⬇  Сохранить на диск"_q, this, [=] { downloadSelectedRow(); });
-		menu.addAction(u"★  Закрепить в профиль"_q, this, [=] { pinSelectedRowToProfile(); });
+		menu.addAction(u"★  Переслать в Избранное"_q, this, [=] { sendSelectedRowToSaved(); });
+		if (_rows[r].kind == UnifiedRow::Kind::Telegram && _rows[r].index >= 0 && _rows[r].index < int(_tgTracks.size())) {
+			menu.addAction(u"📌  Закрепить в профиль Telegram"_q, this, [=] {
+				const auto &tg = _tgTracks[_rows[r].index];
+				if (tg.doc) {
+					tg.doc->session().data().savedMusic().save(tg.doc, Data::FileOriginMessage(tg.fullId));
+					ShowToast(u"📌 Трек Telegram закреплён в профиле!"_q);
+				}
+			});
+		}
 		menu.addSeparator();
-		menu.addAction(u"👎  Дизлайк артиста"_q, this, [=] { dislikeCurrentTrack(); });
+		menu.addAction(u"👎  Дизлайк артиста"_q, this, [=] { dislikeRowOrCurrent(r); });
 		if (_rows[r].kind == UnifiedRow::Kind::Local && _rows[r].index >= 0) {
 			menu.addAction(u"🗑  Убрать из библиотеки"_q, this, [=] {
 				if (_rows[r].index < int(Current().library.size())) {
@@ -3267,9 +4151,17 @@ private:
 		if (_homeSection) _homeSection->setVisible(!searching);
 		if (_searchHeaderRow) _searchHeaderRow->setVisible(searching);
 		if (_recentTitleLbl) {
-			_recentTitleLbl->setText(searching ? u"Результаты поиска"_q : u"Недавнее  ›"_q);
+			if (searching) {
+				_recentTitleLbl->setText(u"Результаты поиска"_q);
+			} else if (!_activeHomeFilterLabel.isEmpty()) {
+				_recentTitleLbl->setText(_activeHomeFilterLabel);
+			} else {
+				_recentTitleLbl->setText(u"Недавнее  ›"_q);
+			}
 		}
 		if (_trackList && _trackDelegate) {
+			const auto &dens = Current().theme.rowDensity;
+			const int rowH = (dens == u"compact"_q) ? 46 : (dens == u"cozy"_q ? 66 : 56);
 			const bool useGrid = !searching || (_searchType == u"all"_q || _searchType == u"tracks"_q);
 			if (useGrid) {
 				_trackList->setViewMode(QListView::IconMode);
@@ -3278,8 +4170,8 @@ private:
 				_trackList->setResizeMode(QListView::Adjust);
 				_trackList->setMovement(QListView::Static);
 				_trackList->setSpacing(4);
-				_trackList->setGridSize(QSize(420, 60));
-				_trackDelegate->setGridCellSize(QSize(412, 56));
+				_trackList->setGridSize(QSize(420, rowH + 4));
+				_trackDelegate->setGridCellSize(QSize(412, rowH));
 			} else {
 				_trackList->setViewMode(QListView::ListMode);
 				_trackList->setFlow(QListView::TopToBottom);
@@ -3336,6 +4228,13 @@ private:
 			_vibeCards.push_back(c);
 		}
 		hl->addLayout(cardsRow);
+
+		// --- PER-PLATFORM LIKED / FAVORITES PLAYLISTS SHELF (Dynamic!) ---
+		auto *likedBar = new QWidget(_homeSection);
+		_likedShelfLay = new QHBoxLayout(likedBar);
+		_likedShelfLay->setContentsMargins(0, 2, 0, 0);
+		_likedShelfLay->setSpacing(6);
+		hl->addWidget(likedBar);
 		lay->addWidget(_homeSection);
 
 		// --- SEARCH FILTERS BAR (Visible only when user types a search query!) ---
@@ -3343,7 +4242,7 @@ private:
 		_searchHeaderRow->setVisible(false);
 		auto *shl = new QVBoxLayout(_searchHeaderRow);
 		shl->setContentsMargins(0, 0, 0, 0);
-		shl->setSpacing(8);
+		shl->setSpacing(6);
 
 		auto *typeRow = new QHBoxLayout();
 		typeRow->setSpacing(6);
@@ -3377,6 +4276,46 @@ private:
 		connect(_explicitPreviewBtn, &QPushButton::clicked, this, [=] { playExplicitPreviewOnly(); });
 		typeRow->addWidget(_explicitPreviewBtn);
 		shl->addLayout(typeRow);
+
+		// Multi-select Platform Filter Row (choose 1 or ANY combination of platforms!)
+		auto *platRow = new QHBoxLayout();
+		platRow->setSpacing(5);
+		auto *pLbl = new QLabel(u"Площадки:"_q, _searchHeaderRow);
+		pLbl->setObjectName(u"Muted"_q);
+		platRow->addWidget(pLbl);
+		const std::vector<std::pair<QString, QString>> searchPlats = {
+			{ u"Все"_q, QString() },
+			{ u"Telegram"_q, u"tg"_q },
+			{ u"VK"_q, u"vk"_q },
+			{ u"SoundCloud"_q, u"sc"_q },
+			{ u"Яндекс"_q, u"ym"_q },
+			{ u"iTunes / Deezer"_q, u"itunes"_q },
+			{ u"Audius"_q, u"audius"_q },
+			{ u"Локальные"_q, u"local"_q },
+		};
+		_platformFilterChips.clear();
+		for (const auto &[plLbl, plKey] : searchPlats) {
+			auto *pb = new QPushButton(plLbl, _searchHeaderRow);
+			pb->setObjectName(u"PlatformChip"_q);
+			pb->setCheckable(true);
+			pb->setProperty("platKey", plKey);
+			connect(pb, &QPushButton::clicked, this, [=, key = plKey] {
+				if (key.isEmpty()) {
+					Current().searchPlatforms.clear();
+				} else {
+					if (Current().searchPlatforms.contains(key)) Current().searchPlatforms.removeAll(key);
+					else Current().searchPlatforms.append(key);
+				}
+				Save();
+				syncPlatformFilterChips();
+				refreshCombinedList();
+			});
+			platRow->addWidget(pb);
+			_platformFilterChips.push_back(pb);
+		}
+		platRow->addStretch(1);
+		shl->addLayout(platRow);
+		syncPlatformFilterChips();
 
 		// TopResult Card
 		_topResultFrame = new QFrame(_searchHeaderRow);
@@ -3456,7 +4395,7 @@ private:
 		connect(_trackList, &QListWidget::customContextMenuRequested, this, [=](const QPoint &pos) {
 			showTrackContextMenu(pos);
 		});
-		new LeftClickPlayFilter(_trackList, [=] { playSelectedRow(); });
+		new LeftClickPlayFilter(_trackList, [=] { playSelectedRow(); }, [=](int row) { toggleLikeRow(row); });
 		lay->addWidget(_trackList, 1);
 
 		updateHomeVsSearchMode(false);
@@ -3522,6 +4461,10 @@ private:
 		new LeftClickPlayFilter(_artistTracksList, [=] {
 			const int r = _artistTracksList->currentRow();
 			if (r >= 0 && r < int(_artistTopTracks.size())) {
+				_waveActive = false;
+				_waveManager = WaveQueueManager{};
+				_playbackOrigin = PlaybackOrigin::Artist;
+				_lastArtistRow = r;
 				playCatalogTrackSmart(_artistTopTracks[r]);
 			}
 		});
@@ -3532,7 +4475,13 @@ private:
 		pBtn->setObjectName(u"AccentBtn"_q);
 		connect(pBtn, &QPushButton::clicked, this, [=] {
 			const int r = _artistTracksList->currentRow();
-			if (r >= 0 && r < int(_artistTopTracks.size())) playCatalogTrackSmart(_artistTopTracks[r]);
+			if (r >= 0 && r < int(_artistTopTracks.size())) {
+				_waveActive = false;
+				_waveManager = WaveQueueManager{};
+				_playbackOrigin = PlaybackOrigin::Artist;
+				_lastArtistRow = r;
+				playCatalogTrackSmart(_artistTopTracks[r]);
+			}
 		});
 		auto *dlBtn = new QPushButton(u"⬇ Download"_q, page);
 		connect(dlBtn, &QPushButton::clicked, this, [=] {
@@ -3720,26 +4669,30 @@ private:
 		lay->addWidget(hdrTitle);
 		lay->addWidget(hdrSub);
 
-		// --- 1. 6 ARCHITECTURALLY DISTINCT THEMES (3x2 VISUAL PREVIEW GRID) ---
+		// --- 1. 10 ARCHITECTURALLY DISTINCT THEMES (2x5 VISUAL PREVIEW GRID) ---
 		auto *themesCard = new QFrame(page);
 		themesCard->setObjectName(u"Card"_q);
 		auto *tcl = new QVBoxLayout(themesCard);
 		tcl->setContentsMargins(14, 12, 14, 14);
 		tcl->setSpacing(10);
-		auto *tLbl = new QLabel(u"Архитектура темы"_q, themesCard);
+		auto *tLbl = new QLabel(u"Архитектура темы (10 пресетов)"_q, themesCard);
 		tLbl->setStyleSheet(u"font-size: 13px; font-weight: 700;"_q);
 		tcl->addWidget(tLbl);
 
 		auto *grid = new QGridLayout();
-		grid->setSpacing(10);
+		grid->setSpacing(8);
 		struct ThemeCardSpec { QString id; QString name; QString desc; };
 		const std::vector<ThemeCardSpec> specs = {
-			{ u"obsidian_dot"_q, u"Obsidian Dot"_q, u"OLED · Dot-Matrix · LED мозаика"_q },
-			{ u"liquid_glass"_q, u"Liquid Glass"_q, u"Стекло · Аврора · Шёлковые волны"_q },
-			{ u"vinyl_studio"_q, u"Vinyl Studio"_q, u"Студия · Винил 33⅓ · Конверты"_q },
-			{ u"cyber_synth"_q, u"Cyber Synth"_q, u"3D сетка · CRT · Неон-спектр"_q },
-			{ u"aurora_mist"_q, u"Aurora Mist"_q, u"Мягкая дымка · Боке · Сфера"_q },
-			{ u"paper_minimal"_q, u"Paper Minimal"_q, u"Светлая · Сетка · Пульс-кольцо"_q },
+			{ u"obsidian_dot"_q, u"Obsidian Dot"_q, u"OLED · Dot-Matrix · LED"_q },
+			{ u"liquid_glass"_q, u"Liquid Glass"_q, u"Стекло · Аврора · Волны"_q },
+			{ u"vinyl_studio"_q, u"Vinyl Studio"_q, u"Студия · Винил 33⅓ RPM"_q },
+			{ u"cyber_synth"_q, u"Cyber Synth"_q, u"3D сетка · CRT · Неон"_q },
+			{ u"aurora_mist"_q, u"Aurora Mist"_q, u"Дымка · Боке · Сфера"_q },
+			{ u"midnight_velvet"_q, u"Midnight Velvet"_q, u"Бархат · Золото · Винил"_q },
+			{ u"nordic_frost"_q, u"Nordic Frost"_q, u"Скандинавский лёд · Блик"_q },
+			{ u"monolith_pro"_q, u"Monolith Pro"_q, u"Карбон · Мастеринг VU"_q },
+			{ u"solaris_sunset"_q, u"Solaris Sunset"_q, u"Закат · Коралл · Шёлк"_q },
+			{ u"paper_minimal"_q, u"Paper Minimal"_q, u"Светлая · Сетка · Пульс"_q },
 		};
 		auto *themeGroup = new QButtonGroup(themesCard);
 		themeGroup->setExclusive(true);
@@ -3754,11 +4707,136 @@ private:
 				applySkin();
 				NotifyThemeSettingsChanged();
 			});
-			grid->addWidget(card, i / 3, i % 3);
+			grid->addWidget(card, i / 5, i % 5);
 			_themeCards.push_back(card);
 		}
 		tcl->addLayout(grid);
 		lay->addWidget(themesCard);
+
+		// --- 1B. LAYOUT POSITIONS, TYPOGRAPHY & FONTS (Deep element customization!) ---
+		auto *layoutCard = new QFrame(page);
+		layoutCard->setObjectName(u"Card"_q);
+		auto *lcl = new QVBoxLayout(layoutCard);
+		lcl->setContentsMargins(14, 12, 14, 14);
+		lcl->setSpacing(9);
+		auto *lTitle = new QLabel(u"Макет, расположение элементов и шрифты"_q, layoutCard);
+		lTitle->setStyleSheet(u"font-size: 13px; font-weight: 700;"_q);
+		lcl->addWidget(lTitle);
+
+		auto *posRow1 = new QHBoxLayout();
+		posRow1->setSpacing(10);
+		posRow1->addWidget(new QLabel(u"Навигация:"_q, layoutCard));
+		_railPosCombo = new QComboBox(layoutCard);
+		_railPosCombo->addItem(u"Слева (вертикально)"_q, u"left"_q);
+		_railPosCombo->addItem(u"Справа (вертикально)"_q, u"right"_q);
+		_railPosCombo->addItem(u"Сверху (компактно)"_q, u"top"_q);
+		connect(_railPosCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=](int idx) {
+			if (_updating || idx < 0) return;
+			Current().theme.railPosition = _railPosCombo->itemData(idx).toString();
+			Save(); applySkin();
+		});
+		posRow1->addWidget(_railPosCombo);
+
+		posRow1->addWidget(new QLabel(u"Плеер (док):"_q, layoutCard));
+		_dockPosCombo = new QComboBox(layoutCard);
+		_dockPosCombo->addItem(u"Снизу"_q, u"bottom"_q);
+		_dockPosCombo->addItem(u"Сверху"_q, u"top"_q);
+		connect(_dockPosCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=](int idx) {
+			if (_updating || idx < 0) return;
+			Current().theme.dockPosition = _dockPosCombo->itemData(idx).toString();
+			Save(); applySkin();
+		});
+		posRow1->addWidget(_dockPosCombo);
+
+		posRow1->addWidget(new QLabel(u"Стиль дока:"_q, layoutCard));
+		_dockStyleCombo = new QComboBox(layoutCard);
+		_dockStyleCombo->addItem(u"Стекло (Glass)"_q, u"glass"_q);
+		_dockStyleCombo->addItem(u"Монолит (Плоский)"_q, u"monolith"_q);
+		_dockStyleCombo->addItem(u"Плавающая капсула"_q, u"floating"_q);
+		connect(_dockStyleCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=](int idx) {
+			if (_updating || idx < 0) return;
+			Current().theme.dockStyle = _dockStyleCombo->itemData(idx).toString();
+			Save(); applySkin();
+		});
+		posRow1->addWidget(_dockStyleCombo);
+		posRow1->addStretch(1);
+		lcl->addLayout(posRow1);
+
+		auto *posRow2 = new QHBoxLayout();
+		posRow2->setSpacing(10);
+		posRow2->addWidget(new QLabel(u"Плотность списка:"_q, layoutCard));
+		_rowDensityCombo = new QComboBox(layoutCard);
+		_rowDensityCombo->addItem(u"Компактная"_q, u"compact"_q);
+		_rowDensityCombo->addItem(u"Обычная"_q, u"normal"_q);
+		_rowDensityCombo->addItem(u"Просторная"_q, u"cozy"_q);
+		connect(_rowDensityCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=](int idx) {
+			if (_updating || idx < 0) return;
+			Current().theme.rowDensity = _rowDensityCombo->itemData(idx).toString();
+			Save(); applySkin();
+		});
+		posRow2->addWidget(_rowDensityCombo);
+
+		posRow2->addWidget(new QLabel(u"Анимации:"_q, layoutCard));
+		_animSpeedCombo = new QComboBox(layoutCard);
+		_animSpeedCombo->addItem(u"Обычные"_q, u"normal"_q);
+		_animSpeedCombo->addItem(u"Плавные (Cinema)"_q, u"calm"_q);
+		_animSpeedCombo->addItem(u"Энергичные"_q, u"energetic"_q);
+		_animSpeedCombo->addItem(u"Выкл (экономия)"_q, u"off"_q);
+		connect(_animSpeedCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=](int idx) {
+			if (_updating || idx < 0) return;
+			Current().theme.animSpeed = _animSpeedCombo->itemData(idx).toString();
+			Save(); applySkin(); NotifyThemeSettingsChanged();
+		});
+		posRow2->addWidget(_animSpeedCombo);
+
+		_chkShowHero = new QCheckBox(u"Показывать Hero-баннер"_q, layoutCard);
+		connect(_chkShowHero, &QCheckBox::toggled, this, [=](bool on) {
+			if (_updating) return;
+			Current().theme.showHeroBanner = on;
+			Save(); applySkin();
+		});
+		posRow2->addWidget(_chkShowHero);
+		posRow2->addStretch(1);
+		lcl->addLayout(posRow2);
+
+		auto *fontRow = new QHBoxLayout();
+		fontRow->setSpacing(8);
+		fontRow->addWidget(new QLabel(u"Шрифт:"_q, layoutCard));
+		_fontFamilyCombo = new QFontComboBox(layoutCard);
+		_fontFamilyCombo->setMinimumWidth(180);
+		connect(_fontFamilyCombo, &QFontComboBox::currentFontChanged, this, [=](const QFont &f) {
+			if (_updating) return;
+			Current().theme.fontFamily = f.family();
+			Save(); applySkin();
+		});
+		fontRow->addWidget(_fontFamilyCombo);
+
+		auto *defFontBtn = new QPushButton(u"Системный"_q, layoutCard);
+		defFontBtn->setObjectName(u"GlassPill"_q);
+		connect(defFontBtn, &QPushButton::clicked, this, [=] {
+			Current().theme.fontFamily.clear();
+			Save(); applySkin();
+		});
+		fontRow->addWidget(defFontBtn);
+
+		fontRow->addWidget(new QLabel(u"Масштаб:"_q, layoutCard));
+		_slFontScale = new QSlider(Qt::Horizontal, layoutCard);
+		_slFontScale->setRange(85, 120);
+		_slFontScale->setFixedWidth(120);
+		_lblFontScale = new QLabel(u"100%"_q, layoutCard);
+		_lblFontScale->setObjectName(u"Muted"_q);
+		_lblFontScale->setFixedWidth(38);
+		connect(_slFontScale, &QSlider::valueChanged, this, [=](int v) {
+			if (_updating) return;
+			Current().theme.fontScalePct = v;
+			if (_lblFontScale) _lblFontScale->setText(u"%1%"_q.arg(v));
+			Save(); applySkin();
+		});
+		fontRow->addWidget(_slFontScale);
+		fontRow->addWidget(_lblFontScale);
+		fontRow->addStretch(1);
+		lcl->addLayout(fontRow);
+		lay->addWidget(layoutCard);
 
 		// --- 2. OPTIONAL XOGRAM THEME SYNC + COLOR PALETTE ---
 		auto *colorCard = new QFrame(page);
@@ -3877,6 +4955,26 @@ private:
 
 		_topBarPreview = new TopBarPreviewWidget(barCard);
 		bcl->addWidget(_topBarPreview);
+		auto *barOpRow = new QHBoxLayout();
+		barOpRow->setSpacing(10);
+		auto *barOpLbl = new QLabel(u"Яркость визуализации дорожки:"_q, barCard);
+		_slTopBarOpacity = new QSlider(Qt::Horizontal, barCard);
+		_slTopBarOpacity->setRange(20, 100);
+		_lblTopBarOpacity = new QLabel(u"85%"_q, barCard);
+		_lblTopBarOpacity->setObjectName(u"Muted"_q);
+		_lblTopBarOpacity->setFixedWidth(40);
+		connect(_slTopBarOpacity, &QSlider::valueChanged, this, [=](int v) {
+			if (_updating) return;
+			Current().theme.topBarVizOpacity = v;
+			if (_lblTopBarOpacity) _lblTopBarOpacity->setText(u"%1%"_q.arg(v));
+			Save();
+			if (_topBarPreview) _topBarPreview->update();
+			NotifyThemeSettingsChanged();
+		});
+		barOpRow->addWidget(barOpLbl);
+		barOpRow->addWidget(_slTopBarOpacity, 1);
+		barOpRow->addWidget(_lblTopBarOpacity);
+		bcl->addLayout(barOpRow);
 		auto *barHint = new QLabel(u"Когда сворачиваешь xogram Music, треки из SoundCloud / VK / Яндекса / Волны управляются прямо с этой верхней полоски Telegram."_q, barCard);
 		barHint->setObjectName(u"Muted"_q);
 		barHint->setWordWrap(true);
@@ -3900,6 +4998,7 @@ private:
 		_heroEffectCombo->addItem(u"Сцена: Вращающийся винил"_q, u"vinyl"_q);
 		_heroEffectCombo->addItem(u"Сцена: Шёлковая аврора"_q, u"aurora"_q);
 		_heroEffectCombo->addItem(u"Сцена: 3D Кибер-спектр"_q, u"cyber_bars"_q);
+		_heroEffectCombo->addItem(u"Сцена: Мастеринг VU (L/R)"_q, u"vu_master"_q);
 		_heroEffectCombo->addItem(u"Сцена: Круговой пульсар"_q, u"circular"_q);
 		connect(_heroEffectCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=](int idx) {
 			if (_updating || idx < 0) return;
@@ -4024,6 +5123,38 @@ private:
 		if (_chkAmbientParticles) _chkAmbientParticles->setChecked(th.ambientParticles);
 		if (_chkBeatPulse) _chkBeatPulse->setChecked(th.beatPulse);
 		if (_chkHoverShimmer) _chkHoverShimmer->setChecked(th.hoverShimmer);
+		if (_railPosCombo) {
+			const int idx = _railPosCombo->findData(th.railPosition);
+			if (idx >= 0) _railPosCombo->setCurrentIndex(idx);
+		}
+		if (_dockPosCombo) {
+			const int idx = _dockPosCombo->findData(th.dockPosition);
+			if (idx >= 0) _dockPosCombo->setCurrentIndex(idx);
+		}
+		if (_dockStyleCombo) {
+			const int idx = _dockStyleCombo->findData(th.dockStyle);
+			if (idx >= 0) _dockStyleCombo->setCurrentIndex(idx);
+		}
+		if (_rowDensityCombo) {
+			const int idx = _rowDensityCombo->findData(th.rowDensity);
+			if (idx >= 0) _rowDensityCombo->setCurrentIndex(idx);
+		}
+		if (_animSpeedCombo) {
+			const int idx = _animSpeedCombo->findData(th.animSpeed);
+			if (idx >= 0) _animSpeedCombo->setCurrentIndex(idx);
+		}
+		if (_chkShowHero) _chkShowHero->setChecked(th.showHeroBanner);
+		if (_fontFamilyCombo && !th.fontFamily.isEmpty()) {
+			_fontFamilyCombo->setCurrentFont(QFont(th.fontFamily));
+		}
+		if (_slFontScale) {
+			_slFontScale->setValue(th.fontScalePct);
+			if (_lblFontScale) _lblFontScale->setText(u"%1%"_q.arg(th.fontScalePct));
+		}
+		if (_slTopBarOpacity) {
+			_slTopBarOpacity->setValue(th.topBarVizOpacity);
+			if (_lblTopBarOpacity) _lblTopBarOpacity->setText(u"%1%"_q.arg(th.topBarVizOpacity));
+		}
 		_updating = prevUpd;
 	}
 
@@ -4210,14 +5341,17 @@ private:
 		{
 			auto *qCard = new QFrame(_servicesHost);
 			qCard->setObjectName(u"Card"_q);
-			auto *ql = new QHBoxLayout(qCard);
-			ql->setContentsMargins(12, 10, 12, 10);
+			auto *qOuter = new QVBoxLayout(qCard);
+			qOuter->setContentsMargins(12, 10, 12, 10);
+			qOuter->setSpacing(7);
+
+			auto *ql = new QHBoxLayout();
 			ql->setSpacing(10);
 
 			auto *qualInfo = new QVBoxLayout();
 			qualInfo->setSpacing(3);
-			auto *qNm = new QLabel(u"Качество звука и ускоритель yt-dlp"_q, qCard);
-			qNm->setStyleSheet(u"font-size: 13px; font-weight: 700; color: #ffffff;"_q);
+			auto *qNm = new QLabel(u"Качество звука, офлайн-лайки и yt-dlp"_q, qCard);
+			qNm->setStyleSheet(u"font-size: 13px; font-weight: 700;"_q);
 			const bool hasYt = !_ytDlpPath.isEmpty();
 			auto *qSub = new QLabel(
 				hasYt
@@ -4247,6 +5381,28 @@ private:
 				Save();
 			});
 			ql->addWidget(qCombo);
+			qOuter->addLayout(ql);
+
+			auto *offRow = new QHBoxLayout();
+			offRow->setSpacing(8);
+			auto *offChk = new QCheckBox(u"Кэшировать лайкнутые треки на диск (слушать без интернета)"_q, qCard);
+			offChk->setChecked(Current().cacheLikedTracksOffline);
+			connect(offChk, &QCheckBox::toggled, this, [=](bool on) {
+				Current().cacheLikedTracksOffline = on;
+				Save();
+				refreshHomeLikedShelf();
+			});
+			offRow->addWidget(offChk, 1);
+			auto *cacheNowBtn = new QPushButton(u"⬇ Скачать все лайки (%1)"_q.arg(Current().likedTracks.size()), qCard);
+			connect(cacheNowBtn, &QPushButton::clicked, this, [=] {
+				Current().cacheLikedTracksOffline = true;
+				Save();
+				cacheAllLikedTracksOffline();
+				rebuildServicesUi();
+				refreshHomeLikedShelf();
+			});
+			offRow->addWidget(cacheNowBtn);
+			qOuter->addLayout(offRow);
 			_servicesLay->addWidget(qCard);
 		}
 
@@ -4339,7 +5495,7 @@ private:
 				auto *webSyncBtn = new QPushButton(u"Войти и перенести"_q, card);
 				webSyncBtn->setObjectName(u"AccentBtn"_q);
 				connect(webSyncBtn, &QPushButton::clicked, this, [=, sid = svc.id] {
-					if (sid == u"yandex"_q) openPlatformAccountSync(u"yandex"_q, u"https://music.yandex.ru/users/me/playlists"_q, u"Яндекс Музыка"_q);
+					if (sid == u"yandex"_q) openPlatformAccountSync(u"yandex"_q, u"https://music.yandex.ru/collection"_q, u"Яндекс Музыка"_q);
 					else if (sid == u"spotify"_q) openPlatformAccountSync(u"spotify"_q, u"https://open.spotify.com/collection/tracks"_q, u"Spotify"_q);
 					else if (sid == u"soundcloud"_q) openPlatformAccountSync(u"soundcloud"_q, u"https://soundcloud.com/you/likes"_q, u"SoundCloud"_q);
 					else openPlatformAccountSync(u"youtube"_q, u"https://music.youtube.com/library"_q, u"YouTube Music"_q);
@@ -4403,10 +5559,75 @@ private:
 		if (!ok) return;
 		const int idx = opts.indexOf(pick);
 		if (idx == 0) openPlatformAccountSync(u"vk"_q, u"https://vk.com/audios"_q, u"VK Музыка"_q);
-		else if (idx == 1) openPlatformAccountSync(u"yandex"_q, u"https://music.yandex.ru/users/me/playlists"_q, u"Яндекс Музыка"_q);
+		else if (idx == 1) openPlatformAccountSync(u"yandex"_q, u"https://music.yandex.ru/collection"_q, u"Яндекс Музыка"_q);
 		else if (idx == 2) openPlatformAccountSync(u"spotify"_q, u"https://open.spotify.com/collection/tracks"_q, u"Spotify"_q);
 		else if (idx == 3) openPlatformAccountSync(u"soundcloud"_q, u"https://soundcloud.com/you/likes"_q, u"SoundCloud"_q);
 		else if (idx == 4) openPlatformAccountSync(u"youtube"_q, u"https://music.youtube.com/library"_q, u"YouTube Music"_q);
+	}
+
+	// Auto-resolve SoundCloud's public web frontend client_id (zero secret spoofing — public JS asset key)
+	void ensureSoundCloudClientId(Fn<void(const QString &cid)> onDone) {
+		const QString existing = ServiceToken(u"soundcloud"_q);
+		if (!existing.isEmpty()) {
+			if (onDone) onDone(existing);
+			return;
+		}
+		ShowToast(u"Получаем публичный SoundCloud client_id…"_q);
+		const auto weak = QPointer<MusicHubWidget>(this);
+		auto *mgr = (_proxyMgr && _proxyMgr->mode() == u"always"_q && _proxyMgr->hasWorkingProxy()) ? _proxyNet : _net;
+		auto *homeRep = mgr->get(makeSoundCloudRequest(QUrl(u"https://soundcloud.com/"_q)));
+		connect(homeRep, &QNetworkReply::finished, this, [=] {
+			homeRep->deleteLater();
+			if (!weak) return;
+			if (homeRep->error() != QNetworkReply::NoError) {
+				if (onDone) onDone(QString());
+				return;
+			}
+			const QString html = QString::fromUtf8(homeRep->readAll());
+			QRegularExpression re(u"https://a-v2\\.sndcdn\\.com/assets/[0-9a-zA-Z_-]+\\.js"_q);
+			auto it = re.globalMatch(html);
+			QStringList jsUrls;
+			while (it.hasNext()) {
+				const QString u = it.next().captured(0);
+				if (!jsUrls.contains(u)) jsUrls << u;
+			}
+			std::reverse(jsUrls.begin(), jsUrls.end());
+			if (jsUrls.size() > 8) jsUrls = jsUrls.mid(0, 8);
+			auto idx = std::make_shared<int>(0);
+			auto step = std::make_shared<std::function<void()>>();
+			*step = [weak, jsUrls, idx, step, mgr, onDone]() {
+				if (!weak || *idx >= jsUrls.size()) {
+					if (onDone) onDone(QString());
+					return;
+				}
+				const QString jsUrl = jsUrls[(*idx)++];
+				auto *jr = mgr->get(makeSoundCloudRequest(QUrl(jsUrl)));
+				connect(jr, &QNetworkReply::finished, weak, [=] {
+					jr->deleteLater();
+					if (!weak) return;
+					if (jr->error() == QNetworkReply::NoError) {
+						const QString body = QString::fromUtf8(jr->readAll());
+						const auto m = QRegularExpression(u"client_id\\s*[:=]\\s*\"([a-zA-Z0-9]{24,40})\""_q).match(body);
+						if (m.hasMatch()) {
+							const QString found = m.captured(1);
+							for (auto &svc : Current().services) {
+								if (svc.id == u"soundcloud"_q) {
+									svc.token = found;
+									svc.connected = true;
+									svc.accountLabel = u"Готов (авто client_id)"_q;
+								}
+							}
+							Save();
+							weak->rebuildServicesUi();
+							if (onDone) onDone(found);
+							return;
+						}
+					}
+					(*step)();
+				});
+			};
+			(*step)();
+		});
 	}
 
 	// ============================================================================
@@ -4428,7 +5649,7 @@ private:
 		cfg.allowThirdPartyCookies = true;
 		cfg.mode = Webview::WindowMode::External;
 		cfg.windowStyle = Webview::WindowStyle::Default;
-		cfg.initialSize = QSize(1060, 740);
+		cfg.initialSize = QSize(1080, 760);
 
 		_accountWebview = std::make_unique<Webview::Window>(nullptr, std::move(cfg));
 		if (!_accountWebview || !_accountWebview->valid()) {
@@ -4445,6 +5666,19 @@ private:
 			});
 		});
 
+		// Keep OAuth login popups (VK ID, Yandex ID, Google OAuth, Spotify) inside the same embedded window!
+		_accountWebview->setNavigationPolicyHandler([weak](QString url, bool newWindow) {
+			if (newWindow && (url.startsWith(u"https://"_q) || url.startsWith(u"http://"_q))) {
+				crl::on_main(weak, [weak, url] {
+					if (weak && weak->_accountWebview) {
+						weak->_accountWebview->navigate(url);
+					}
+				});
+				return false;
+			}
+			return true;
+		});
+
 		_accountWebview->setMessageHandler([weak, platformId, titleHint](const QJsonDocument &doc) {
 			crl::on_main(weak, [weak, platformId, titleHint, doc] {
 				if (!weak) return;
@@ -4455,6 +5689,7 @@ private:
 					ShowToast(u"На странице пока не найдено треков — войди в аккаунт и открой список треков/лайков."_q);
 					return;
 				}
+				const QString importMode = obj[u"mode"_q].toString(u"playlist"_q);
 				TrackSource src = TrackSource::WebLink;
 				if (platformId == u"vk"_q) src = TrackSource::VkMusic;
 				else if (platformId == u"yandex"_q) src = TrackSource::YandexMusic;
@@ -4475,22 +5710,29 @@ private:
 				QSet<QString> vkExisting;
 				if (platformId == u"vk"_q) {
 					for (const auto &vt : Current().vkLibrary) {
-						vkExisting.insert((vt.artist + u"|"_q + vt.title).toLower().simplified());
+						vkExisting.insert(TrackLikeKey(vt.artist, vt.title));
 					}
+				}
+				QSet<QString> likedExisting;
+				for (const auto &lt : Current().likedTracks) {
+					likedExisting.insert(TrackLikeKey(lt.artist, lt.title));
 				}
 
 				int addedToVk = 0;
+				int addedToLikes = 0;
 				for (const auto &v : arr) {
 					const auto to = v.toObject();
 					const QString title = to[u"title"_q].toString().trimmed();
 					const QString artist = to[u"artist"_q].toString().trimmed();
 					if (title.isEmpty()) continue;
-					const QString key = (artist + u"|"_q + title).toLower().simplified();
+					const QString key = TrackLikeKey(artist, title);
 					if (seen.contains(key)) continue;
 					seen.insert(key);
 
 					MusicTrack mt;
-					mt.id = u"%1_%2"_q.arg(platformId).arg(pl.tracks.size());
+					mt.id = to[u"id"_q].toString().trimmed();
+					if (mt.id.isEmpty()) mt.id = u"%1_%2"_q.arg(platformId).arg(pl.tracks.size());
+					mt.providerTrackId = mt.id;
 					mt.title = title;
 					mt.artist = artist.isEmpty() ? titleHint : artist;
 					mt.durationSec = std::max(0, to[u"durationSec"_q].toInt(0));
@@ -4503,32 +5745,54 @@ private:
 						Current().vkLibrary.push_back(mt);
 						++addedToVk;
 					}
+					if (importMode == u"likes"_q && !likedExisting.contains(key)) {
+						likedExisting.insert(key);
+						Current().likedTracks.insert(Current().likedTracks.begin(), mt);
+						++addedToLikes;
+					}
 				}
 				if (pl.tracks.empty()) {
 					ShowToast(u"Не удалось извлечь треки со страницы."_q);
 					return;
 				}
-				Current().playlists.push_back(std::move(pl));
+				const int totalCount = int(pl.tracks.size());
+				if (importMode != u"likes"_q) {
+					Current().playlists.push_back(std::move(pl));
+				}
 				for (auto &svc : Current().services) {
 					if (svc.id == platformId) {
 						svc.connected = true;
 						svc.accountLabel = (platformId == u"vk"_q)
 							? u"Подключён · %1 треков в библиотеке"_q.arg(Current().vkLibrary.size())
-							: u"Синхронизировано · %1 треков"_q.arg(Current().playlists.back().tracks.size());
+							: u"Синхронизировано · %1 треков"_q.arg(totalCount);
 					}
 				}
 				Save();
-				weak->_selectedPlaylist = int(Current().playlists.size()) - 1;
+				weak->refreshHomeLikedShelf();
 				weak->refreshPlaylists();
 				weak->refreshCombinedList();
 				weak->rebuildServicesUi();
-				weak->switchTab(2);
-				if (platformId == u"vk"_q) {
-					ShowToast(u"✓ VK Музыка: перенесено %1 треков (+%2 в поиск VK)!"_q
-						.arg(Current().playlists.back().tracks.size()).arg(addedToVk));
+				if (importMode == u"likes"_q) {
+					const QString pk = platformKeyForSource(src);
+					weak->_activeHomeLikesFilter = pk;
+					weak->_activeHomeFilterLabel = u"♥ %1"_q.arg(platformDisplayName(pk));
+					weak->switchTab(0);
+					weak->updateHomeVsSearchMode(false);
+					weak->refreshHomeLikedShelf();
+					weak->refreshCombinedList();
+					ShowToast(u"♥ %1: добавлено %2 треков в Любимые (+%3 новых)!"_q
+						.arg(titleHint).arg(totalCount).arg(addedToLikes));
 				} else {
-					ShowToast(u"✓ %1: перенесено %2 треков в плейлист «%3»!"_q
-						.arg(titleHint).arg(Current().playlists.back().tracks.size()).arg(Current().playlists.back().name));
+					weak->_selectedPlaylist = int(Current().playlists.size()) - 1;
+					weak->refreshPlaylists();
+					weak->switchTab(2);
+					if (platformId == u"vk"_q) {
+						ShowToast(u"✓ VK Музыка: перенесено %1 треков (+%2 в поиск VK)!"_q
+							.arg(totalCount).arg(addedToVk));
+					} else {
+						ShowToast(u"✓ %1: перенесено %2 треков в плейлист «%3»!"_q
+							.arg(titleHint).arg(totalCount).arg(Current().playlists.back().name));
+					}
 				}
 			});
 		});
@@ -4554,14 +5818,67 @@ private:
 		const m = bg.match(/url\(["']?(https?:[^"')]+)["']?\)/);
 		return m ? m[1] : '';
 	}
+	function addTrack(bag, title, artist, dur, cover, id) {
+		title = (title || '').trim();
+		artist = (artist || '').trim();
+		if (!title) return;
+		const k = (artist + '|' + title).toLowerCase().replace(/\s+/g, ' ');
+		if (!bag.has(k)) {
+			bag.set(k, { id: id ? String(id) : '', title, artist, durationSec: dur || 0, coverUrl: cover || '' });
+		}
+	}
+
+	async function trySameOriginApi(bag) {
+		try {
+			// Yandex Music same-origin web handlers (returns 100% of likes or current playlist when logged in!)
+			if (location.hostname.includes('music.yandex.')) {
+				const path = location.pathname;
+				const mPl = path.match(/\/users\/([^\/]+)\/playlists\/(\d+)/);
+				if (mPl) {
+					const r = await fetch('/handlers/playlist.jsx?owner=' + encodeURIComponent(mPl[1]) + '&kinds=' + encodeURIComponent(mPl[2]), { credentials: 'include' });
+					if (r.ok) {
+						const j = await r.json();
+						const tracks = (j.playlist && j.playlist.tracks) || [];
+						for (const t of tracks) {
+							const arts = (t.artists || []).map(a => a.name).filter(Boolean).join(', ');
+							const cov = t.coverUri ? ('https://' + t.coverUri.replace('%%', '400x400')) : '';
+							addTrack(bag, t.title, arts, Math.round((t.durationMs || 0) / 1000), cov, t.id);
+						}
+						if (tracks.length > 0) return (j.playlist && j.playlist.title) || '';
+					}
+				}
+				const rAuth = await fetch('/handlers/auth.jsx', { credentials: 'include' });
+				if (rAuth.ok) {
+					const a = await rAuth.json();
+					const login = (a.login || (a.user && a.user.login) || '').trim();
+					if (login) {
+						const rLib = await fetch('/handlers/library.jsx?owner=' + encodeURIComponent(login) + '&filter=tracks&likeFilter=favorite', { credentials: 'include' });
+						if (rLib.ok) {
+							const j = await rLib.json();
+							const tracks = j.tracks || [];
+							for (const t of tracks) {
+								const arts = (t.artists || []).map(x => x.name).filter(Boolean).join(', ');
+								const cov = t.coverUri ? ('https://' + t.coverUri.replace('%%', '400x400')) : '';
+								addTrack(bag, t.title, arts, Math.round((t.durationMs || 0) / 1000), cov, t.id);
+							}
+							if (tracks.length > 0) return '♥ Яндекс · Мне нравится';
+						}
+					}
+				}
+			}
+		} catch (e) {}
+		return '';
+	}
+
 	function scrapePage(bag) {
 		// 1. VK Music (desktop .audio_row, new VK UI data-testid, mobile .audio_item)
 		document.querySelectorAll('.audio_row, [data-testid="audio-row"], .audio_item, .ai_body').forEach(row => {
-			let title = '', artist = '', dur = 0, cover = '';
+			let title = '', artist = '', dur = 0, cover = '', id = '';
 			const da = row.getAttribute('data-audio');
 			if (da && da.startsWith('[')) {
 				try {
 					const arr = JSON.parse(da);
+					if (arr[0] && arr[1]) id = String(arr[1]) + '_' + String(arr[0]);
 					if (arr[3]) title = String(arr[3]);
 					if (arr[4]) artist = String(arr[4]);
 					if (arr[5]) dur = parseInt(arr[5], 10) || 0;
@@ -4580,7 +5897,7 @@ private:
 				if (dEl) dur = parseDur(dEl.textContent);
 			}
 			if (!cover) cover = bgImgUrl(row.querySelector('.audio_row__cover, .ai_play, img') || row);
-			if (title) bag.set((artist + '|' + title).toLowerCase(), { title, artist, durationSec: dur, coverUrl: cover });
+			addTrack(bag, title, artist, dur, cover, id);
 		});
 
 		// 2. Yandex Music (old .d-track & new Next.js UI)
@@ -4592,7 +5909,7 @@ private:
 			const artist = aEl ? aEl.textContent.trim() : '';
 			const dur = dEl ? parseDur(dEl.textContent) : 0;
 			const cover = bgImgUrl(row);
-			if (title) bag.set((artist + '|' + title).toLowerCase(), { title, artist, durationSec: dur, coverUrl: cover });
+			addTrack(bag, title, artist, dur, cover, '');
 		});
 
 		// 3. Spotify Web
@@ -4603,17 +5920,17 @@ private:
 			const artist = Array.from(aEls).map(x => x.textContent.trim()).filter(Boolean).join(', ');
 			const cover = bgImgUrl(row);
 			const dur = parseDur(row.textContent);
-			if (title) bag.set((artist + '|' + title).toLowerCase(), { title, artist, durationSec: dur, coverUrl: cover });
+			addTrack(bag, title, artist, dur, cover, '');
 		});
 
 		// 4. SoundCloud Web
-		document.querySelectorAll('.soundList__item, .trackItem, .audibleTile').forEach(row => {
+		document.querySelectorAll('.soundList__item, .trackItem, .audibleTile, .sound__header').forEach(row => {
 			const tEl = row.querySelector('.soundTitle__title, .trackItem__trackTitle, .audibleTile__heading');
 			const aEl = row.querySelector('.soundTitle__username, .trackItem__username, .audibleTile__username');
 			const title = tEl ? tEl.textContent.trim() : '';
 			const artist = aEl ? aEl.textContent.trim() : '';
 			const cover = bgImgUrl(row);
-			if (title) bag.set((artist + '|' + title).toLowerCase(), { title, artist, durationSec: 0, coverUrl: cover });
+			addTrack(bag, title, artist, 0, cover, '');
 		});
 
 		// 5. YouTube Music
@@ -4624,20 +5941,21 @@ private:
 				const artist = cols[1].textContent.trim();
 				const dur = parseDur(row.textContent);
 				const cover = bgImgUrl(row);
-				if (title) bag.set((artist + '|' + title).toLowerCase(), { title, artist, durationSec: dur, coverUrl: cover });
+				addTrack(bag, title, artist, dur, cover, '');
 			}
 		});
 		return bag.size;
 	}
 
-	function sendTracks(bag) {
+	function sendTracks(bag, mode, forcedName) {
 		const tracks = Array.from(bag.values());
 		const h1 = document.querySelector('h1');
-		const plName = (h1 && h1.textContent.trim()) || document.title.split('|')[0].split('—')[0].trim();
+		const plName = forcedName || (h1 && h1.textContent.trim()) || document.title.split('|')[0].split('—')[0].trim();
 		if (window.external && window.external.invoke) {
 			window.external.invoke(JSON.stringify({
 				event: 'xogram_import_tracks',
 				platform: PLATFORM,
+				mode: mode || 'playlist',
 				playlistName: plName,
 				tracks: tracks
 			}));
@@ -4649,46 +5967,62 @@ private:
 		if (!document.body || document.getElementById('xogram-sync-bar')) return;
 		const bar = document.createElement('div');
 		bar.id = 'xogram-sync-bar';
-		bar.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;display:flex;align-items:center;gap:8px;padding:10px 14px;background:rgba(12,13,18,0.94);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,0.18);border-radius:16px;box-shadow:0 12px 32px rgba(0,0,0,0.65);font-family:system-ui,-apple-system,sans-serif;color:#fff;font-size:12.5px;';
+		bar.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;display:flex;align-items:center;gap:7px;padding:10px 14px;background:rgba(12,13,18,0.95);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,0.18);border-radius:16px;box-shadow:0 12px 32px rgba(0,0,0,0.65);font-family:system-ui,-apple-system,sans-serif;color:#fff;font-size:12.5px;';
 
 		const lbl = document.createElement('span');
 		lbl.textContent = 'xogram Sync';
 		lbl.style.cssText = 'font-weight:800;letter-spacing:0.2px;margin-right:4px;';
 
-		const btnNow = document.createElement('button');
-		btnNow.textContent = '⬇ Перенести треки';
-		btnNow.style.cssText = 'background:#fff;color:#070709;border:none;border-radius:11px;padding:7px 13px;font-weight:700;cursor:pointer;font-size:12px;';
-		btnNow.onclick = () => {
+		const btnPl = document.createElement('button');
+		btnPl.textContent = '⬇ В плейлист';
+		btnPl.style.cssText = 'background:#fff;color:#070709;border:none;border-radius:11px;padding:7px 12px;font-weight:700;cursor:pointer;font-size:12px;';
+		btnPl.onclick = async () => {
 			const bag = new Map();
+			lbl.textContent = 'Собираем…';
+			const apiName = await trySameOriginApi(bag);
 			scrapePage(bag);
-			const n = sendTracks(bag);
-			lbl.textContent = n > 0 ? ('✓ Перенесено: ' + n) : 'Войди и открой треки';
+			const n = sendTracks(bag, 'playlist', apiName);
+			lbl.textContent = n > 0 ? ('✓ В плейлист: ' + n) : 'Войди и открой треки';
+		};
+
+		const btnLikes = document.createElement('button');
+		btnLikes.textContent = '♥ В Любимые';
+		btnLikes.style.cssText = 'background:#f43f5e;color:#fff;border:none;border-radius:11px;padding:7px 12px;font-weight:700;cursor:pointer;font-size:12px;';
+		btnLikes.onclick = async () => {
+			const bag = new Map();
+			lbl.textContent = 'Собираем лайки…';
+			const apiName = await trySameOriginApi(bag);
+			scrapePage(bag);
+			const n = sendTracks(bag, 'likes', apiName);
+			lbl.textContent = n > 0 ? ('♥ В Любимые: ' + n) : 'Войди и открой треки';
 		};
 
 		const btnAll = document.createElement('button');
-		btnAll.textContent = '⬇ Авто-скролл всех';
-		btnAll.style.cssText = 'background:rgba(255,255,255,0.12);color:#fff;border:1px solid rgba(255,255,255,0.2);border-radius:11px;padding:7px 12px;font-weight:600;cursor:pointer;font-size:12px;';
+		btnAll.textContent = '⬇ Авто-скролл';
+		btnAll.style.cssText = 'background:rgba(255,255,255,0.12);color:#fff;border:1px solid rgba(255,255,255,0.2);border-radius:11px;padding:7px 11px;font-weight:600;cursor:pointer;font-size:12px;';
 		btnAll.onclick = async () => {
 			const bag = new Map();
 			let stagnant = 0, lastCount = 0;
 			btnAll.disabled = true;
-			for (let step = 0; step < 35; step++) {
+			const apiName = await trySameOriginApi(bag);
+			for (let step = 0; step < 40; step++) {
 				const cnt = scrapePage(bag);
 				lbl.textContent = 'Собираем: ' + cnt + '…';
 				if (cnt === lastCount) stagnant++; else stagnant = 0;
 				lastCount = cnt;
 				if (stagnant >= 4 && cnt > 0) break;
-				window.scrollBy(0, 900);
-				document.querySelectorAll('[role="main"], .main-view-container__scroll-node, .audio_page_content').forEach(el => { el.scrollTop += 900; });
-				await new Promise(r => setTimeout(r, 320));
+				window.scrollBy(0, 950);
+				document.querySelectorAll('[role="main"], .main-view-container__scroll-node, .audio_page_content, [data-overlayscrollbars-viewport]').forEach(el => { el.scrollTop += 950; });
+				await new Promise(r => setTimeout(r, 300));
 			}
-			const n = sendTracks(bag);
+			const n = sendTracks(bag, 'playlist', apiName);
 			lbl.textContent = '✓ Собрано: ' + n;
 			btnAll.disabled = false;
 		};
 
 		bar.appendChild(lbl);
-		bar.appendChild(btnNow);
+		bar.appendChild(btnPl);
+		bar.appendChild(btnLikes);
 		bar.appendChild(btnAll);
 		document.body.appendChild(bar);
 	}
@@ -4700,78 +6034,139 @@ private:
 
 		_accountWebview->init(syncJs);
 		_accountWebview->navigate(startUrl);
-		ShowToast(u"Войди в %1 и нажми «⬇ Перенести треки» внизу справа!"_q.arg(titleHint));
+		ShowToast(u"Войди в %1 и нажми «⬇ В плейлист» или «♥ В Любимые» внизу справа!"_q.arg(titleHint));
 	}
 
 	void importSoundCloudUserProfile() {
-		const QString cid = ServiceToken(u"soundcloud"_q);
-		if (cid.isEmpty()) {
-			ShowToast(u"Сначала укажи SoundCloud client_id."_q);
-			return;
-		}
 		bool ok = false;
-		const QString uInput = QInputDialog::getText(
-			this, u"Импорт лайков SoundCloud"_q,
-			u"Вставь ссылку на свой профиль SoundCloud (например https://soundcloud.com/username):"_q,
+		QString uInput = QInputDialog::getText(
+			this, u"Импорт профиля SoundCloud"_q,
+			u"Ник или ссылка на профиль SoundCloud (например monstercat или https://soundcloud.com/username):"_q,
 			QLineEdit::Normal, u"https://soundcloud.com/"_q, &ok).trimmed();
-		if (!ok || uInput.isEmpty()) return;
+		if (!ok || uInput.isEmpty() || uInput == u"https://soundcloud.com/"_q) return;
+		if (!uInput.startsWith(u"http://"_q) && !uInput.startsWith(u"https://"_q)) {
+			uInput = u"https://soundcloud.com/"_q + uInput.remove(QRegularExpression(u"^[@/]+"_q));
+		}
 
-		QUrl resUrl(u"https://api-v2.soundcloud.com/resolve"_q);
-		QUrlQuery rq;
-		rq.addQueryItem(u"url"_q, uInput);
-		rq.addQueryItem(u"client_id"_q, cid);
-		resUrl.setQuery(rq);
-		ShowToast(u"Загружаем лайки профиля SoundCloud…"_q);
-		auto *mgr = (_proxyMgr && _proxyMgr->mode() == u"always"_q && _proxyMgr->hasWorkingProxy()) ? _proxyNet : _net;
-		auto *rep = mgr->get(makeSoundCloudRequest(resUrl));
 		const auto weak = QPointer<MusicHubWidget>(this);
-		connect(rep, &QNetworkReply::finished, this, [=] {
-			rep->deleteLater();
-			if (!weak || rep->error() != QNetworkReply::NoError) {
-				ShowToast(u"Не удалось найти профиль SoundCloud."_q);
+		ensureSoundCloudClientId([weak, uInput](const QString &cid) {
+			if (!weak) return;
+			if (cid.isEmpty()) {
+				ShowToast(u"Не удалось получить SoundCloud client_id — укажи вручную в Источниках."_q);
 				return;
 			}
-			const auto userObj = QJsonDocument::fromJson(rep->readAll()).object();
-			const QString uid = QString::number(userObj[u"id"_q].toVariant().toLongLong());
-			const QString uname = userObj[u"username"_q].toString(u"SoundCloud"_q);
-			if (uid.isEmpty() || uid == u"0"_q) {
-				ShowToast(u"Профиль не распознан."_q);
-				return;
-			}
-			QUrl lkUrl(u"https://api-v2.soundcloud.com/users/%1/track_likes"_q.arg(uid));
-			QUrlQuery lq;
-			lq.addQueryItem(u"limit"_q, u"100"_q);
-			lq.addQueryItem(u"client_id"_q, cid);
-			lkUrl.setQuery(lq);
-			auto *lkRep = mgr->get(makeSoundCloudRequest(lkUrl));
-			connect(lkRep, &QNetworkReply::finished, weak, [=] {
-				lkRep->deleteLater();
-				if (!weak || lkRep->error() != QNetworkReply::NoError) {
-					ShowToast(u"Не удалось загрузить лайки SoundCloud."_q);
+			QUrl resUrl(u"https://api-v2.soundcloud.com/resolve"_q);
+			QUrlQuery rq;
+			rq.addQueryItem(u"url"_q, uInput);
+			rq.addQueryItem(u"client_id"_q, cid);
+			resUrl.setQuery(rq);
+			ShowToast(u"Загружаем лайки и плейлисты профиля SoundCloud…"_q);
+			auto *mgr = (weak->_proxyMgr && weak->_proxyMgr->mode() == u"always"_q && weak->_proxyMgr->hasWorkingProxy()) ? weak->_proxyNet : weak->_net;
+			auto *rep = mgr->get(makeSoundCloudRequest(resUrl));
+			connect(rep, &QNetworkReply::finished, weak, [=] {
+				rep->deleteLater();
+				if (!weak || rep->error() != QNetworkReply::NoError) {
+					ShowToast(u"Не удалось найти профиль SoundCloud."_q);
 					return;
 				}
-				const auto arr = QJsonDocument::fromJson(lkRep->readAll()).object()[u"collection"_q].toArray();
-				MusicPlaylist pl;
-				pl.id = u"sc_likes_%1"_q.arg(uid);
-				pl.name = u"❤ SC Likes · "_q + uname;
-				pl.accentColor = SourceColor(TrackSource::SoundCloud);
-				for (const auto &v : arr) {
-					const auto to = v.toObject()[u"track"_q].toObject();
-					auto ct = parseSoundCloudTrackObj(to);
-					if (!ct.id.isEmpty() && !ct.title.isEmpty()) {
-						pl.tracks.push_back(catalogToMusicTrack(ct));
+				const auto userObj = QJsonDocument::fromJson(rep->readAll()).object();
+				const QString uid = QString::number(userObj[u"id"_q].toVariant().toLongLong());
+				const QString uname = userObj[u"username"_q].toString(u"SoundCloud"_q);
+				if (uid.isEmpty() || uid == u"0"_q) {
+					ShowToast(u"Профиль не распознан."_q);
+					return;
+				}
+				// 1. Fetch public likes
+				QUrl lkUrl(u"https://api-v2.soundcloud.com/users/%1/track_likes"_q.arg(uid));
+				QUrlQuery lq;
+				lq.addQueryItem(u"limit"_q, u"100"_q);
+				lq.addQueryItem(u"client_id"_q, cid);
+				lkUrl.setQuery(lq);
+				auto *lkRep = mgr->get(makeSoundCloudRequest(lkUrl));
+				connect(lkRep, &QNetworkReply::finished, weak, [=] {
+					lkRep->deleteLater();
+					if (!weak) return;
+					int importedLikes = 0;
+					if (lkRep->error() == QNetworkReply::NoError) {
+						const auto arr = QJsonDocument::fromJson(lkRep->readAll()).object()[u"collection"_q].toArray();
+						MusicPlaylist pl;
+						pl.id = u"sc_likes_%1"_q.arg(uid);
+						pl.name = u"♥ SC Likes · "_q + uname;
+						pl.accentColor = SourceColor(TrackSource::SoundCloud);
+						QSet<QString> likedKeys;
+						for (const auto &lt : Current().likedTracks) likedKeys.insert(TrackLikeKey(lt.artist, lt.title));
+						for (const auto &v : arr) {
+							const auto to = v.toObject()[u"track"_q].toObject();
+							auto ct = parseSoundCloudTrackObj(to);
+							if (!ct.id.isEmpty() && !ct.title.isEmpty()) {
+								auto mt = catalogToMusicTrack(ct);
+								mt.source = TrackSource::SoundCloud;
+								pl.tracks.push_back(mt);
+								const QString lk = TrackLikeKey(mt.artist, mt.title);
+								if (!likedKeys.contains(lk)) {
+									likedKeys.insert(lk);
+									Current().likedTracks.push_back(mt);
+								}
+							}
+						}
+						importedLikes = int(pl.tracks.size());
+						if (!pl.tracks.empty()) {
+							Current().playlists.push_back(std::move(pl));
+						}
 					}
-				}
-				if (pl.tracks.empty()) {
-					ShowToast(u"В профиле нет открытых лайков."_q);
-					return;
-				}
-				Current().playlists.push_back(std::move(pl));
-				Save();
-				weak->_selectedPlaylist = int(Current().playlists.size()) - 1;
-				weak->refreshPlaylists();
-				weak->switchTab(2);
-				ShowToast(u"❤ Импортировано %1 лайков SoundCloud!"_q.arg(Current().playlists.back().tracks.size()));
+					// 2. Also fetch user's public playlists!
+					QUrl plUrl(u"https://api-v2.soundcloud.com/users/%1/playlists"_q.arg(uid));
+					QUrlQuery pq;
+					pq.addQueryItem(u"limit"_q, u"20"_q);
+					pq.addQueryItem(u"client_id"_q, cid);
+					plUrl.setQuery(pq);
+					auto *plRep = mgr->get(makeSoundCloudRequest(plUrl));
+					connect(plRep, &QNetworkReply::finished, weak, [=] {
+						plRep->deleteLater();
+						if (!weak) return;
+						int importedPlaylists = 0;
+						if (plRep->error() == QNetworkReply::NoError) {
+							const auto col = QJsonDocument::fromJson(plRep->readAll()).object()[u"collection"_q].toArray();
+							for (const auto &pv : col) {
+								const auto po = pv.toObject();
+								MusicPlaylist mpl;
+								mpl.id = u"sc_pl_%1"_q.arg(po[u"id"_q].toVariant().toString());
+								mpl.name = u"SC · "_q + po[u"title"_q].toString(u"Playlist"_q);
+								mpl.accentColor = SourceColor(TrackSource::SoundCloud);
+								for (const auto &tv : po[u"tracks"_q].toArray()) {
+									auto ct = parseSoundCloudTrackObj(tv.toObject());
+									if (!ct.id.isEmpty() && !ct.title.isEmpty()) {
+										auto mt = catalogToMusicTrack(ct);
+										mt.source = TrackSource::SoundCloud;
+										mpl.tracks.push_back(std::move(mt));
+									}
+								}
+								if (!mpl.tracks.empty()) {
+									Current().playlists.push_back(std::move(mpl));
+									++importedPlaylists;
+								}
+							}
+						}
+						if (importedLikes == 0 && importedPlaylists == 0) {
+							ShowToast(u"В профиле нет открытых лайков и плейлистов."_q);
+							return;
+						}
+						for (auto &svc : Current().services) {
+							if (svc.id == u"soundcloud"_q) {
+								svc.connected = true;
+								svc.accountLabel = u"%1 · %2 лайков · %3 плейлистов"_q.arg(uname).arg(importedLikes).arg(importedPlaylists);
+							}
+						}
+						Save();
+						weak->_selectedPlaylist = int(Current().playlists.size()) - 1;
+						weak->refreshHomeLikedShelf();
+						weak->refreshPlaylists();
+						weak->rebuildServicesUi();
+						weak->switchTab(2);
+						ShowToast(u"✓ SoundCloud (%1): %2 лайков + %3 плейлистов!"_q
+							.arg(uname).arg(importedLikes).arg(importedPlaylists));
+					});
+				});
 			});
 		});
 	}
@@ -5066,8 +6461,19 @@ private:
 				// iTunes Public Catalog search (tracks + albums + high-res 400x400 covers!)
 				searchPublicCatalog(query, gen);
 				if (_searchType == u"all"_q || _searchType == u"tracks"_q) {
-					if (!ServiceToken(u"soundcloud"_q).isEmpty()) searchSoundCloud(query, gen);
-					else _scTracks.clear();
+					if (!ServiceToken(u"soundcloud"_q).isEmpty()) {
+						searchSoundCloud(query, gen);
+					} else if (!_scAutoFetchTried) {
+						_scAutoFetchTried = true;
+						const auto weak = QPointer<MusicHubWidget>(this);
+						ensureSoundCloudClientId([weak, query, gen](const QString &cid) {
+							if (weak && !cid.isEmpty() && weak->_activeSearchGen == gen) {
+								weak->searchSoundCloud(query, gen);
+							}
+						});
+					} else {
+						_scTracks.clear();
+					}
 				} else {
 					_scTracks.clear();
 				}
@@ -5510,90 +6916,86 @@ private:
 	}
 
 	void importSoundCloudPlaylistUrl(const QString &urlStr) {
-		const QString cid = ServiceToken(u"soundcloud"_q);
-		if (cid.isEmpty()) {
-			ShowToast(u"Set your SoundCloud client_id in Services tab first."_q);
-			switchTab(5);
-			return;
-		}
-		QUrl url(u"https://api-v2.soundcloud.com/resolve"_q);
-		QUrlQuery q;
-		q.addQueryItem(u"url"_q, urlStr);
-		q.addQueryItem(u"client_id"_q, cid);
-		url.setQuery(q);
-		ShowToast(u"Resolving SoundCloud playlist…"_q);
-		auto *reply = _net->get(makeSoundCloudRequest(url));
 		const auto weak = QPointer<MusicHubWidget>(this);
-		connect(reply, &QNetworkReply::finished, this, [=] {
-			reply->deleteLater();
-			if (!weak || reply->error() != QNetworkReply::NoError) {
-				ShowToast(u"Could not resolve SoundCloud playlist URL."_q);
+		ensureSoundCloudClientId([weak, urlStr](const QString &cid) {
+			if (!weak) return;
+			if (cid.isEmpty()) {
+				ShowToast(u"Укажи SoundCloud client_id в Источниках."_q);
+				weak->switchTab(5);
 				return;
 			}
-			const auto root = QJsonDocument::fromJson(reply->readAll()).object();
-			MusicPlaylist pl;
-			pl.id = u"sc_%1"_q.arg(QString::number(root[u"id"_q].toVariant().toLongLong()));
-			pl.name = root[u"title"_q].toString(u"SoundCloud Playlist"_q);
-			pl.accentColor = SourceColor(TrackSource::SoundCloud);
-
-			QStringList missingIds;
-			for (const auto &v : root[u"tracks"_q].toArray()) {
-				const auto o = v.toObject();
-				if (o.contains(u"title"_q) && !o[u"title"_q].toString().isEmpty()) {
-					pl.tracks.push_back(catalogToMusicTrack(parseSoundCloudTrackObj(o)));
-				} else if (o.contains(u"id"_q) && missingIds.size() < 50) {
-					missingIds << QString::number(o[u"id"_q].toVariant().toLongLong());
-				}
-			}
-
-			auto finishSave = [weak](MusicPlaylist readyPl) {
-				if (!weak) return;
-				if (readyPl.tracks.empty()) {
-					ShowToast(u"SoundCloud playlist has no playable tracks."_q);
+			QUrl url(u"https://api-v2.soundcloud.com/resolve"_q);
+			QUrlQuery q;
+			q.addQueryItem(u"url"_q, urlStr);
+			q.addQueryItem(u"client_id"_q, cid);
+			url.setQuery(q);
+			ShowToast(u"Загружаем плейлист SoundCloud…"_q);
+			auto *reply = weak->_net->get(makeSoundCloudRequest(url));
+			connect(reply, &QNetworkReply::finished, weak, [=] {
+				reply->deleteLater();
+				if (!weak || reply->error() != QNetworkReply::NoError) {
+					ShowToast(u"Не удалось загрузить плейлист SoundCloud."_q);
 					return;
 				}
-				Current().playlists.push_back(std::move(readyPl));
-				Save();
-				weak->_selectedPlaylist = int(Current().playlists.size()) - 1;
-				weak->refreshPlaylists();
-				ShowToast(u"Imported %1 SoundCloud tracks!"_q.arg(Current().playlists.back().tracks.size()));
-			};
+				const auto root = QJsonDocument::fromJson(reply->readAll()).object();
+				MusicPlaylist pl;
+				pl.id = u"sc_%1"_q.arg(QString::number(root[u"id"_q].toVariant().toLongLong()));
+				pl.name = root[u"title"_q].toString(u"SoundCloud Playlist"_q);
+				pl.accentColor = SourceColor(TrackSource::SoundCloud);
 
-			if (missingIds.isEmpty()) {
-				finishSave(std::move(pl));
-				return;
-			}
-			// Hydrate partial track stubs (Noverplay pattern: /tracks?ids=...)
-			QUrl hUrl(u"https://api-v2.soundcloud.com/tracks"_q);
-			QUrlQuery hq;
-			hq.addQueryItem(u"ids"_q, missingIds.join(u","_q));
-			hq.addQueryItem(u"client_id"_q, cid);
-			hUrl.setQuery(hq);
-			auto *hRep = weak->_net->get(makeSoundCloudRequest(hUrl));
-			auto sharedPl = std::make_shared<MusicPlaylist>(std::move(pl));
-			connect(hRep, &QNetworkReply::finished, weak, [=] {
-				hRep->deleteLater();
-				if (!weak) return;
-				if (hRep->error() == QNetworkReply::NoError) {
-					for (const auto &v : QJsonDocument::fromJson(hRep->readAll()).array()) {
-						auto ct = parseSoundCloudTrackObj(v.toObject());
-						if (!ct.id.isEmpty() && !ct.title.isEmpty()) {
-							sharedPl->tracks.push_back(catalogToMusicTrack(ct));
-						}
+				QStringList missingIds;
+				for (const auto &v : root[u"tracks"_q].toArray()) {
+					const auto o = v.toObject();
+					if (o.contains(u"title"_q) && !o[u"title"_q].toString().isEmpty()) {
+						pl.tracks.push_back(catalogToMusicTrack(parseSoundCloudTrackObj(o)));
+					} else if (o.contains(u"id"_q) && missingIds.size() < 50) {
+						missingIds << QString::number(o[u"id"_q].toVariant().toLongLong());
 					}
 				}
-				finishSave(std::move(*sharedPl));
+
+				auto finishSave = [weak](MusicPlaylist readyPl) {
+					if (!weak) return;
+					if (readyPl.tracks.empty()) {
+						ShowToast(u"В плейлисте SoundCloud нет доступных треков."_q);
+						return;
+					}
+					Current().playlists.push_back(std::move(readyPl));
+					Save();
+					weak->_selectedPlaylist = int(Current().playlists.size()) - 1;
+					weak->refreshPlaylists();
+					ShowToast(u"Импортировано %1 треков SoundCloud!"_q.arg(Current().playlists.back().tracks.size()));
+				};
+
+				if (missingIds.isEmpty()) {
+					finishSave(std::move(pl));
+					return;
+				}
+				QUrl hUrl(u"https://api-v2.soundcloud.com/tracks"_q);
+				QUrlQuery hq;
+				hq.addQueryItem(u"ids"_q, missingIds.join(u","_q));
+				hq.addQueryItem(u"client_id"_q, cid);
+				hUrl.setQuery(hq);
+				auto *hRep = weak->_net->get(makeSoundCloudRequest(hUrl));
+				auto sharedPl = std::make_shared<MusicPlaylist>(std::move(pl));
+				connect(hRep, &QNetworkReply::finished, weak, [=] {
+					hRep->deleteLater();
+					if (!weak) return;
+					if (hRep->error() == QNetworkReply::NoError) {
+						for (const auto &v : QJsonDocument::fromJson(hRep->readAll()).array()) {
+							auto ct = parseSoundCloudTrackObj(v.toObject());
+							if (!ct.id.isEmpty() && !ct.title.isEmpty()) {
+								sharedPl->tracks.push_back(catalogToMusicTrack(ct));
+							}
+						}
+					}
+					finishSave(std::move(*sharedPl));
+				});
 			});
 		});
 	}
 
 	void importYandexPlaylistUrl(const QString &urlStr) {
 		const QString tok = ServiceToken(u"yandex"_q);
-		if (tok.isEmpty()) {
-			ShowToast(u"Set your Yandex OAuth token in Services tab first."_q);
-			switchTab(5);
-			return;
-		}
 		QUrl apiUrl;
 		const auto mUser = QRegularExpression(u"users/([^/?#]+)/playlists/(\\d+)"_q).match(urlStr);
 		const auto mUuid = QRegularExpression(u"playlists/([a-zA-Z0-9._-]+)"_q).match(urlStr);
@@ -5603,11 +7005,18 @@ private:
 		} else if (mUuid.hasMatch()) {
 			apiUrl = QUrl(u"https://api.music.yandex.net/playlist/%1"_q.arg(mUuid.captured(1)));
 		} else {
-			ShowToast(u"Unrecognized Yandex Music playlist URL."_q);
+			ShowToast(u"Нераспознанная ссылка на плейлист Яндекс Музыки."_q);
 			return;
 		}
-		ShowToast(u"Fetching Yandex Music playlist…"_q);
-		auto *reply = _net->get(makeYandexRequest(apiUrl, tok));
+		ShowToast(u"Загружаем плейлист Яндекс Музыки…"_q);
+		QNetworkRequest req = tok.isEmpty() ? QNetworkRequest(apiUrl) : makeYandexRequest(apiUrl, tok);
+		if (tok.isEmpty()) {
+			req.setRawHeader("User-Agent", "Yandex-Music-API");
+			req.setRawHeader("Accept", "application/json");
+			req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+		}
+		req.setTransferTimeout(8000);
+		auto *reply = _net->get(req);
 		const auto weak = QPointer<MusicHubWidget>(this);
 		connect(reply, &QNetworkReply::finished, this, [=] {
 			reply->deleteLater();
@@ -5818,7 +7227,8 @@ private:
 				const QColor &badgeCol,
 				const QString &dur,
 				const QString &coverUrl = QString(),
-				const QString &extra = QString()) {
+				const QString &extra = QString(),
+				bool forceOffline = false) {
 			auto *it = new QListWidgetItem(_trackList);
 			it->setText(u"[%1] %2 — %3"_q.arg(badge, artist, title));
 			it->setData(RoleTitle, title);
@@ -5834,7 +7244,43 @@ private:
 			if (!playingTitle.isEmpty() && title.toLower() == playingTitle) {
 				it->setData(RoleIsPlaying, true);
 			}
+			const auto *likedPtr = FindLikedTrack(artist, title);
+			it->setData(RoleIsLiked, likedPtr != nullptr);
+			const bool hasOff = forceOffline
+				|| (likedPtr && !likedPtr->localPath.isEmpty() && QFileInfo::exists(likedPtr->localPath));
+			it->setData(RoleOfflineCached, hasOff);
 		};
+
+		// Home Likes / Per-Platform Favorites Shelf Filter (when not searching)
+		if (q.isEmpty() && !_activeHomeLikesFilter.isEmpty()) {
+			if (_activeHomeLikesFilter == u"vk_lib"_q) {
+				const auto &vkLib = Current().vkLibrary;
+				for (int i = 0; i < int(vkLib.size()); ++i) {
+					const auto &t = vkLib[i];
+					_rows.push_back({ UnifiedRow::Kind::Vk, i });
+					addRichRow(t.title, t.artist, u"VK"_q, SourceColor(TrackSource::VkMusic),
+						t.durationSec > 0 ? FormatSec(t.durationSec) : QString(), t.coverUrl);
+				}
+			} else {
+				const auto &likes = Current().likedTracks;
+				for (int i = 0; i < int(likes.size()); ++i) {
+					const auto &t = likes[i];
+					if (_activeHomeLikesFilter != u"all"_q
+						&& platformKeyForSource(t.source) != _activeHomeLikesFilter) {
+						continue;
+					}
+					const bool hasFile = !t.localPath.isEmpty() && QFileInfo::exists(t.localPath);
+					_rows.push_back({ UnifiedRow::Kind::Liked, i });
+					addRichRow(t.title, t.artist, SourceBadge(t.source), SourceColor(t.source),
+						t.durationSec > 0 ? FormatSec(t.durationSec) : QString(), t.coverUrl, t.album, hasFile);
+				}
+			}
+			if (_statusLbl) {
+				_statusLbl->setText(u"%1 треков"_q.arg(_rows.size()));
+			}
+			_trackList->setUpdatesEnabled(true);
+			return;
+		}
 
 		if (_searchType == u"artists"_q) {
 			const auto &list = !_apiResult.artists.empty() ? _apiResult.artists : _directArtists;
@@ -5881,7 +7327,8 @@ private:
 			return;
 		}
 
-		// "all" or "tracks": deduplicated multi-platform merge (TG Full -> API -> SC -> YM -> iTunes -> Local)
+		// "all" or "tracks": deduplicated multi-platform merge with multi-select platform filter!
+		const QStringList &allowedPlats = q.isEmpty() ? QStringList{} : Current().searchPlatforms;
 		QSet<QString> seen;
 		auto markSeen = [&](const QString &artist, const QString &title) {
 			const QString k = (artist + u"|"_q + title).toLower().simplified();
@@ -5890,62 +7337,77 @@ private:
 			return false;
 		};
 
-		for (int i = 0; i < int(_tgTracks.size()); ++i) {
-			const auto &t = _tgTracks[i];
-			markSeen(t.artist, t.title);
-			_rows.push_back({ UnifiedRow::Kind::Telegram, i });
-			addRichRow(t.title, t.artist, u"TG"_q, QColor(0x2a, 0xab, 0xee), FormatSec(t.durationSec));
+		if (isPlatformAllowed(allowedPlats, u"tg"_q)) {
+			for (int i = 0; i < int(_tgTracks.size()); ++i) {
+				const auto &t = _tgTracks[i];
+				markSeen(t.artist, t.title);
+				_rows.push_back({ UnifiedRow::Kind::Telegram, i });
+				addRichRow(t.title, t.artist, u"TG"_q, QColor(0x2a, 0xab, 0xee), FormatSec(t.durationSec));
+			}
 		}
-		const auto &vkLib = Current().vkLibrary;
-		for (const int vi : _vkMatchedIdx) {
-			if (vi < 0 || vi >= int(vkLib.size())) continue;
-			const auto &t = vkLib[vi];
-			if (markSeen(t.artist, t.title)) continue;
-			_rows.push_back({ UnifiedRow::Kind::Vk, vi });
-			addRichRow(t.title, t.artist, u"VK"_q, SourceColor(TrackSource::VkMusic),
-				t.durationSec > 0 ? FormatSec(t.durationSec) : QString(), t.coverUrl);
+		if (isPlatformAllowed(allowedPlats, u"vk"_q)) {
+			const auto &vkLib = Current().vkLibrary;
+			for (const int vi : _vkMatchedIdx) {
+				if (vi < 0 || vi >= int(vkLib.size())) continue;
+				const auto &t = vkLib[vi];
+				if (markSeen(t.artist, t.title)) continue;
+				_rows.push_back({ UnifiedRow::Kind::Vk, vi });
+				addRichRow(t.title, t.artist, u"VK"_q, SourceColor(TrackSource::VkMusic),
+					t.durationSec > 0 ? FormatSec(t.durationSec) : QString(), t.coverUrl);
+			}
 		}
 		for (int i = 0; i < int(_apiResult.merged.size()); ++i) {
 			const auto &t = _apiResult.merged[i];
+			if (!isPlatformAllowed(allowedPlats, canonicalProviderToPlatformKey(t.provider))) continue;
 			if (markSeen(t.artists.join(u", "_q), t.title)) continue;
 			_rows.push_back({ UnifiedRow::Kind::ApiTrack, i });
 			const QString badges = t.sourceBadges.isEmpty() ? u"API"_q : t.sourceBadges.join(u"/"_q);
 			addRichRow(t.title, t.artists.join(u", "_q), badges, QColor(0x63, 0x66, 0xf1),
 				FormatSec(t.durationMs / 1000), t.coverUrl, t.album);
 		}
-		for (int i = 0; i < int(_scTracks.size()); ++i) {
-			const auto &c = _scTracks[i];
-			if (markSeen(c.artist, c.title)) continue;
-			_rows.push_back({ UnifiedRow::Kind::SoundCloud, i });
-			addRichRow(c.title, c.artist, u"SC"_q, SourceColor(TrackSource::SoundCloud), FormatSec(c.durationSec), c.coverUrl);
+		if (isPlatformAllowed(allowedPlats, u"sc"_q)) {
+			for (int i = 0; i < int(_scTracks.size()); ++i) {
+				const auto &c = _scTracks[i];
+				if (markSeen(c.artist, c.title)) continue;
+				_rows.push_back({ UnifiedRow::Kind::SoundCloud, i });
+				addRichRow(c.title, c.artist, u"SC"_q, SourceColor(TrackSource::SoundCloud), FormatSec(c.durationSec), c.coverUrl);
+			}
 		}
-		const bool hasYmOAuth = !ServiceToken(u"yandex"_q).isEmpty();
-		for (int i = 0; i < int(_ymTracks.size()); ++i) {
-			const auto &c = _ymTracks[i];
-			if (markSeen(c.artist, c.title)) continue;
-			_rows.push_back({ UnifiedRow::Kind::Yandex, i });
-			addRichRow(c.title, c.artist, hasYmOAuth ? u"YM FULL"_q : u"YM"_q, SourceColor(TrackSource::YandexMusic),
-				FormatSec(c.durationSec), c.coverUrl, c.album);
+		if (isPlatformAllowed(allowedPlats, u"ym"_q)) {
+			const bool hasYmOAuth = !ServiceToken(u"yandex"_q).isEmpty();
+			for (int i = 0; i < int(_ymTracks.size()); ++i) {
+				const auto &c = _ymTracks[i];
+				if (markSeen(c.artist, c.title)) continue;
+				_rows.push_back({ UnifiedRow::Kind::Yandex, i });
+				addRichRow(c.title, c.artist, hasYmOAuth ? u"YM FULL"_q : u"YM"_q, SourceColor(TrackSource::YandexMusic),
+					FormatSec(c.durationSec), c.coverUrl, c.album);
+			}
 		}
-		for (int i = 0; i < int(_catalogTracks.size()); ++i) {
-			const auto &c = _catalogTracks[i];
-			if (markSeen(c.artist, c.title)) continue;
-			_rows.push_back({ UnifiedRow::Kind::Catalog, i });
-			addRichRow(c.title, c.artist, u"ITUNES"_q, QColor(0xec, 0x48, 0x99),
-				FormatSec(c.durationSec), c.coverUrl, c.album);
+		if (isPlatformAllowed(allowedPlats, u"itunes"_q)) {
+			for (int i = 0; i < int(_catalogTracks.size()); ++i) {
+				const auto &c = _catalogTracks[i];
+				if (markSeen(c.artist, c.title)) continue;
+				_rows.push_back({ UnifiedRow::Kind::Catalog, i });
+				addRichRow(c.title, c.artist, u"ITUNES"_q, QColor(0xec, 0x48, 0x99),
+					FormatSec(c.durationSec), c.coverUrl, c.album);
+			}
 		}
-		for (int i = 0; i < int(_audiusTracks.size()); ++i) {
-			const auto &c = _audiusTracks[i];
-			if (markSeen(c.artist, c.title)) continue;
-			_rows.push_back({ UnifiedRow::Kind::Audius, i });
-			addRichRow(c.title, c.artist, u"AUDIUS"_q, SourceColor(TrackSource::Audius), FormatSec(c.durationSec), c.coverUrl);
+		if (isPlatformAllowed(allowedPlats, u"audius"_q)) {
+			for (int i = 0; i < int(_audiusTracks.size()); ++i) {
+				const auto &c = _audiusTracks[i];
+				if (markSeen(c.artist, c.title)) continue;
+				_rows.push_back({ UnifiedRow::Kind::Audius, i });
+				addRichRow(c.title, c.artist, u"AUDIUS"_q, SourceColor(TrackSource::Audius), FormatSec(c.durationSec), c.coverUrl);
+			}
 		}
-		const auto &lib = Current().library;
-		for (int i = 0; i < int(lib.size()); ++i) {
-			const auto &t = lib[i];
-			if (!q.isEmpty() && !t.title.toLower().contains(q) && !t.artist.toLower().contains(q)) continue;
-			_rows.push_back({ UnifiedRow::Kind::Local, i });
-			addRichRow(t.title, t.artist, SourceBadge(t.source), SourceColor(t.source), FormatSec(t.durationSec), t.coverUrl);
+		if (isPlatformAllowed(allowedPlats, u"local"_q)) {
+			const auto &lib = Current().library;
+			for (int i = 0; i < int(lib.size()); ++i) {
+				const auto &t = lib[i];
+				if (!q.isEmpty() && !t.title.toLower().contains(q) && !t.artist.toLower().contains(q)) continue;
+				_rows.push_back({ UnifiedRow::Kind::Local, i });
+				addRichRow(t.title, t.artist, SourceBadge(t.source), SourceColor(t.source), FormatSec(t.durationSec), t.coverUrl, QString(), true);
+			}
 		}
 		_trackList->setUpdatesEnabled(true);
 	}
@@ -6184,6 +7646,16 @@ private:
 		}
 		const uint64 sGen = preloadOnly ? 0 : _streamGen;
 		const QString cacheKey = CanonicalCacheKey(meta);
+
+		// 0. Check Offline Likes Cache FIRST (zero-network instant playback!)
+		if (const auto *liked = FindLikedTrack(meta.artists.join(u", "_q), meta.title)) {
+			if (!liked->localPath.isEmpty() && QFileInfo::exists(liked->localPath)) {
+				if (preloadOnly) return;
+				::Media::Player::instance()->pause(AudioMsgId::Type::Song);
+				startLocalTrack(*liked, 0.0);
+				return;
+			}
+		}
 
 		// 1. Check local SQLite binding cache (CanonicalTrack -> PlayableSource)
 		if (const auto binding = LocalMusicStateDb::Instance().getBinding(cacheKey)) {
@@ -7257,11 +8729,62 @@ private:
 		});
 	}
 
+	void playMusicTrack(const MusicTrack &t) {
+		if (!t.localPath.isEmpty() && QFileInfo::exists(t.localPath)) {
+			++_streamGen;
+			::Media::Player::instance()->pause(AudioMsgId::Type::Song);
+			startLocalTrack(t, 0.0);
+			return;
+		}
+		if (const auto *liked = FindLikedTrack(t.artist, t.title)) {
+			if (!liked->localPath.isEmpty() && QFileInfo::exists(liked->localPath)) {
+				++_streamGen;
+				::Media::Player::instance()->pause(AudioMsgId::Type::Song);
+				startLocalTrack(*liked, 0.0);
+				return;
+			}
+		}
+		CatalogTrackRef ct;
+		ct.source = t.source;
+		ct.id = t.providerTrackId.isEmpty() ? t.id : t.providerTrackId;
+		ct.title = t.title;
+		ct.artist = t.artist;
+		ct.artistId = t.artistId;
+		ct.album = t.album;
+		ct.durationSec = t.durationSec;
+		ct.coverUrl = t.coverUrl;
+		ct.previewUrl = t.externalUrl;
+		ct.externalUrl = t.externalUrl;
+		if (t.source == TrackSource::SoundCloud && !ct.id.isEmpty() && !ServiceToken(u"soundcloud"_q).isEmpty()) {
+			playSoundCloudTrack(ct);
+			return;
+		}
+		if (t.source == TrackSource::YandexMusic && !ct.id.isEmpty() && !ServiceToken(u"yandex"_q).isEmpty()) {
+			playYandexTrack(ct);
+			return;
+		}
+		if (t.source == TrackSource::Audius && !ct.id.isEmpty()) {
+			playAudiusTrack(ct);
+			return;
+		}
+		playCatalogTrackSmart(ct);
+	}
+
 	void playSelectedRow() {
 		const int r = _trackList->currentRow();
 		if (r < 0 || r >= int(_rows.size())) return;
 		const auto &row = _rows[r];
-		if (row.kind == UnifiedRow::Kind::Telegram && row.index < int(_tgTracks.size())) {
+		// Manual playback from list/search MUST exit stale wave/radio mode so Next/Prev always follow the visible list!
+		if (row.kind != UnifiedRow::Kind::ApiArtist && row.kind != UnifiedRow::Kind::ApiAlbum && row.kind != UnifiedRow::Kind::ApiPlaylist) {
+			_waveActive = false;
+			_waveManager = WaveQueueManager{};
+			_playbackOrigin = PlaybackOrigin::MainList;
+			_lastMainRow = r;
+			updateSidebarQueueInfo();
+		}
+		if (row.kind == UnifiedRow::Kind::Liked && row.index >= 0 && row.index < int(Current().likedTracks.size())) {
+			playMusicTrack(Current().likedTracks[row.index]);
+		} else if (row.kind == UnifiedRow::Kind::Telegram && row.index < int(_tgTracks.size())) {
 			++_streamGen;
 			const auto &tg = _tgTracks[row.index];
 			if (tg.doc) {
@@ -7327,11 +8850,21 @@ private:
 		}
 	}
 
-	CanonicalTrackMeta canonicalForSelectedRow() const {
+	CanonicalTrackMeta canonicalForRow(int r) const {
 		CanonicalTrackMeta m;
-		const int r = _trackList ? _trackList->currentRow() : -1;
 		if (r >= 0 && r < int(_rows.size())) {
 			const auto &row = _rows[r];
+			if (row.kind == UnifiedRow::Kind::Liked && row.index >= 0 && row.index < int(Current().likedTracks.size())) {
+				const auto &lt = Current().likedTracks[row.index];
+				m.provider = platformKeyForSource(lt.source);
+				m.externalId = lt.providerTrackId.isEmpty() ? lt.id : lt.providerTrackId;
+				m.title = lt.title;
+				if (!lt.artist.isEmpty()) m.artists = { lt.artist };
+				m.album = lt.album;
+				m.durationMs = lt.durationSec * 1000;
+				m.coverUrl = lt.coverUrl;
+				return m;
+			}
 			if (row.kind == UnifiedRow::Kind::ApiTrack) {
 				const auto &list = (_searchType == u"lyrics"_q && _apiResult.merged.empty()) ? _directLyrics : _apiResult.merged;
 				if (row.index >= 0 && row.index < int(list.size())) return list[row.index];
@@ -7367,6 +8900,13 @@ private:
 				m.coverUrl = _ymTracks[row.index].coverUrl;
 				return m;
 			}
+			if (row.kind == UnifiedRow::Kind::Audius && row.index < int(_audiusTracks.size())) {
+				m.provider = u"audius"_q; m.externalId = _audiusTracks[row.index].id;
+				m.title = _audiusTracks[row.index].title; m.artists = { _audiusTracks[row.index].artist };
+				m.durationMs = _audiusTracks[row.index].durationSec * 1000;
+				m.coverUrl = _audiusTracks[row.index].coverUrl;
+				return m;
+			}
 			if (row.kind == UnifiedRow::Kind::Catalog && row.index < int(_catalogTracks.size())) {
 				m.provider = u"itunes"_q; m.externalId = _catalogTracks[row.index].id;
 				m.title = _catalogTracks[row.index].title; m.artists = { _catalogTracks[row.index].artist };
@@ -7383,14 +8923,37 @@ private:
 				return m;
 			}
 		}
+		return m;
+	}
+
+	CanonicalTrackMeta canonicalForActiveTrack() const {
+		CanonicalTrackMeta m;
+		if (_mode == Mode::LocalEq && !_currentLocalTrack.title.isEmpty()) {
+			m.provider = platformKeyForSource(_currentLocalTrack.source);
+			m.externalId = _currentLocalTrack.providerTrackId.isEmpty() ? _currentLocalTrack.id : _currentLocalTrack.providerTrackId;
+			m.title = _currentLocalTrack.title;
+			if (!_currentLocalTrack.artist.isEmpty()) m.artists = { _currentLocalTrack.artist };
+			m.album = _currentLocalTrack.album;
+			m.durationMs = _currentLocalTrack.durationSec * 1000;
+			m.coverUrl = _currentLocalTrack.coverUrl;
+			return m;
+		}
 		if (!_activeCanonical.title.isEmpty()) return _activeCanonical;
 		const auto cur = ::Media::Player::instance()->current(AudioMsgId::Type::Song);
 		if (cur.audio() && cur.audio()->song()) {
+			m.provider = u"telegram"_q;
 			m.title = cur.audio()->song()->title;
 			m.artists = { cur.audio()->song()->performer };
 			m.durationMs = int(cur.audio()->duration());
 		}
 		return m;
+	}
+
+	CanonicalTrackMeta canonicalForSelectedRow() const {
+		const int r = _trackList ? _trackList->currentRow() : -1;
+		auto m = canonicalForRow(r);
+		if (!m.title.isEmpty()) return m;
+		return canonicalForActiveTrack();
 	}
 
 	void enqueueSelectedRowManual() {
@@ -7401,8 +8964,17 @@ private:
 		ShowToast(u"+ В очереди (защищено от дизлайка): %1"_q.arg(m.title));
 	}
 
+	static QJsonArray wavePlatformsJson() {
+		QJsonArray arr;
+		for (const auto &p : Current().wavePlatforms) arr.push_back(p);
+		return arr;
+	}
+
 	void startPersonalWave(const QString &sourceLabel = u"Моя волна"_q) {
 		setDockLoading(u"Подбираем «%1»…"_q.arg(sourceLabel), u"WAVE"_q);
+		_playbackOrigin = PlaybackOrigin::Wave;
+		// If user restricted Wave/Radio to specific local/direct platforms, or API isn't configured,
+		// prefer local wave when platforms don't overlap server API!
 		if (!_api || !_api->isConfigured()) {
 			startSmartWave(QString());
 			return;
@@ -7411,6 +8983,9 @@ private:
 		body[u"mode"_q] = u"now"_q;
 		body[u"mood"_q] = Current().waveMood;
 		body[u"language"_q] = Current().waveLanguage;
+		if (!Current().wavePlatforms.isEmpty()) {
+			body[u"platforms"_q] = wavePlatformsJson();
+		}
 		body[u"artist_weights"_q] = LocalMusicStateDb::Instance().exportArtistWeightsJson();
 		body[u"genre_weights"_q] = LocalMusicStateDb::Instance().exportGenreWeightsJson();
 		QJsonArray exArr;
@@ -7422,18 +8997,25 @@ private:
 		const auto weak = QPointer<MusicHubWidget>(this);
 		_api->requestWave(body, [=](ApiWaveResult res) {
 			if (!weak) return;
-			if (!res.ok || res.tracks.empty()) {
+			std::vector<WaveQueueItem> items;
+			const auto &wPlats = Current().wavePlatforms;
+			if (res.ok) {
+				for (auto &t : res.tracks) {
+					if (!wPlats.isEmpty() && !isPlatformAllowed(wPlats, canonicalProviderToPlatformKey(t.provider))) {
+						continue;
+					}
+					WaveQueueItem it;
+					it.meta = std::move(t);
+					items.push_back(std::move(it));
+				}
+			}
+			if (items.empty()) {
 				weak->startSmartWave(QString());
 				return;
 			}
-			std::vector<WaveQueueItem> items;
-			for (auto &t : res.tracks) {
-				WaveQueueItem it;
-				it.meta = std::move(t);
-				items.push_back(std::move(it));
-			}
 			weak->_waveManager.startRadio(std::move(items));
 			weak->_waveActive = true;
+			weak->_playbackOrigin = PlaybackOrigin::Wave;
 			weak->updateSidebarQueueInfo();
 			ShowToast(u"%1: %2 треков (%3)"_q.arg(sourceLabel).arg(weak->_waveManager.items().size()).arg(res.sources.join(u", "_q)));
 			if (const auto *cur = weak->_waveManager.current()) {
@@ -7445,12 +9027,14 @@ private:
 	}
 
 	void startTrackRadioFromSelected() {
-		const auto seed = canonicalForSelectedRow();
+		auto seed = canonicalForActiveTrack();
+		if (seed.title.isEmpty()) seed = canonicalForSelectedRow();
 		if (seed.title.isEmpty()) {
 			startPersonalWave(u"Вкус по треку"_q);
 			return;
 		}
 		setDockLoading(u"Радио · "_q + seed.title, u"RADIO"_q);
+		_playbackOrigin = PlaybackOrigin::Wave;
 		if (!_api || !_api->isConfigured()) {
 			startSmartWave(u"__SIMILAR__"_q);
 			return;
@@ -7458,6 +9042,9 @@ private:
 		QJsonObject body;
 		body[u"mode"_q] = u"seeds"_q;
 		body[u"language"_q] = Current().waveLanguage;
+		if (!Current().wavePlatforms.isEmpty()) {
+			body[u"platforms"_q] = wavePlatformsJson();
+		}
 		QJsonObject sd;
 		sd[u"title"_q] = seed.title;
 		sd[u"artist"_q] = seed.artists.isEmpty() ? QString() : seed.artists.first();
@@ -7472,20 +9059,28 @@ private:
 		const auto weak = QPointer<MusicHubWidget>(this);
 		_api->requestWave(body, [=](ApiWaveResult res) {
 			if (!weak) return;
-			if (!res.ok || res.tracks.empty()) {
+			std::vector<WaveQueueItem> items;
+			const auto &wPlats = Current().wavePlatforms;
+			if (res.ok) {
+				for (auto &t : res.tracks) {
+					if (!wPlats.isEmpty() && !isPlatformAllowed(wPlats, canonicalProviderToPlatformKey(t.provider))) {
+						continue;
+					}
+					WaveQueueItem it;
+					it.meta = std::move(t);
+					items.push_back(std::move(it));
+				}
+			}
+			if (items.empty()) {
 				weak->startSmartWave(u"__SIMILAR__"_q);
 				return;
 			}
-			std::vector<WaveQueueItem> items;
-			for (auto &t : res.tracks) {
-				WaveQueueItem it;
-				it.meta = std::move(t);
-				items.push_back(std::move(it));
-			}
 			weak->_waveManager.startRadio(std::move(items));
 			weak->_waveActive = true;
+			weak->_playbackOrigin = PlaybackOrigin::Wave;
 			weak->updateSidebarQueueInfo();
-			ShowToast(u"Радио по «%1»: %2 треков"_q.arg(seed.title).arg(weak->_waveManager.items().size()));
+			const QString platInfo = wPlats.isEmpty() ? QString() : (u" ["_q + wPlats.join(u", "_q).toUpper() + u"]"_q);
+			ShowToast(u"Радио по «%1»%2: %3 треков"_q.arg(seed.title, platInfo).arg(weak->_waveManager.items().size()));
 			if (const auto *cur = weak->_waveManager.current()) {
 				weak->resolveAndPlayCanonicalTrack(cur->meta, false);
 			} else {
@@ -7501,6 +9096,9 @@ private:
 		body[u"mode"_q] = u"queue"_q;
 		body[u"mood"_q] = Current().waveMood;
 		body[u"language"_q] = Current().waveLanguage;
+		if (!Current().wavePlatforms.isEmpty()) {
+			body[u"platforms"_q] = wavePlatformsJson();
+		}
 		body[u"artist_weights"_q] = LocalMusicStateDb::Instance().exportArtistWeightsJson();
 		if (const auto *cur = _waveManager.current()) {
 			QJsonObject sd;
@@ -7519,29 +9117,77 @@ private:
 			if (!weak) return;
 			weak->_waveRefillInFlight = false;
 			if (res.ok && !res.tracks.empty()) {
-				weak->_waveManager.appendGenerated(res.tracks);
-				weak->updateSidebarQueueInfo();
+				const auto &wPlats = Current().wavePlatforms;
+				std::vector<CanonicalTrackMeta> filtered;
+				for (auto &t : res.tracks) {
+					if (wPlats.isEmpty() || isPlatformAllowed(wPlats, canonicalProviderToPlatformKey(t.provider))) {
+						filtered.push_back(std::move(t));
+					}
+				}
+				if (!filtered.empty()) {
+					weak->_waveManager.appendGenerated(filtered);
+					weak->updateSidebarQueueInfo();
+				}
 			}
 		});
 	}
 
-	void dislikeCurrentTrack() {
-		const auto m = canonicalForSelectedRow();
+	int dropDislikedFromLocalWave(const QString &artist, const QString &title) {
+		const QString normArt = NormalizeMusicText(artist);
+		const QString normTit = NormalizeMusicText(title);
+		int dropped = 0;
+		for (int i = int(_waveQueue.size()) - 1; i >= 0; --i) {
+			const auto &row = _waveQueue[i];
+			QString a, t;
+			if (row.kind == UnifiedRow::Kind::Telegram && row.index >= 0 && row.index < int(_tgTracks.size())) {
+				a = _tgTracks[row.index].artist; t = _tgTracks[row.index].title;
+			} else if (row.kind == UnifiedRow::Kind::Vk && row.index >= 0 && row.index < int(Current().vkLibrary.size())) {
+				a = Current().vkLibrary[row.index].artist; t = Current().vkLibrary[row.index].title;
+			} else if (row.kind == UnifiedRow::Kind::SoundCloud && row.index >= 0 && row.index < int(_scTracks.size())) {
+				a = _scTracks[row.index].artist; t = _scTracks[row.index].title;
+			} else if (row.kind == UnifiedRow::Kind::Yandex && row.index >= 0 && row.index < int(_ymTracks.size())) {
+				a = _ymTracks[row.index].artist; t = _ymTracks[row.index].title;
+			} else if (row.kind == UnifiedRow::Kind::Audius && row.index >= 0 && row.index < int(_audiusTracks.size())) {
+				a = _audiusTracks[row.index].artist; t = _audiusTracks[row.index].title;
+			} else if (row.kind == UnifiedRow::Kind::Local && row.index >= 0 && row.index < int(Current().library.size())) {
+				a = Current().library[row.index].artist; t = Current().library[row.index].title;
+			} else if (row.kind == UnifiedRow::Kind::Liked && row.index >= 0 && row.index < int(Current().likedTracks.size())) {
+				a = Current().likedTracks[row.index].artist; t = Current().likedTracks[row.index].title;
+			}
+			const bool sameArtist = !normArt.isEmpty() && NormalizeMusicText(a) == normArt;
+			const bool sameTitle = !normTit.isEmpty() && NormalizeMusicText(t) == normTit;
+			if (sameArtist || sameTitle) {
+				_waveQueue.erase(_waveQueue.begin() + i);
+				if (i <= _wavePos) --_wavePos;
+				++dropped;
+			}
+		}
+		return dropped;
+	}
+
+	void dislikeRowOrCurrent(int explicitRow) {
+		CanonicalTrackMeta m = (explicitRow >= 0) ? canonicalForRow(explicitRow) : canonicalForActiveTrack();
+		if (m.title.isEmpty()) m = canonicalForSelectedRow();
 		if (m.title.isEmpty()) return;
+
 		const QString artist = m.artists.join(u", "_q);
 		LocalMusicStateDb::Instance().recordDislike(m.artists, m.title);
-		const int dropped = _waveManager.dropDisliked(artist, m.title);
+		const int dropped = _waveManager.dropDisliked(artist, m.title) + dropDislikedFromLocalWave(artist, m.title);
 		updateSidebarQueueInfo();
-		ShowToast(u"Дизлайк: убрано %1 треков артиста из очереди (ручные сохранены)"_q.arg(dropped));
-		if (_waveManager.isRadioActive() && _waveManager.hasNext()) {
-			if (const auto *nxt = _waveManager.advance()) {
-				resolveAndPlayCanonicalTrack(nxt->meta, false);
-				refillWaveQueueIfNeeded();
-				updateSidebarQueueInfo();
-			}
-		} else {
+		ShowToast(u"👎 Дизлайк «%1»: убрано %2 треков артиста из волны и очереди"_q
+			.arg(artist.isEmpty() ? m.title : artist).arg(dropped));
+
+		// Skip to next track if we disliked the currently playing track (or clicked dock Dislike)
+		const auto active = canonicalForActiveTrack();
+		const bool isPlayingTrack = (explicitRow < 0)
+			|| (!active.title.isEmpty() && NormalizeMusicText(active.title) == NormalizeMusicText(m.title));
+		if (isPlayingTrack) {
 			playNext();
 		}
+	}
+
+	void dislikeCurrentTrack() {
+		dislikeRowOrCurrent(-1);
 	}
 
 	void showLyricsDialog(const QString &artist, const QString &title, const QString &text) {
@@ -7831,6 +9477,10 @@ private:
 				loadArtistByName(Current().vkLibrary[row.index].artist);
 				return;
 			}
+			if (row.kind == UnifiedRow::Kind::Liked && row.index >= 0 && row.index < int(Current().likedTracks.size())) {
+				loadArtistByName(Current().likedTracks[row.index].artist);
+				return;
+			}
 			if (row.kind == UnifiedRow::Kind::Local && row.index < int(Current().library.size())) {
 				loadArtistByName(Current().library[row.index].artist);
 				return;
@@ -7939,6 +9589,23 @@ private:
 			downloadAudiusTrack(_audiusTracks[row.index]);
 		} else if (row.kind == UnifiedRow::Kind::Catalog && row.index < int(_catalogTracks.size())) {
 			downloadCatalogTrack(_catalogTracks[row.index]);
+		} else if (row.kind == UnifiedRow::Kind::Liked && row.index >= 0 && row.index < int(Current().likedTracks.size())) {
+			const auto &t = Current().likedTracks[row.index];
+			if (!t.localPath.isEmpty() && QFileInfo::exists(t.localPath)) {
+				const QString dest = QFileDialog::getSaveFileName(this, u"Save Track"_q, QDir::home().filePath(SanitizeFileName(t.artist + u" - "_q + t.title) + u"."_q + QFileInfo(t.localPath).suffix()));
+				if (!dest.isEmpty()) { QFile::remove(dest); QFile::copy(t.localPath, dest); ShowToast(u"⬇ Saved!"_q); }
+			} else {
+				CatalogTrackRef ct;
+				ct.source = t.source;
+				ct.id = t.providerTrackId.isEmpty() ? t.id : t.providerTrackId;
+				ct.title = t.title;
+				ct.artist = t.artist;
+				ct.previewUrl = t.externalUrl;
+				if (t.source == TrackSource::SoundCloud && !ct.id.isEmpty()) downloadSoundCloudTrack(ct);
+				else if (t.source == TrackSource::YandexMusic && !ct.id.isEmpty()) downloadYandexTrack(ct);
+				else if (t.source == TrackSource::Audius && !ct.id.isEmpty()) downloadAudiusTrack(ct);
+				else downloadCatalogTrack(ct);
+			}
 		} else if (row.kind == UnifiedRow::Kind::Local && row.index < int(Current().library.size())) {
 			const auto &t = Current().library[row.index];
 			if (!t.localPath.isEmpty() && QFileInfo::exists(t.localPath)) {
@@ -7953,41 +9620,17 @@ private:
 		const int row = _plTracksList->currentRow();
 		const auto &pl = Current().playlists[_selectedPlaylist];
 		if (row < 0 || row >= int(pl.tracks.size())) return;
-		const auto &t = pl.tracks[row];
-		if (!t.localPath.isEmpty() && QFileInfo::exists(t.localPath)) {
-			::Media::Player::instance()->pause(AudioMsgId::Type::Song);
-			startLocalTrack(t, 0.0);
-			return;
-		}
-		CatalogTrackRef ct;
-		ct.source = t.source;
-		ct.id = t.providerTrackId.isEmpty() ? t.id : t.providerTrackId;
-		ct.title = t.title;
-		ct.artist = t.artist;
-		ct.artistId = t.artistId;
-		ct.album = t.album;
-		ct.durationSec = t.durationSec;
-		ct.coverUrl = t.coverUrl;
-		ct.previewUrl = t.externalUrl;
-		ct.externalUrl = t.externalUrl;
-		// Cross-device .xgpl hydration: stream full track directly if provider token is configured!
-		if (t.source == TrackSource::SoundCloud && !ct.id.isEmpty() && !ServiceToken(u"soundcloud"_q).isEmpty()) {
-			playSoundCloudTrack(ct);
-			return;
-		}
-		if (t.source == TrackSource::YandexMusic && !ct.id.isEmpty() && !ServiceToken(u"yandex"_q).isEmpty()) {
-			playYandexTrack(ct);
-			return;
-		}
-		if (t.source == TrackSource::Audius && !ct.id.isEmpty()) {
-			playAudiusTrack(ct);
-			return;
-		}
-		playCatalogTrackSmart(ct);
+		_waveActive = false;
+		_waveManager = WaveQueueManager{};
+		_playbackOrigin = PlaybackOrigin::Playlist;
+		_lastPlRow = row;
+		updateSidebarQueueInfo();
+		playMusicTrack(pl.tracks[row]);
 	}
 
 	void startSmartWave(const QString &vibeQuery) {
 		_waveActive = true;
+		_playbackOrigin = PlaybackOrigin::Wave;
 		_waveQueue.clear();
 		QStringList keywords;
 		if (vibeQuery == u"__SIMILAR__"_q) {
@@ -8000,29 +9643,46 @@ private:
 		} else if (!vibeQuery.isEmpty()) {
 			keywords = vibeQuery.split(' ', Qt::SkipEmptyParts);
 		}
+
+		// Respect user dislikes & wavePlatforms multi-select filter!
+		const auto weightsObj = LocalMusicStateDb::Instance().exportArtistWeightsJson();
+		auto isArtistDisliked = [&](const QString &artist) {
+			const QString k = NormalizeMusicText(artist);
+			if (k.isEmpty()) return false;
+			return weightsObj.value(k).toDouble(0.0) <= -1.5;
+		};
+		const auto &wPlats = Current().wavePlatforms;
+
 		std::vector<UnifiedRow> matched, fallback;
-		auto pushMatches = [&](const QString &hay, UnifiedRow row) {
+		auto pushMatches = [&](const QString &artist, const QString &title, const QString &platKey, UnifiedRow row) {
+			if (!isPlatformAllowed(wPlats, platKey)) return;
+			if (isArtistDisliked(artist)) return;
+			const QString hay = (artist + ' ' + title).toLower();
 			bool hit = keywords.isEmpty();
 			for (const auto &k : keywords) if (hay.contains(k)) { hit = true; break; }
 			(hit ? matched : fallback).push_back(row);
 		};
+		for (int i = 0; i < int(Current().likedTracks.size()); ++i) {
+			const auto &lt = Current().likedTracks[i];
+			pushMatches(lt.artist, lt.title, platformKeyForSource(lt.source), { UnifiedRow::Kind::Liked, i });
+		}
 		for (int i = 0; i < int(_tgTracks.size()); ++i) {
-			pushMatches((_tgTracks[i].artist + ' ' + _tgTracks[i].title).toLower(), { UnifiedRow::Kind::Telegram, i });
+			pushMatches(_tgTracks[i].artist, _tgTracks[i].title, u"tg"_q, { UnifiedRow::Kind::Telegram, i });
 		}
 		for (int i = 0; i < int(Current().vkLibrary.size()); ++i) {
-			pushMatches((Current().vkLibrary[i].artist + ' ' + Current().vkLibrary[i].title).toLower(), { UnifiedRow::Kind::Vk, i });
+			pushMatches(Current().vkLibrary[i].artist, Current().vkLibrary[i].title, u"vk"_q, { UnifiedRow::Kind::Vk, i });
 		}
 		for (int i = 0; i < int(_scTracks.size()); ++i) {
-			pushMatches((_scTracks[i].artist + ' ' + _scTracks[i].title).toLower(), { UnifiedRow::Kind::SoundCloud, i });
+			pushMatches(_scTracks[i].artist, _scTracks[i].title, u"sc"_q, { UnifiedRow::Kind::SoundCloud, i });
 		}
 		for (int i = 0; i < int(_ymTracks.size()); ++i) {
-			pushMatches((_ymTracks[i].artist + ' ' + _ymTracks[i].title).toLower(), { UnifiedRow::Kind::Yandex, i });
+			pushMatches(_ymTracks[i].artist, _ymTracks[i].title, u"ym"_q, { UnifiedRow::Kind::Yandex, i });
 		}
 		for (int i = 0; i < int(_audiusTracks.size()); ++i) {
-			pushMatches((_audiusTracks[i].artist + ' ' + _audiusTracks[i].title).toLower(), { UnifiedRow::Kind::Audius, i });
+			pushMatches(_audiusTracks[i].artist, _audiusTracks[i].title, u"audius"_q, { UnifiedRow::Kind::Audius, i });
 		}
 		for (int i = 0; i < int(Current().library.size()); ++i) {
-			pushMatches((Current().library[i].artist + ' ' + Current().library[i].title).toLower(), { UnifiedRow::Kind::Local, i });
+			pushMatches(Current().library[i].artist, Current().library[i].title, u"local"_q, { UnifiedRow::Kind::Local, i });
 		}
 		std::mt19937 rng(uint32_t(QDateTime::currentMSecsSinceEpoch()));
 		std::shuffle(matched.begin(), matched.end(), rng);
@@ -8030,24 +9690,23 @@ private:
 		_waveQueue = std::move(matched);
 		for (const auto &f : fallback) _waveQueue.push_back(f);
 		if (_waveQueue.empty()) {
+			_waveActive = false;
 			clearDockLoading(true);
-			ShowToast(u"Пока нет треков для волны — открой поиск или подключи источники."_q);
+			ShowToast(wPlats.isEmpty()
+				? u"Пока нет треков для волны — открой поиск или подключи источники."_q
+				: u"Нет треков для выбранных площадок волны (%1)."_q.arg(wPlats.join(u", "_q).toUpper()));
 			return;
 		}
 		_wavePos = -1;
-		advanceWave();
+		advanceWave(1);
 	}
 
-	void advanceWave() {
-		if (_waveQueue.empty()) {
-			clearDockLoading(true);
-			return;
+	bool playWaveRow(const UnifiedRow &row) {
+		if (row.kind == UnifiedRow::Kind::Liked && row.index >= 0 && row.index < int(Current().likedTracks.size())) {
+			playMusicTrack(Current().likedTracks[row.index]);
+			return true;
 		}
-		_wavePos = (_wavePos + 1) % int(_waveQueue.size());
-		updateSidebarQueueInfo();
-		const auto &row = _waveQueue[_wavePos];
-		_statusLbl->setText(u"🔥 Wave %1/%2"_q.arg(_wavePos + 1).arg(_waveQueue.size()));
-		if (row.kind == UnifiedRow::Kind::Telegram && row.index < int(_tgTracks.size())) {
+		if (row.kind == UnifiedRow::Kind::Telegram && row.index >= 0 && row.index < int(_tgTracks.size())) {
 			const auto &tg = _tgTracks[row.index];
 			if (tg.doc) {
 				setDockLoading(tg.artist + u" — "_q + tg.title, u"TG"_q);
@@ -8055,8 +9714,11 @@ private:
 				_localAudio.reset(); _localPlaying = false; _mode = Mode::TelegramLive;
 				::Media::Player::instance()->play(AudioMsgId(tg.doc, tg.fullId));
 				syncFromTelegramPlayer();
+				return true;
 			}
-		} else if (row.kind == UnifiedRow::Kind::Vk && row.index < int(Current().vkLibrary.size())) {
+			return false;
+		}
+		if (row.kind == UnifiedRow::Kind::Vk && row.index >= 0 && row.index < int(Current().vkLibrary.size())) {
 			const auto &vt = Current().vkLibrary[row.index];
 			CanonicalTrackMeta meta;
 			meta.provider = u"vk"_q;
@@ -8066,16 +9728,54 @@ private:
 			meta.durationMs = vt.durationSec * 1000;
 			meta.coverUrl = vt.coverUrl;
 			resolveAndPlayCanonicalTrack(meta, false);
-		} else if (row.kind == UnifiedRow::Kind::SoundCloud && row.index < int(_scTracks.size())) {
-			playSoundCloudTrack(_scTracks[row.index]);
-		} else if (row.kind == UnifiedRow::Kind::Yandex && row.index < int(_ymTracks.size())) {
-			playYandexTrack(_ymTracks[row.index]);
-		} else if (row.kind == UnifiedRow::Kind::Audius && row.index < int(_audiusTracks.size())) {
-			playAudiusTrack(_audiusTracks[row.index]);
-		} else if (row.kind == UnifiedRow::Kind::Local && row.index < int(Current().library.size())) {
-			::Media::Player::instance()->pause(AudioMsgId::Type::Song);
-			startLocalTrack(Current().library[row.index], 0.0);
+			return true;
 		}
+		if (row.kind == UnifiedRow::Kind::SoundCloud && row.index >= 0 && row.index < int(_scTracks.size())) {
+			playSoundCloudTrack(_scTracks[row.index]);
+			return true;
+		}
+		if (row.kind == UnifiedRow::Kind::Yandex && row.index >= 0 && row.index < int(_ymTracks.size())) {
+			if (!ServiceToken(u"yandex"_q).isEmpty()) playYandexTrack(_ymTracks[row.index]);
+			else playCatalogTrackSmart(_ymTracks[row.index]);
+			return true;
+		}
+		if (row.kind == UnifiedRow::Kind::Audius && row.index >= 0 && row.index < int(_audiusTracks.size())) {
+			playAudiusTrack(_audiusTracks[row.index]);
+			return true;
+		}
+		if (row.kind == UnifiedRow::Kind::Local && row.index >= 0 && row.index < int(Current().library.size())) {
+			const auto &t = Current().library[row.index];
+			if (!t.localPath.isEmpty() && QFileInfo::exists(t.localPath)) {
+				::Media::Player::instance()->pause(AudioMsgId::Type::Song);
+				startLocalTrack(t, 0.0);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool advanceWave(int delta = 1) {
+		if (_waveQueue.empty()) {
+			_waveActive = false;
+			clearDockLoading(true);
+			return false;
+		}
+		const int n = int(_waveQueue.size());
+		for (int attempt = 0; attempt < n; ++attempt) {
+			if (_wavePos < 0) _wavePos = (delta >= 0) ? 0 : (n - 1);
+			else _wavePos = (_wavePos + delta + n) % n;
+			const auto &row = _waveQueue[_wavePos];
+			if (playWaveRow(row)) {
+				updateSidebarQueueInfo();
+				if (_statusLbl) _statusLbl->setText(u"🔥 Wave %1/%2"_q.arg(_wavePos + 1).arg(n));
+				return true;
+			}
+		}
+		// All rows in stale wave queue became invalid — cleanly exit wave mode!
+		_waveQueue.clear();
+		_waveActive = false;
+		clearDockLoading(true);
+		return false;
 	}
 
 	void startLocalTrack(const MusicTrack &t, double startSec) {
@@ -8148,6 +9848,56 @@ private:
 		}
 	}
 
+	bool isPlayableMainRow(int r) const {
+		if (r < 0 || r >= int(_rows.size())) return false;
+		const auto k = _rows[r].kind;
+		return k != UnifiedRow::Kind::ApiArtist
+			&& k != UnifiedRow::Kind::ApiAlbum
+			&& k != UnifiedRow::Kind::ApiPlaylist;
+	}
+
+	bool stepMainList(int delta) {
+		if (!_trackList || _trackList->count() <= 0 || _rows.empty()) return false;
+		const int n = std::min(_trackList->count(), int(_rows.size()));
+		int cur = _trackList->currentRow();
+		if (cur < 0 || cur >= n) cur = (_lastMainRow >= 0 && _lastMainRow < n) ? _lastMainRow : (delta >= 0 ? -1 : 0);
+		for (int step = 1; step <= n; ++step) {
+			const int nextRow = (cur + delta * step + n * 4) % n;
+			if (isPlayableMainRow(nextRow)) {
+				_trackList->setCurrentRow(nextRow);
+				playSelectedRow();
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool stepPlaylist(int delta) {
+		if (_selectedPlaylist < 0 || _selectedPlaylist >= int(Current().playlists.size()) || !_plTracksList) return false;
+		const auto &pl = Current().playlists[_selectedPlaylist];
+		const int n = int(pl.tracks.size());
+		if (n <= 0) return false;
+		int cur = _plTracksList->currentRow();
+		if (cur < 0 || cur >= n) cur = (_lastPlRow >= 0 && _lastPlRow < n) ? _lastPlRow : 0;
+		const int nextRow = (cur + delta + n) % n;
+		_plTracksList->setCurrentRow(nextRow);
+		playSelectedPlaylistTrack();
+		return true;
+	}
+
+	bool stepArtistList(int delta) {
+		if (!_artistTracksList || _artistTopTracks.empty()) return false;
+		const int n = int(_artistTopTracks.size());
+		int cur = _artistTracksList->currentRow();
+		if (cur < 0 || cur >= n) cur = (_lastArtistRow >= 0 && _lastArtistRow < n) ? _lastArtistRow : 0;
+		const int nextRow = (cur + delta + n) % n;
+		_artistTracksList->setCurrentRow(nextRow);
+		_lastArtistRow = nextRow;
+		_playbackOrigin = PlaybackOrigin::Artist;
+		playCatalogTrackSmart(_artistTopTracks[nextRow]);
+		return true;
+	}
+
 	void playNext() {
 		if (_waveManager.isRadioActive() && _waveManager.hasNext()) {
 			if (!_activeCanonical.title.isEmpty() && _totalDurSec > 20.0 && _currentPosSec < _totalDurSec * 0.5) {
@@ -8160,63 +9910,73 @@ private:
 				return;
 			}
 		}
-		if (_waveActive && !_waveQueue.empty()) { advanceWave(); return; }
-		if (_mode == Mode::TelegramLive && ::Media::Player::instance()->next(AudioMsgId::Type::Song)) return;
-		if (_trackList->count() > 0) {
-			_trackList->setCurrentRow((_trackList->currentRow() + 1) % _trackList->count());
-			playSelectedRow();
+		if (_waveActive && !_waveQueue.empty()) {
+			if (advanceWave(1)) return;
 		}
+		if (_playbackOrigin == PlaybackOrigin::Playlist && stepPlaylist(1)) return;
+		if (_playbackOrigin == PlaybackOrigin::Artist && stepArtistList(1)) return;
+		if (_playbackOrigin == PlaybackOrigin::MainList && _trackList && _trackList->count() > 1 && stepMainList(1)) return;
+		if (_mode == Mode::TelegramLive && ::Media::Player::instance()->next(AudioMsgId::Type::Song)) return;
+		if (stepMainList(1)) return;
+		if (stepPlaylist(1)) return;
 	}
 
 	void playPrevious() {
-		if (_mode == Mode::TelegramLive && ::Media::Player::instance()->previous(AudioMsgId::Type::Song)) return;
-		if (_trackList->count() > 0) {
-			_trackList->setCurrentRow((_trackList->currentRow() - 1 + _trackList->count()) % _trackList->count());
-			playSelectedRow();
+		if (_waveActive && !_waveQueue.empty()) {
+			if (advanceWave(-1)) return;
 		}
+		if (_playbackOrigin == PlaybackOrigin::Playlist && stepPlaylist(-1)) return;
+		if (_playbackOrigin == PlaybackOrigin::Artist && stepArtistList(-1)) return;
+		if (_playbackOrigin == PlaybackOrigin::MainList && _trackList && _trackList->count() > 1 && stepMainList(-1)) return;
+		if (_mode == Mode::TelegramLive && ::Media::Player::instance()->previous(AudioMsgId::Type::Song)) return;
+		if (stepMainList(-1)) return;
+		if (stepPlaylist(-1)) return;
 	}
 
-	void pinActiveTrackToProfile() {
+	void sendActiveTrackToSaved() {
 		if (_mode == Mode::TelegramLive) {
 			const auto cur = ::Media::Player::instance()->current(AudioMsgId::Type::Song);
 			if (const auto doc = cur.audio()) {
-				doc->session().data().savedMusic().save(doc, Data::FileOriginMessage(cur.contextId()));
-				ShowToast(u"★ Playing track pinned to your Telegram Profile!"_q);
+				ForwardTelegramTrackToSaved(cur.contextId(), doc);
 				return;
 			}
 		}
 		if (!_currentLocalTrack.localPath.isEmpty() && QFileInfo::exists(_currentLocalTrack.localPath)) {
-			UploadAudioToTelegramProfile(_currentLocalTrack.localPath);
+			SendAudioToTelegramSaved(_currentLocalTrack.localPath);
 			return;
 		}
-		pinSelectedRowToProfile();
+		sendSelectedRowToSaved();
 	}
 
-	void pinSelectedRowToProfile() {
+	void sendSelectedRowToSaved() {
 		const int r = _trackList->currentRow();
 		if (r < 0 || r >= int(_rows.size())) return;
 		const auto &row = _rows[r];
 		if (row.kind == UnifiedRow::Kind::Telegram && row.index < int(_tgTracks.size())) {
 			const auto &tg = _tgTracks[row.index];
-			if (tg.doc) {
-				tg.doc->session().data().savedMusic().save(tg.doc, Data::FileOriginMessage(tg.fullId));
-				ShowToast(u"★ Track pinned to your Telegram Profile!"_q);
+			if (tg.doc) ForwardTelegramTrackToSaved(tg.fullId, tg.doc);
+		} else if (row.kind == UnifiedRow::Kind::Liked && row.index >= 0 && row.index < int(Current().likedTracks.size())) {
+			const auto &t = Current().likedTracks[row.index];
+			if (!t.localPath.isEmpty() && QFileInfo::exists(t.localPath)) {
+				SendAudioToTelegramSaved(t.localPath);
+			} else {
+				ShowToast(u"Сначала включи трек или скачай его, чтобы переслать в Избранное."_q);
 			}
 		} else if (row.kind == UnifiedRow::Kind::SoundCloud && row.index < int(_scTracks.size())) {
 			resolveAndCacheSoundCloud(_scTracks[row.index], 0, [](const QString &cachedPath) {
-				UploadAudioToTelegramProfile(cachedPath);
+				SendAudioToTelegramSaved(cachedPath);
 			});
 		} else if (row.kind == UnifiedRow::Kind::Yandex && row.index < int(_ymTracks.size())) {
 			resolveAndCacheYandex(_ymTracks[row.index], 0, [](const QString &cachedPath) {
-				UploadAudioToTelegramProfile(cachedPath);
+				SendAudioToTelegramSaved(cachedPath);
 			});
 		} else if (row.kind == UnifiedRow::Kind::Audius && row.index < int(_audiusTracks.size())) {
 			resolveAndCacheAudius(_audiusTracks[row.index], 0, [](const QString &cachedPath) {
-				UploadAudioToTelegramProfile(cachedPath);
+				SendAudioToTelegramSaved(cachedPath);
 			});
 		} else if (row.kind == UnifiedRow::Kind::Local && row.index < int(Current().library.size())) {
 			const auto &t = Current().library[row.index];
-			if (!t.localPath.isEmpty() && QFileInfo::exists(t.localPath)) UploadAudioToTelegramProfile(t.localPath);
+			if (!t.localPath.isEmpty() && QFileInfo::exists(t.localPath)) SendAudioToTelegramSaved(t.localPath);
 		}
 	}
 
@@ -8273,6 +10033,8 @@ private:
 			addCatalogTrackToPlaylist(_audiusTracks[row.index]);
 		} else if (row.kind == UnifiedRow::Kind::Catalog && row.index < int(_catalogTracks.size())) {
 			addCatalogTrackToPlaylist(_catalogTracks[row.index]);
+		} else if (row.kind == UnifiedRow::Kind::Liked && row.index >= 0 && row.index < int(Current().likedTracks.size())) {
+			addTrackToChosenPlaylist(Current().likedTracks[row.index]);
 		} else if (row.kind == UnifiedRow::Kind::Local && row.index < int(Current().library.size())) {
 			addTrackToChosenPlaylist(Current().library[row.index]);
 		}
@@ -8300,7 +10062,10 @@ private:
 		};
 
 		if (uiVisible) {
-			_uiAnimPhase += 0.12;
+			const auto &spd = Current().theme.animSpeed;
+			const double step = (spd == u"off"_q) ? 0.0
+				: (spd == u"calm"_q ? 0.05 : (spd == u"energetic"_q ? 0.22 : 0.12));
+			_uiAnimPhase += step;
 			if (_dockLoading) updateDockLoadingFrame();
 			for (auto *b : _animButtons) b->stepAnimation();
 			if (_homeSection && _homeSection->isVisible()) {
@@ -8463,6 +10228,12 @@ private:
 	}
 
 	RootBackdropCanvas *_rootCanvas = nullptr;
+	QBoxLayout *_outerBox = nullptr;
+	QFrame *_railFrame = nullptr;
+	QBoxLayout *_railLayout = nullptr;
+	QWidget *_stageHost = nullptr;
+	QVBoxLayout *_stageWrap = nullptr;
+	QWidget *_topHeaderWidget = nullptr;
 	HeroVisualizerWidget *_hero = nullptr;
 	GlassDockBar *_dockBar = nullptr;
 	TrackRowDelegate *_trackDelegate = nullptr;
@@ -8474,6 +10245,17 @@ private:
 	QPushButton *_btnPickAccent = nullptr;
 	QComboBox *_topBarVizCombo = nullptr;
 	QComboBox *_heroEffectCombo = nullptr;
+	QComboBox *_railPosCombo = nullptr;
+	QComboBox *_dockPosCombo = nullptr;
+	QComboBox *_dockStyleCombo = nullptr;
+	QComboBox *_rowDensityCombo = nullptr;
+	QComboBox *_animSpeedCombo = nullptr;
+	QCheckBox *_chkShowHero = nullptr;
+	QFontComboBox *_fontFamilyCombo = nullptr;
+	QSlider *_slFontScale = nullptr;
+	QLabel *_lblFontScale = nullptr;
+	QSlider *_slTopBarOpacity = nullptr;
+	QLabel *_lblTopBarOpacity = nullptr;
 	QSlider *_slThemeGlow = nullptr;
 	QSlider *_slThemeRadius = nullptr;
 	QSlider *_slThemeBlur = nullptr;
@@ -8487,13 +10269,26 @@ private:
 	std::vector<VectorIconButton*> _animButtons;
 	std::vector<VibeMosaicCard*> _vibeCards;
 	QWidget *_homeSection = nullptr;
+	QHBoxLayout *_likedShelfLay = nullptr;
+	QString _activeHomeLikesFilter;
+	QString _activeHomeFilterLabel;
 	QWidget *_searchHeaderRow = nullptr;
+	std::vector<QPushButton*> _platformFilterChips;
 	QLabel *_recentTitleLbl = nullptr;
 	QLabel *_bgStatusLbl = nullptr;
 	QLabel *_dockCoverLbl = nullptr;
 	QLabel *_dockTitleLbl = nullptr;
 	QLabel *_dockArtistLbl = nullptr;
 	QLabel *_dockQualityLbl = nullptr;
+	VectorIconButton *_dockLikeBtn = nullptr;
+	VectorIconButton *_volBtn = nullptr;
+	QSlider *_volSlider = nullptr;
+	bool _updatingVol = false;
+	bool _scAutoFetchTried = false;
+	PlaybackOrigin _playbackOrigin = PlaybackOrigin::MainList;
+	int _lastMainRow = -1;
+	int _lastPlRow = -1;
+	int _lastArtistRow = -1;
 	bool _dockLoading = false;
 	QString _dockLoadingSub;
 	QString _dockLoadingBadge;
@@ -8621,10 +10416,15 @@ private:
 // and Wave/Radio auto-advance keep playing seamlessly in the background!
 QPointer<MusicHubWidget> gPersistentHub;
 
-class PersistentHubHost final : public Ui::RpWidget {
+// Frameless translucent LayerWidget: ZERO GenericBox #0d0e11 corner bleed and ZERO bottom gray lip!
+class MusicLayerWidget final : public Ui::LayerWidget {
 public:
-	PersistentHubHost(QWidget *parent, int initialTab, const QString &importXgplPath, Fn<void()> onClose)
-	: Ui::RpWidget(parent) {
+	MusicLayerWidget(int initialTab, const QString &importXgplPath)
+	: Ui::LayerWidget(nullptr) {
+		setAttribute(Qt::WA_TranslucentBackground, true);
+		setAttribute(Qt::WA_NoSystemBackground, true);
+		setAutoFillBackground(false);
+
 		auto *lay = new QVBoxLayout(this);
 		lay->setContentsMargins(0, 0, 0, 0);
 		lay->setSpacing(0);
@@ -8649,15 +10449,36 @@ public:
 			gPersistentHub->importXgplAndOpen(importXgplPath, targetTab);
 			gPersistentHub->openTab(targetTab);
 		}
-		gPersistentHub->setCloseCallback(std::move(onClose));
+		gPersistentHub->setCloseCallback([this] { closeLayer(); });
 		gPersistentHub->setParent(this);
 		lay->addWidget(gPersistentHub);
 		gPersistentHub->show();
 		gPersistentHub->onWindowShown();
-		setMinimumHeight(680);
 	}
 
-	~PersistentHubHost() override {
+	~MusicLayerWidget() override {
+		detachHub();
+	}
+
+	void parentResized() override {
+		if (const auto p = parentWidget()) {
+			const int w = std::min(1040, std::max(720, p->width() - 40));
+			const int h = std::min(740, std::max(580, p->height() - 40));
+			setGeometry((p->width() - w) / 2, (p->height() - h) / 2, w, h);
+		}
+	}
+
+protected:
+	void closeHook() override {
+		detachHub();
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		// Intentionally empty: RootBackdropCanvas draws the rounded frameless surface directly!
+	}
+
+private:
+	void detachHub() {
 		if (gPersistentHub && gPersistentHub->parentWidget() == this) {
 			gPersistentHub->setCloseCallback(nullptr);
 			gPersistentHub->onWindowHidden();
@@ -8679,15 +10500,9 @@ void OpenPlayer(std::shared_ptr<Ui::Show> show, int initialTab, const QString &i
 		if (!controller) return;
 		show = controller->uiShow();
 	}
-	show->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setWidth(960);
-		box->setNoContentMargin(true);
-		box->addRow(
-			object_ptr<PersistentHubHost>(box, initialTab, importXgplPath, [=] {
-				box->closeBox();
-			}),
-			QMargins(0, 0, 0, 0));
-	}));
+	show->showLayer(
+		std::make_unique<MusicLayerWidget>(initialTab, importXgplPath),
+		Ui::LayerOption::KeepOther);
 }
 
 void FillMessageMenu(
@@ -8797,7 +10612,8 @@ void PaintTopBarVisualization(
 		c1 = c1.lighter(175);
 	}
 
-	const double glowScale = std::clamp(skin.glowPct / 100.0, 0.18, 1.0);
+	const double opacityScale = std::clamp(th.topBarVizOpacity / 100.0, 0.20, 1.0);
+	const double glowScale = std::clamp(skin.glowPct / 100.0, 0.18, 1.0) * opacityScale;
 	const double clampedProg = std::clamp(progress01, 0.0, 1.0);
 	const double w = double(rect.width());
 	const double h = double(rect.height());

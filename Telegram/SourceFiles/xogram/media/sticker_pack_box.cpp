@@ -26,21 +26,28 @@
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 
+#include <QtCore/QBuffer>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QMimeData>
 #include <QtCore/QMimeDatabase>
 #include <QtCore/QProcess>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTemporaryDir>
+#include <QtCore/QUrl>
 #include <QtGui/QClipboard>
 #include <QtGui/QDesktopServices>
+#include <QtGui/QDragEnterEvent>
+#include <QtGui/QDropEvent>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QImageReader>
 #include <QtGui/QImageWriter>
 #include <QtGui/QPainterPath>
+#include <QtWidgets/QColorDialog>
+#include <QtWidgets/QInputDialog>
 
 #include <algorithm>
 #include <cmath>
@@ -218,23 +225,85 @@ constexpr auto kMaxStaticBytes = qint64(512 * 1024);
 	return img.save(path, "PNG");
 }
 
+[[nodiscard]] qint64 EstimateStickerWebpBytes(const QImage &img) {
+	if (img.isNull()) return 0;
+	QByteArray buf;
+	QBuffer io(&buf);
+	io.open(QIODevice::WriteOnly);
+	const bool hasWebp = QImageWriter::supportedImageFormats().contains("webp");
+	QImageWriter w(&io, hasWebp ? "webp" : "png");
+	w.setQuality(86);
+	w.write(img);
+	return buf.size();
+}
+
 class StickerPreviewWidget final : public Ui::RpWidget {
 public:
+	enum class Backdrop { Checkerboard, TelegramDark, TelegramLight };
+
 	explicit StickerPreviewWidget(QWidget *parent)
 	: Ui::RpWidget(parent) {
-		resize(width(), 220);
+		setAcceptDrops(true);
+		resize(width(), 248);
 	}
 
-	void setPreviewImage(const QImage &img, const QString &caption) {
+	void setDropCallback(Fn<void(QStringList)> cb) {
+		_onDrop = std::move(cb);
+	}
+
+	void setBackdrop(Backdrop b) {
+		if (_backdrop != b) {
+			_backdrop = b;
+			update();
+		}
+	}
+
+	void setBusy(bool busy) {
+		if (_busy != busy) {
+			_busy = busy;
+			update();
+		}
+	}
+
+	void setPreviewImage(const QImage &img, const QString &caption, qint64 estimatedBytes = 0) {
 		_preview = img.isNull()
 			? QPixmap()
 			: QPixmap::fromImage(img.scaled(
 				192, 192, Qt::KeepAspectRatio, Qt::SmoothTransformation));
 		_caption = caption;
+		_estimatedBytes = estimatedBytes;
+		_busy = false;
 		update();
 	}
 
 protected:
+	void dragEnterEvent(QDragEnterEvent *e) override {
+		if (e->mimeData() && e->mimeData()->hasUrls()) {
+			e->acceptProposedAction();
+			_dragHover = true;
+			update();
+		}
+	}
+
+	void dragLeaveEvent(QDragLeaveEvent *) override {
+		_dragHover = false;
+		update();
+	}
+
+	void dropEvent(QDropEvent *e) override {
+		_dragHover = false;
+		update();
+		if (!e->mimeData() || !e->mimeData()->hasUrls() || !_onDrop) return;
+		QStringList paths;
+		for (const auto &u : e->mimeData()->urls()) {
+			if (u.isLocalFile()) paths << u.toLocalFile();
+		}
+		if (!paths.isEmpty()) {
+			e->acceptProposedAction();
+			_onDrop(paths);
+		}
+	}
+
 	void paintEvent(QPaintEvent *) override {
 		QPainter p(this);
 		p.setRenderHint(QPainter::Antialiasing, true);
@@ -249,30 +318,80 @@ protected:
 			p,
 			QRectF(box),
 			theme,
-			false,
+			_dragHover,
 			false,
 			double(theme.radius));
 
-		// Transparency checkerboard in center square
-		const auto side = std::min(box.height() - 28, 176);
-		const auto sq = QRect(
-			box.center().x() - side / 2,
+		const auto stage = QRect(
+			box.left() + 10,
 			box.top() + 8,
-			side,
-			side);
+			box.width() - 20,
+			box.height() - 34);
+
 		p.save();
 		QPainterPath clip;
-		clip.addRoundedRect(sq, std::min(theme.radius - 2, 12), std::min(theme.radius - 2, 12));
+		clip.addRoundedRect(stage, 12, 12);
 		p.setClipPath(clip);
-		constexpr int cell = 12;
-		for (int y = sq.top(); y < sq.bottom(); y += cell) {
-			for (int x = sq.left(); x < sq.right(); x += cell) {
-				const auto dark = (((x - sq.left()) / cell + (y - sq.top()) / cell) % 2) == 0;
-				p.fillRect(x, y, cell, cell, dark ? QColor(33, 34, 39) : QColor(42, 43, 49));
+
+		if (_backdrop == Backdrop::TelegramDark) {
+			QLinearGradient bg(stage.topLeft(), stage.bottomRight());
+			bg.setColorAt(0.0, QColor(0x0f, 0x17, 0x24));
+			bg.setColorAt(0.5, QColor(0x16, 0x20, 0x2f));
+			bg.setColorAt(1.0, QColor(0x0d, 0x15, 0x20));
+			p.fillRect(stage, bg);
+			// Mock incoming chat bubble on the left for true scale context!
+			const QRect bubble(stage.left() + 14, stage.top() + 14, 154, 42);
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(0x1d, 0x29, 0x3b));
+			p.drawRoundedRect(bubble, 12, 12);
+			auto bf = font(); bf.setPointSize(8); p.setFont(bf);
+			p.setPen(QColor(0xe2, 0xe8, 0xf0));
+			p.drawText(bubble.adjusted(10, 6, -10, -14), Qt::AlignLeft | Qt::AlignVCenter, u"Скинь стикер 😄"_q);
+			p.setPen(QColor(0x88, 0x99, 0xb0));
+			p.drawText(bubble.adjusted(10, 22, -8, -4), Qt::AlignRight | Qt::AlignVCenter, u"14:20"_q);
+		} else if (_backdrop == Backdrop::TelegramLight) {
+			QLinearGradient bg(stage.topLeft(), stage.bottomRight());
+			bg.setColorAt(0.0, QColor(0xd7, 0xe6, 0xd4));
+			bg.setColorAt(0.5, QColor(0xc9, 0xde, 0xc7));
+			bg.setColorAt(1.0, QColor(0xdc, 0xea, 0xd6));
+			p.fillRect(stage, bg);
+			const QRect bubble(stage.left() + 14, stage.top() + 14, 154, 42);
+			p.setPen(Qt::NoPen);
+			p.setBrush(Qt::white);
+			p.drawRoundedRect(bubble, 12, 12);
+			auto bf = font(); bf.setPointSize(8); p.setFont(bf);
+			p.setPen(QColor(0x18, 0x1c, 0x22));
+			p.drawText(bubble.adjusted(10, 6, -10, -14), Qt::AlignLeft | Qt::AlignVCenter, u"Скинь стикер 😄"_q);
+			p.setPen(QColor(0x6b, 0x72, 0x80));
+			p.drawText(bubble.adjusted(10, 22, -8, -4), Qt::AlignRight | Qt::AlignVCenter, u"14:20"_q);
+		} else {
+			constexpr int cell = 12;
+			for (int y = stage.top(); y < stage.bottom(); y += cell) {
+				for (int x = stage.left(); x < stage.right(); x += cell) {
+					const auto dark = (((x - stage.left()) / cell + (y - stage.top()) / cell) % 2) == 0;
+					p.fillRect(x, y, cell, cell, dark ? QColor(31, 33, 38) : QColor(42, 44, 51));
+				}
 			}
 		}
+
+		// Sticker placement box (centered in Checkerboard, right-aligned like an outgoing Telegram sticker in Chat modes!)
+		const int side = std::min(stage.height() - 16, 178);
+		const QRect sq = (_backdrop == Backdrop::Checkerboard)
+			? QRect(stage.center().x() - side / 2, stage.center().y() - side / 2, side, side)
+			: QRect(stage.right() - side - 24, stage.center().y() - side / 2, side, side);
+
+		if (_backdrop == Backdrop::Checkerboard) {
+			// Crisp 512x512 outer bounds + safe margin guide
+			p.setPen(QPen(QColor(255, 255, 255, 58), 1.0, Qt::DashLine));
+			p.setBrush(Qt::NoBrush);
+			p.drawRect(sq);
+			const int m = std::max(6, int(std::lround(side * (24.0 / 512.0))));
+			p.setPen(QPen(QColor(99, 102, 241, 95), 1.0, Qt::DotLine));
+			p.drawRect(sq.adjusted(m, m, -m, -m));
+		}
+
 		if (!_preview.isNull()) {
-			const auto scaled = _preview.size().scaled(sq.size() - QSize(12, 12), Qt::KeepAspectRatio);
+			const auto scaled = _preview.size().scaled(sq.size(), Qt::KeepAspectRatio);
 			const auto dst = QRect(
 				sq.center().x() - scaled.width() / 2,
 				sq.center().y() - scaled.height() / 2,
@@ -280,29 +399,82 @@ protected:
 				scaled.height());
 			p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 			p.drawPixmap(dst, _preview);
+
+			if (_backdrop != Backdrop::Checkerboard) {
+				// Telegram-style translucent timestamp pill in bottom-right of sticker
+				const QRect pill(dst.right() - 44, dst.bottom() - 16, 46, 16);
+				p.setPen(Qt::NoPen);
+				p.setBrush(QColor(0, 0, 0, 115));
+				p.drawRoundedRect(pill, 8, 8);
+				auto tf = font(); tf.setPointSize(7); p.setFont(tf);
+				p.setPen(Qt::white);
+				p.drawText(pill, Qt::AlignCenter, u"14:21 ✓✓"_q);
+			}
+		} else if (!_busy) {
+			auto hf = font(); hf.setPointSize(9); p.setFont(hf);
+			p.setPen(_backdrop == Backdrop::TelegramLight ? QColor(0x37, 0x41, 0x51) : QColor(220, 226, 238, 175));
+			p.drawText(stage, Qt::AlignCenter, u"Перетащи сюда фото / видео\nили нажми «+ Новый пустой 512×512»"_q);
+		}
+
+		if (_busy) {
+			p.fillRect(stage, QColor(0, 0, 0, 120));
+			auto bf = font(); bf.setPointSize(9); bf.setBold(true); p.setFont(bf);
+			p.setPen(Qt::white);
+			p.drawText(stage, Qt::AlignCenter, u"◌ Вырезаем фон / обновляем превью 512×512…"_q);
+		}
+		if (_dragHover) {
+			p.setPen(QPen(QColor(0x63, 0x66, 0xf1), 2.5, Qt::DashLine));
+			p.setBrush(QColor(0x63, 0x66, 0xf1, 35));
+			p.drawRoundedRect(stage.adjusted(2, 2, -2, -2), 10, 10);
 		}
 		p.restore();
 
 		auto f = font();
 		f.setPointSize(8);
 		p.setFont(f);
-		p.setPen(st::windowSubTextFg->c);
+		const bool overLimit = (_estimatedBytes > kMaxStaticBytes);
+		p.setPen(overLimit ? QColor(0xf4, 0x3f, 0x5e) : st::windowSubTextFg->c);
+		QString cap = _caption.isEmpty()
+			? u"512×512 Telegram Sticker Studio · Перетащи файлы или создай с нуля"_q
+			: _caption;
+		if (_estimatedBytes > 0) {
+			cap += u" · ~%1 KB%2"_q
+				.arg(std::max<qint64>(1, _estimatedBytes / 1024))
+				.arg(overLimit ? u" (>512 KB!)"_q : u" ✓"_q);
+		}
 		p.drawText(
-			QRect(box.left() + 12, sq.bottom() + 4, box.width() - 24, 18),
+			QRect(box.left() + 12, stage.bottom() + 4, box.width() - 24, 18),
 			Qt::AlignCenter,
-			_caption.isEmpty() ? u"Add images or videos to build your sticker pack"_q : _caption);
+			cap);
 	}
 
 private:
 	QPixmap _preview;
 	QString _caption;
+	qint64 _estimatedBytes = 0;
+	Backdrop _backdrop = Backdrop::Checkerboard;
+	bool _busy = false;
+	bool _dragHover = false;
+	Fn<void(QStringList)> _onDrop;
 };
 
 struct StickerEntry {
+	uint64 id = 0;
 	QString path;
+	QString displayName;
 	QString emoji = u"✨"_q;
 	bool isVideo = false;
 	QImage loadedImage;
+	// Per-sticker styling (so editing one sticker never corrupts the rest of the pack!)
+	bool removeBg = false;
+	int bgTolerance = 34;
+	int outlinePx = 6;
+	QColor outlineColor = Qt::white;
+	bool dropShadow = true;
+	QString draftOraPath;
+	// Cached background-cutout image so changing outline/shadow/color is instant!
+	QImage cutoutCache;
+	int cutoutCacheTolerance = -1;
 };
 
 } // namespace
@@ -415,25 +587,40 @@ void ShowStickerPackBox(
 		QStringList initialPaths) {
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(rpl::single(u"Sticker Pack Studio"_q));
-		box->setWidth(520);
+		box->setWidth(560);
 		const auto content = box->verticalLayout();
 
 		struct State {
 			std::vector<StickerEntry> items;
 			int selected = -1;
-			bool removeBg = false;
-			int bgTolerance = 34;
-			int outlinePx = 6;
-			bool dropShadow = true;
+			uint64 nextId = 1;
+			uint64 previewGen = 0;
+			bool syncingControls = false;
 			bool busy = false;
+			QString draftDir;
+			rpl::event_stream<bool> bgToggleStream;
+			rpl::event_stream<bool> shadowToggleStream;
 		};
 		const auto st = std::make_shared<State>();
+		st->draftDir = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
+			.filePath(u"xogram-sticker-drafts-%1"_q.arg(QDateTime::currentMSecsSinceEpoch()));
+		QDir().mkpath(st->draftDir);
+
+		const auto findById = [=](uint64 id) -> int {
+			for (int i = 0; i != int(st->items.size()); ++i) {
+				if (st->items[i].id == id) return i;
+			}
+			return -1;
+		};
 
 		const auto loadPath = [=](const QString &path) {
 			const auto mime = QMimeDatabase().mimeTypeForFile(path).name();
 			StickerEntry e;
+			e.id = st->nextId++;
 			e.path = path;
+			e.displayName = QFileInfo(path).fileName();
 			e.isVideo = mime.startsWith(u"video/"_q) || mime == u"image/gif"_q;
+			e.draftOraPath = QDir(st->draftDir).filePath(u"sticker_%1.ora"_q.arg(e.id));
 			if (!e.isVideo) {
 				QImageReader reader(path);
 				reader.setAutoTransform(true);
@@ -443,118 +630,330 @@ void ShowStickerPackBox(
 				}
 			}
 			st->items.push_back(std::move(e));
-			if (st->selected < 0) {
-				st->selected = 0;
-			}
+			st->selected = int(st->items.size()) - 1;
 			return true;
 		};
 		for (const auto &p : initialPaths) {
 			loadPath(p);
 		}
+		if (!st->items.empty()) {
+			st->selected = 0;
+		}
 
 		const auto preview = content->add(object_ptr<StickerPreviewWidget>(content));
+
+		const auto backdropChips = content->add(object_ptr<Cards::Chips>(
+			content,
+			std::vector<QString>{
+				u"512×512 Сетка"_q,
+				u"Чат (Тёмный)"_q,
+				u"Чат (Светлый)"_q,
+			},
+			1));
+		preview->setBackdrop(StickerPreviewWidget::Backdrop::TelegramDark);
+		backdropChips->chosenChanges() | rpl::on_next([=](int idx) {
+			if (idx == 0) preview->setBackdrop(StickerPreviewWidget::Backdrop::Checkerboard);
+			else if (idx == 1) preview->setBackdrop(StickerPreviewWidget::Backdrop::TelegramDark);
+			else preview->setBackdrop(StickerPreviewWidget::Backdrop::TelegramLight);
+		}, backdropChips->lifetime());
+
 		const auto packNameField = content->add(
 			object_ptr<Ui::InputField>(
 				content,
 				st::defaultInputField,
-				rpl::single(u"Sticker pack name (e.g. MyCoolPack)"_q),
+				rpl::single(u"Название стикерпака (например MyCoolPack)"_q),
 				u"xogram_pack"_q),
 			st::boxRowPadding);
 
 		const auto list = content->add(object_ptr<Cards::CardList>(content));
-		list->setEmptyText(u"No stickers yet. Tap \"+ Add Files\" below to add PNG/JPG/WebP/MP4/GIF files."_q);
+		list->setEmptyText(u"Перетащи сюда фото/видео, нажми «+ Добавить файлы» или «+ Новый пустой 512×512»."_q);
 
-		const auto refreshPreview = [=] {
+		const auto syncControlsRef = std::make_shared<Fn<void()>>();
+		const auto refreshPreviewRef = std::make_shared<Fn<void()>>();
+		const auto rebuildListRef = std::make_shared<Fn<void()>>();
+
+		const auto weakBox = base::make_weak(box.get());
+		*refreshPreviewRef = [=] {
 			if (st->selected < 0 || st->selected >= int(st->items.size())) {
-				preview->setPreviewImage(QImage(), QString());
+				preview->setPreviewImage(QImage(), QString(), 0);
 				return;
 			}
 			const auto &cur = st->items[st->selected];
 			if (cur.isVideo) {
 				preview->setPreviewImage(
 					QImage(),
-					u"Video sticker: %1 (auto 512px WebM VP9, ≤3s, ≤256 KB)"_q
-						.arg(QFileInfo(cur.path).fileName()));
+					u"Видео-стикер: %1 (авто 512px WebM VP9, ≤3с, ≤256 KB)"_q
+						.arg(cur.displayName),
+					0);
 				return;
 			}
-			const auto rendered = RenderStickerImage(
-				cur.loadedImage,
-				st->removeBg,
-				st->bgTolerance,
-				st->outlinePx,
-				Qt::white,
-				st->dropShadow);
-			preview->setPreviewImage(
-				rendered,
-				u"%1 · %2×%3 px · Emoji: %4"_q
-					.arg(QFileInfo(cur.path).fileName())
-					.arg(rendered.width())
-					.arg(rendered.height())
-					.arg(cur.emoji));
+
+			const uint64 gen = ++st->previewGen;
+			const uint64 itemId = cur.id;
+			const QString name = cur.displayName;
+			const QString emoji = cur.emoji;
+			const bool wantCutout = cur.removeBg;
+			const int tol = cur.bgTolerance;
+			const int outPx = cur.outlinePx;
+			const QColor outCol = cur.outlineColor;
+			const bool shadow = cur.dropShadow;
+
+			const bool hasValidCutout = wantCutout
+				&& !cur.cutoutCache.isNull()
+				&& cur.cutoutCacheTolerance == tol;
+			const QImage srcImg = hasValidCutout ? cur.cutoutCache : cur.loadedImage;
+			const bool needCutoutNow = wantCutout && !hasValidCutout;
+
+			preview->setBusy(true);
+			crl::async([=] {
+				QImage base = srcImg;
+				QImage freshCutout;
+				if (needCutoutNow) {
+					freshCutout = RemoveBackgroundSmart(srcImg, tol);
+					base = freshCutout;
+				}
+				const auto rendered = RenderStickerImage(
+					base,
+					false,
+					tol,
+					outPx,
+					outCol,
+					shadow);
+				const qint64 estBytes = EstimateStickerWebpBytes(rendered);
+				crl::on_main([=] {
+					if (!weakBox) return;
+					if (needCutoutNow && !freshCutout.isNull()) {
+						const int idx = findById(itemId);
+						if (idx >= 0) {
+							st->items[idx].cutoutCache = freshCutout;
+							st->items[idx].cutoutCacheTolerance = tol;
+						}
+					}
+					if (st->previewGen != gen) return;
+					preview->setPreviewImage(
+						rendered,
+						u"%1 · %2×%3 px · %4"_q
+							.arg(name)
+							.arg(rendered.width())
+							.arg(rendered.height())
+							.arg(emoji),
+						estBytes);
+				});
+			});
 		};
 
-		const auto rebuildList = [=] {
+		*rebuildListRef = [=] {
 			auto cards = std::vector<Cards::Card>();
 			for (auto i = 0; i != int(st->items.size()); ++i) {
 				const auto &it = st->items[i];
 				auto badges = std::vector<Cards::Badge>();
 				badges.push_back({
-					it.isVideo ? u"video 512px"_q : u"static 512px"_q,
+					it.isVideo ? u"video 512px"_q : u"512×512"_q,
 					(i == st->selected) ? Cards::BadgeKind::Accent : Cards::BadgeKind::Muted,
 				});
+				if (!it.isVideo && it.outlinePx > 0) {
+					badges.push_back({ u"контур %1px"_q.arg(it.outlinePx), Cards::BadgeKind::Muted });
+				}
+				if (!it.isVideo && QFile::exists(it.draftOraPath)) {
+					badges.push_back({ u"Canvas"_q, Cards::BadgeKind::Accent });
+				}
 				cards.push_back({
 					.id = QString::number(i),
-					.title = u"%1  %2"_q.arg(it.emoji, QFileInfo(it.path).fileName()),
-					.subtitle = (i == st->selected) ? u"Selected for preview & Studio edit"_q : u"Click to preview"_q,
+					.title = u"%1  %2"_q.arg(it.emoji, it.displayName),
+					.subtitle = (i == st->selected)
+						? u"Выбран · Настрой контур, эмодзи или открой в xogram Canvas"_q
+						: u"Нажми для предпросмотра 512×512"_q,
 					.badges = std::move(badges),
-					.action = u"Remove"_q,
+					.action = u"Удалить"_q,
 				});
 			}
 			list->setCards(std::move(cards));
-			refreshPreview();
+			if (*syncControlsRef) (*syncControlsRef)();
+			(*refreshPreviewRef)();
 		};
 
-		// Sticker styling controls
+		preview->setDropCallback([=](QStringList paths) {
+			int added = 0;
+			for (const auto &p : paths) {
+				if (loadPath(p)) ++added;
+			}
+			if (added > 0) {
+				(*rebuildListRef)();
+				box->showToast(u"Добавлено %1 файл(ов) в стикерпак!"_q.arg(added));
+			}
+		});
+
+		static const std::vector<QString> kEmojis = {
+			u"✨"_q, u"🔥"_q, u"😂"_q, u"❤️"_q, u"💀"_q, u"😎"_q, u"🫡"_q, u"👀"_q, u"Другой…"_q
+		};
+		const auto emojiChips = content->add(object_ptr<Cards::Chips>(
+			content,
+			kEmojis,
+			0));
+		emojiChips->chosenChanges() | rpl::on_next([=](int idx) {
+			if (st->syncingControls || st->selected < 0 || st->selected >= int(st->items.size())) return;
+			if (idx == int(kEmojis.size()) - 1) {
+				bool ok = false;
+				const auto custom = QInputDialog::getText(
+					box.get(), u"Эмодзи стикера"_q, u"Введи эмодзи для выбранного стикера:"_q,
+					QLineEdit::Normal, st->items[st->selected].emoji, &ok).trimmed();
+				if (ok && !custom.isEmpty()) {
+					st->items[st->selected].emoji = custom;
+					(*rebuildListRef)();
+				}
+				return;
+			}
+			if (idx >= 0 && idx < int(kEmojis.size()) - 1) {
+				st->items[st->selected].emoji = kEmojis[idx];
+				(*rebuildListRef)();
+			}
+		}, emojiChips->lifetime());
+
 		const auto bgBtn = Settings::AddButtonWithIcon(
 			content,
-			rpl::single(u"Auto-remove background (smart cutout)"_q),
+			rpl::single(u"Авто-удаление фона (умная вырезка)"_q),
 			st::settingsButtonNoIcon);
-		bgBtn->toggleOn(rpl::single(st->removeBg));
+		bgBtn->toggleOn(rpl::single(false) | rpl::then(st->bgToggleStream.events()));
 		bgBtn->toggledChanges() | rpl::on_next([=](bool v) {
-			st->removeBg = v;
-			refreshPreview();
+			if (st->syncingControls || st->selected < 0 || st->selected >= int(st->items.size())) return;
+			st->items[st->selected].removeBg = v;
+			(*refreshPreviewRef)();
 		}, bgBtn->lifetime());
+
+		const auto tolChips = content->add(object_ptr<Cards::Chips>(
+			content,
+			std::vector<QString>{
+				u"Порог фона: Мягкий"_q,
+				u"Средний"_q,
+				u"Сильный"_q,
+				u"Макс"_q,
+			},
+			1));
+		tolChips->chosenChanges() | rpl::on_next([=](int idx) {
+			if (st->syncingControls || st->selected < 0 || st->selected >= int(st->items.size())) return;
+			constexpr int vals[4] = { 22, 34, 52, 72 };
+			st->items[st->selected].bgTolerance = vals[std::clamp(idx, 0, 3)];
+			if (st->items[st->selected].removeBg) (*refreshPreviewRef)();
+		}, tolChips->lifetime());
 
 		const auto outlineChips = content->add(object_ptr<Cards::Chips>(
 			content,
 			std::vector<QString>{
-				u"Outline: Off"_q,
-				u"Outline: 4px"_q,
-				u"Outline: 6px"_q,
-				u"Outline: 10px"_q,
+				u"Контур: Выкл"_q,
+				u"4px"_q,
+				u"6px"_q,
+				u"10px"_q,
+				u"14px"_q,
 			},
 			2));
 		outlineChips->chosenChanges() | rpl::on_next([=](int idx) {
-			constexpr int px[4] = { 0, 4, 6, 10 };
-			st->outlinePx = px[std::clamp(idx, 0, 3)];
-			refreshPreview();
+			if (st->syncingControls || st->selected < 0 || st->selected >= int(st->items.size())) return;
+			constexpr int px[5] = { 0, 4, 6, 10, 14 };
+			st->items[st->selected].outlinePx = px[std::clamp(idx, 0, 4)];
+			(*rebuildListRef)();
 		}, outlineChips->lifetime());
+
+		const auto colorChips = content->add(object_ptr<Cards::Chips>(
+			content,
+			std::vector<QString>{
+				u"Белый"_q,
+				u"Чёрный"_q,
+				u"Жёлтый"_q,
+				u"Неон"_q,
+				u"Розовый"_q,
+				u"Свой цвет…"_q,
+			},
+			0));
+		colorChips->chosenChanges() | rpl::on_next([=](int idx) {
+			if (st->syncingControls || st->selected < 0 || st->selected >= int(st->items.size())) return;
+			if (idx == 5) {
+				const QColor c = QColorDialog::getColor(st->items[st->selected].outlineColor, box.get(), u"Цвет контура стикера"_q);
+				if (c.isValid()) {
+					st->items[st->selected].outlineColor = c;
+					(*refreshPreviewRef)();
+				}
+				return;
+			}
+			const QColor cols[5] = {
+				Qt::white,
+				QColor(0x11, 0x13, 0x18),
+				QColor(0xfa, 0xcc, 0x15),
+				QColor(0x38, 0xbd, 0xf8),
+				QColor(0xf4, 0x3f, 0x5e),
+			};
+			st->items[st->selected].outlineColor = cols[std::clamp(idx, 0, 4)];
+			(*refreshPreviewRef)();
+		}, colorChips->lifetime());
 
 		const auto shadowBtn = Settings::AddButtonWithIcon(
 			content,
-			rpl::single(u"Soft drop shadow"_q),
+			rpl::single(u"Мягкая тень под стикером"_q),
 			st::settingsButtonNoIcon);
-		shadowBtn->toggleOn(rpl::single(st->dropShadow));
+		shadowBtn->toggleOn(rpl::single(true) | rpl::then(st->shadowToggleStream.events()));
 		shadowBtn->toggledChanges() | rpl::on_next([=](bool v) {
-			st->dropShadow = v;
-			refreshPreview();
+			if (st->syncingControls || st->selected < 0 || st->selected >= int(st->items.size())) return;
+			st->items[st->selected].dropShadow = v;
+			(*refreshPreviewRef)();
 		}, shadowBtn->lifetime());
+
+		*syncControlsRef = [=] {
+			if (st->selected < 0 || st->selected >= int(st->items.size())) return;
+			const auto &cur = st->items[st->selected];
+			st->syncingControls = true;
+			st->bgToggleStream.fire_copy(cur.removeBg);
+			st->shadowToggleStream.fire_copy(cur.dropShadow);
+			st->syncingControls = false;
+		};
+
+		const auto orderChips = content->add(object_ptr<Cards::Chips>(
+			content,
+			std::vector<QString>{
+				u"↑ Выше"_q,
+				u"↓ Ниже"_q,
+				u"Дублировать"_q,
+				u"Стиль ко всем"_q,
+			},
+			-1));
+		orderChips->chosenChanges() | rpl::on_next([=](int idx) {
+			if (st->selected < 0 || st->selected >= int(st->items.size())) return;
+			if (idx == 0 && st->selected > 0) {
+				std::swap(st->items[st->selected], st->items[st->selected - 1]);
+				--st->selected;
+				(*rebuildListRef)();
+			} else if (idx == 1 && st->selected + 1 < int(st->items.size())) {
+				std::swap(st->items[st->selected], st->items[st->selected + 1]);
+				++st->selected;
+				(*rebuildListRef)();
+			} else if (idx == 2) {
+				auto copy = st->items[st->selected];
+				copy.id = st->nextId++;
+				copy.displayName += u" (копия)"_q;
+				const QString newDraft = QDir(st->draftDir).filePath(u"sticker_%1.ora"_q.arg(copy.id));
+				if (QFile::exists(copy.draftOraPath)) QFile::copy(copy.draftOraPath, newDraft);
+				copy.draftOraPath = newDraft;
+				st->items.insert(st->items.begin() + st->selected + 1, std::move(copy));
+				++st->selected;
+				(*rebuildListRef)();
+			} else if (idx == 3) {
+				const auto src = st->items[st->selected];
+				for (auto &it : st->items) {
+					if (it.isVideo) continue;
+					it.removeBg = src.removeBg;
+					it.bgTolerance = src.bgTolerance;
+					it.outlinePx = src.outlinePx;
+					it.outlineColor = src.outlineColor;
+					it.dropShadow = src.dropShadow;
+				}
+				(*rebuildListRef)();
+				box->showToast(u"Стиль применён ко всем стикерам пака!"_q);
+			}
+		}, orderChips->lifetime());
 
 		list->clicks() | rpl::on_next([=](QString id) {
 			const auto idx = id.toInt();
 			if (idx >= 0 && idx < int(st->items.size())) {
 				st->selected = idx;
-				rebuildList();
+				(*rebuildListRef)();
 			}
 		}, list->lifetime());
 		list->actions() | rpl::on_next([=](QString id) {
@@ -564,68 +963,133 @@ void ShowStickerPackBox(
 				if (st->selected >= int(st->items.size())) {
 					st->selected = int(st->items.size()) - 1;
 				}
-				rebuildList();
+				(*rebuildListRef)();
 			}
 		}, list->lifetime());
 
-		// Action buttons row inside content
+		const auto openEntryInCanvas = [=](int idx) {
+			if (idx < 0 || idx >= int(st->items.size())) return;
+			const auto &entry = st->items[idx];
+			if (entry.isVideo) {
+				box->showToast(u"Canvas редактирует статичные стикеры; видео авто-конвертируются в 512px WebM."_q);
+				return;
+			}
+			const uint64 targetId = entry.id;
+			const QString title = entry.displayName;
+			const QString draftPath = entry.draftOraPath;
+			const int outPx = entry.outlinePx;
+			const QColor outCol = entry.outlineColor;
+			const bool shadow = entry.dropShadow;
+
+			const bool needCutout = entry.removeBg && entry.cutoutCache.isNull() && !QFile::exists(draftPath);
+			const QImage rawSrc = (!entry.cutoutCache.isNull() && entry.removeBg) ? entry.cutoutCache : entry.loadedImage;
+			const int tol = entry.bgTolerance;
+
+			auto launch = [=](QImage prepImg) {
+				if (!weakBox) return;
+				Xogram::Studio::OpenStudio({
+					.image = prepImg,
+					.title = title,
+					.newSize = QSize(kStickerSide, kStickerSide),
+					.done = crl::guard(box, [=](QImage edited, const Xogram::Studio::Document &) {
+						const int curIdx = findById(targetId);
+						if (!edited.isNull() && curIdx >= 0) {
+							auto &it = st->items[curIdx];
+							it.loadedImage = edited;
+							it.cutoutCache = QImage();
+							it.cutoutCacheTolerance = -1;
+							it.removeBg = false;
+							it.outlinePx = 0;
+							it.dropShadow = false;
+							st->selected = curIdx;
+							(*rebuildListRef)();
+							box->showToast(u"✓ Стикер обновлён из xogram Canvas (512×512)!"_q);
+						}
+					}),
+					.stickerMode = true,
+					.stickerOutlinePx = outPx,
+					.stickerOutlineColor = outCol,
+					.stickerDropShadow = shadow,
+					.draftOraPath = draftPath,
+				});
+			};
+
+			if (needCutout && !rawSrc.isNull()) {
+				preview->setBusy(true);
+				box->showToast(u"Подготавливаем вырезку для xogram Canvas…"_q);
+				crl::async([=] {
+					const auto cut = RemoveBackgroundSmart(rawSrc, tol);
+					crl::on_main([=] {
+						if (!weakBox) return;
+						preview->setBusy(false);
+						const int curIdx = findById(targetId);
+						if (curIdx >= 0) {
+							st->items[curIdx].cutoutCache = cut;
+							st->items[curIdx].cutoutCacheTolerance = tol;
+						}
+						launch(cut);
+					});
+				});
+			} else {
+				launch(rawSrc);
+			}
+		};
+
 		Settings::AddButtonWithIcon(
 			content,
-			rpl::single(u"+ Add Images / Videos to Pack…"_q),
+			rpl::single(u"+ Добавить фото / видео в пак…"_q),
 			st::settingsButton,
 			{ &st::menuIconAddToFolder }
 		)->addClickHandler([=] {
 			FileDialog::GetOpenPaths(
 				box.get(),
-				u"Choose images or videos for stickers"_q,
+				u"Выбери фото или видео для стикеров"_q,
 				u"Media (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.mp4 *.webm *.mov);;All Files (*)"_q,
 				crl::guard(box, [=](FileDialog::OpenResult &&res) {
 					int added = 0;
 					for (const auto &p : res.paths) {
-						if (loadPath(p)) {
-							++added;
-						}
+						if (loadPath(p)) ++added;
 					}
-					if (added > 0) {
-						rebuildList();
-					}
+					if (added > 0) (*rebuildListRef)();
 				}));
 		});
 
 		Settings::AddButtonWithIcon(
 			content,
-			rpl::single(u"Edit Selected Sticker in xogram Studio"_q),
+			rpl::single(u"+ Новый пустой стикер 512×512 (в xogram Canvas)"_q),
+			st::settingsButton,
+			{ &st::menuIconStickers }
+		)->addClickHandler([=] {
+			StickerEntry e;
+			e.id = st->nextId++;
+			e.displayName = u"sticker_%1.png"_q.arg(e.id);
+			e.path = e.displayName;
+			e.emoji = u"✨"_q;
+			e.isVideo = false;
+			e.loadedImage = QImage(kStickerSide, kStickerSide, QImage::Format_ARGB32_Premultiplied);
+			e.loadedImage.fill(Qt::transparent);
+			e.removeBg = false;
+			e.outlinePx = 8;
+			e.outlineColor = Qt::white;
+			e.dropShadow = true;
+			e.draftOraPath = QDir(st->draftDir).filePath(u"sticker_%1.ora"_q.arg(e.id));
+			st->items.push_back(std::move(e));
+			st->selected = int(st->items.size()) - 1;
+			(*rebuildListRef)();
+			openEntryInCanvas(st->selected);
+		});
+
+		Settings::AddButtonWithIcon(
+			content,
+			rpl::single(u"Редактировать стикер в xogram Canvas (512×512)"_q),
 			st::settingsButton,
 			{ &st::menuIconDraw }
 		)->addClickHandler([=] {
 			if (st->selected < 0 || st->selected >= int(st->items.size())) {
-				box->showToast(u"Add and select an image sticker first."_q);
+				box->showToast(u"Сначала добавь и выбери стикер (или создай пустой 512×512)."_q);
 				return;
 			}
-			const auto idx = st->selected;
-			if (st->items[idx].isVideo) {
-				box->showToast(u"Studio edits static images; videos auto-convert to 512px WebM."_q);
-				return;
-			}
-			const auto initial = RenderStickerImage(
-				st->items[idx].loadedImage,
-				st->removeBg,
-				st->bgTolerance,
-				0,
-				Qt::white,
-				false);
-			Xogram::Studio::OpenStudio({
-				.image = initial,
-				.title = QFileInfo(st->items[idx].path).fileName(),
-				.done = crl::guard(box, [=](QImage edited, const Xogram::Studio::Document &) {
-					if (!edited.isNull() && idx < int(st->items.size())) {
-						st->items[idx].loadedImage = edited;
-						st->removeBg = false;
-						refreshPreview();
-						box->showToast(u"Sticker updated from xogram Studio!"_q);
-					}
-				}),
-			});
+			openEntryInCanvas(st->selected);
 		});
 
 		const auto buildAndExport = [=](bool openStickersBot) {
@@ -633,7 +1097,7 @@ void ShowStickerPackBox(
 				return;
 			}
 			if (st->items.empty()) {
-				box->showToast(u"Add at least one image or video first."_q);
+				box->showToast(u"Добавь хотя бы один стикер."_q);
 				return;
 			}
 			st->busy = true;
@@ -648,29 +1112,24 @@ void ShowStickerPackBox(
 					u"xogram-stickers-%1"_q.arg(safePack));
 			QDir().mkpath(outDir);
 
-			box->showToast(u"Building %1 Telegram sticker(s)…"_q.arg(st->items.size()));
-			const auto weakBox = base::make_weak(box.get());
+			box->showToast(u"Собираем %1 Telegram стикер(ов)…"_q.arg(st->items.size()));
 			const auto weakCtrl = base::make_weak(controller.get());
 			const auto itemsCopy = st->items;
-			const auto removeBg = st->removeBg;
-			const auto tol = st->bgTolerance;
-			const auto outline = st->outlinePx;
-			const auto shadow = st->dropShadow;
 
-			const auto built = std::make_shared<QStringList>();
+			struct BuiltEntry { QString path; QString emoji; };
+			const auto built = std::make_shared<std::vector<BuiltEntry>>();
 			const auto next = std::make_shared<Fn<void(int)>>();
 			*next = [=](int idx) {
 				if (idx >= int(itemsCopy.size())) {
 					st->busy = false;
-					// Write manifest.txt
 					QFile mf(QDir(outDir).filePath(u"manifest.txt"_q));
 					if (mf.open(QIODevice::WriteOnly)) {
 						QStringList lines;
 						lines << u"Pack: %1"_q.arg(packName);
 						lines << u"How to publish: open @Stickers -> /newpack (or /addsticker) -> send each file as File (uncompressed)!"_q;
 						lines << QString();
-						for (const auto &f : *built) {
-							lines << QFileInfo(f).fileName();
+						for (const auto &b : *built) {
+							lines << u"%1  %2"_q.arg(b.emoji, QFileInfo(b.path).fileName());
 						}
 						mf.write(lines.join('\n').toUtf8());
 					}
@@ -683,7 +1142,7 @@ void ShowStickerPackBox(
 						UrlClickHandler::Open(u"https://t.me/Stickers"_q);
 						QDesktopServices::openUrl(QUrl::fromLocalFile(outDir));
 						if (const auto ctrl = weakCtrl.get()) {
-							ctrl->showToast(u"Exported %1 sticker(s) + copied %2! Drop files into @Stickers."_q
+							ctrl->showToast(u"Экспортировано %1 стикер(ов) + скопировано %2! Отправь файлы в @Stickers."_q
 								.arg(built->size())
 								.arg(cmd));
 						}
@@ -693,7 +1152,7 @@ void ShowStickerPackBox(
 					} else {
 						QDesktopServices::openUrl(QUrl::fromLocalFile(outDir));
 						if (const auto b = weakBox.get()) {
-							b->showToast(u"Saved %1 sticker(s) to %2"_q.arg(built->size()).arg(outDir));
+							b->showToast(u"Сохранено %1 стикер(ов) в %2"_q.arg(built->size()).arg(outDir));
 						}
 					}
 					return;
@@ -706,24 +1165,30 @@ void ShowStickerPackBox(
 						[=](QString res, QString) {
 							if (!res.isEmpty()) {
 								const auto dst = QDir(outDir).filePath(
-									u"%1_%2.webm"_q.arg(idx + 1, 2, 10, QChar('0')).arg(QFileInfo(item.path).completeBaseName()));
+									u"%1_%2.webm"_q.arg(idx + 1, 2, 10, QChar('0')).arg(QFileInfo(item.displayName).completeBaseName()));
 								QFile::remove(dst);
 								if (QFile::copy(res, dst)) {
-									built->push_back(dst);
+									built->push_back({ dst, item.emoji });
 								}
 							}
 							(*next)(idx + 1);
 						});
 				} else {
 					crl::async([=] {
+						const bool hasCut = item.removeBg && !item.cutoutCache.isNull() && item.cutoutCacheTolerance == item.bgTolerance;
 						const auto rendered = RenderStickerImage(
-							item.loadedImage, removeBg, tol, outline, Qt::white, shadow);
+							hasCut ? item.cutoutCache : item.loadedImage,
+							item.removeBg && !hasCut,
+							item.bgTolerance,
+							item.outlinePx,
+							item.outlineColor,
+							item.dropShadow);
 						const auto dst = QDir(outDir).filePath(
-							u"%1_%2.webp"_q.arg(idx + 1, 2, 10, QChar('0')).arg(QFileInfo(item.path).completeBaseName()));
+							u"%1_%2.webp"_q.arg(idx + 1, 2, 10, QChar('0')).arg(QFileInfo(item.displayName).completeBaseName()));
 						const auto ok = !rendered.isNull() && SaveStickerWebp(rendered, dst);
 						crl::on_main([=] {
 							if (ok) {
-								built->push_back(dst);
+								built->push_back({ dst, item.emoji });
 							}
 							(*next)(idx + 1);
 						});
@@ -733,15 +1198,15 @@ void ShowStickerPackBox(
 			(*next)(0);
 		};
 
-		rebuildList();
+		(*rebuildListRef)();
 
-		box->addLeftButton(rpl::single(u"Export Folder"_q), [=] {
+		box->addLeftButton(rpl::single(u"Экспорт папки"_q), [=] {
 			buildAndExport(false);
 		});
-		box->addButton(rpl::single(u"Publish via @Stickers"_q), [=] {
+		box->addButton(rpl::single(u"Опубликовать в @Stickers"_q), [=] {
 			buildAndExport(true);
 		});
-		box->addButton(rpl::single(u"Close"_q), [=] { box->closeBox(); });
+		box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
 	}));
 }
 
