@@ -273,7 +273,7 @@ int CardList::resizeGetHeight(int newWidth) {
 	return _height;
 }
 
-void CardList::paintCard(Painter &p, const Entry &entry, bool over) const {
+void CardList::paintCard(QPainter &p, const Entry &entry, bool over) const {
 	const auto &card = entry.card;
 	const auto &padding = this->padding();
 	const auto avatarSize = this->avatarSize();
@@ -411,7 +411,7 @@ void CardList::paintCard(Painter &p, const Entry &entry, bool over) const {
 }
 
 void CardList::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	auto hq = PainterHighQualityEnabler(p);
 	if (_entries.empty()) {
 		if (!_empty.isEmpty()) {

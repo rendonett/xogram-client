@@ -1589,7 +1589,8 @@ Filter FilterSendMessage(
 			session,
 			TextUtilities::ConvertTextTagsToEntities(message.textWithTags.tags));
 		params["reply_to_msg_id"] = int64(message.action.replyTo.messageId.msg.bare);
-		params["silent"] = message.action.options.silent;
+		const auto wasSilent = message.action.options.sendSilent();
+		params["silent"] = wasSilent;
 		params["schedule_date"] = int64(message.action.options.scheduled);
 		const auto result = CallHost("send_message", IndexOf(session), params);
 		if (result.is_none()) {
@@ -1602,7 +1603,10 @@ Filter FilterSendMessage(
 			session,
 			QString::fromStdString(changes["message"].cast<std::string>()),
 			changes["entities"].cast<py::bytes>());
-		message.action.options.silent = changes["silent"].cast<bool>();
+		const auto newSilent = changes["silent"].cast<bool>();
+		if (newSilent != wasSilent) {
+			message.action.options.silent = newSilent;
+		}
 		message.action.options.scheduled = TimeId(
 			changes["schedule_date"].cast<int64>());
 		return Filter::Replace;

@@ -78,7 +78,7 @@ struct AccountUserpicGeometry {
 	};
 }
 
-void PaintAccountOutline(Painter &p, QRect outer) {
+void PaintAccountOutline(QPainter &p, QRect outer) {
 	const auto line = st::mainMenuAccountLine;
 	const auto shift = st::lineWidth + (line * 0.5);
 	const auto rect = QRectF(outer).marginsRemoved(QMarginsF(
@@ -121,20 +121,20 @@ public:
 
 		paintRequest(
 		) | rpl::on_next([=] {
-			paint(Painter(this));
+			QPainter p(this);
+			paint(p);
 		}, lifetime());
 
 		enableMouseSelecting();
 	}
 
-	not_null<QAction*> action() const override { return _dummyAction; }
 	bool isEnabled() const override { return true; }
 
 protected:
 	int contentHeight() const override { return _height; }
 
 private:
-	void paint(Painter &&p) {
+	void paint(QPainter &p) {
 		const auto selected = isSelected();
 		if (selected && _st.itemBgOver->c.alpha() < 255) {
 			p.fillRect(0, 0, width(), _height, _st.itemBg);
@@ -201,20 +201,20 @@ public:
 
 		paintRequest(
 		) | rpl::on_next([=] {
-			paint(Painter(this));
+			QPainter p(this);
+			paint(p);
 		}, lifetime());
 
 		enableMouseSelecting();
 	}
 
-	not_null<QAction*> action() const override { return _dummyAction; }
 	bool isEnabled() const override { return true; }
 
 protected:
 	int contentHeight() const override { return _height; }
 
 private:
-	void paint(Painter &&p) {
+	void paint(QPainter &p) {
 		const auto selected = isSelected();
 		if (selected && _st.itemBgOver->c.alpha() < 255) {
 			p.fillRect(0, 0, width(), _height, _st.itemBg);

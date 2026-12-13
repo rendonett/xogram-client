@@ -8,7 +8,7 @@
 #include "ui/text/text.h"
 
 class QLineEdit;
-class Painter;
+class QPainter;
 
 namespace Xogram::Cards {
 
@@ -82,7 +82,7 @@ private:
 	[[nodiscard]] const style::margins &padding() const;
 	[[nodiscard]] int avatarSize() const;
 	[[nodiscard]] Hit hitTest(QPoint point) const;
-	void paintCard(Painter &p, const Entry &entry, bool over) const;
+	void paintCard(QPainter &p, const Entry &entry, bool over) const;
 
 	std::vector<Entry> _entries;
 	QString _empty;

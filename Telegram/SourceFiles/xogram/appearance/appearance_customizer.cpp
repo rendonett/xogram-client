@@ -109,7 +109,7 @@ protected:
 	}
 
 	void paintEvent(QPaintEvent *) override {
-		auto p = Painter(this);
+		auto p = QPainter(this);
 		p.setRenderHint(QPainter::Antialiasing, true);
 
 		const auto pad = 16;
@@ -248,7 +248,7 @@ protected:
 	}
 
 	void paintEvent(QPaintEvent *) override {
-		auto p = Painter(this);
+		auto p = QPainter(this);
 		p.setRenderHint(QPainter::Antialiasing, true);
 		p.setFont(st::normalFont);
 
@@ -388,7 +388,7 @@ protected:
 	}
 
 	void paintEvent(QPaintEvent *) override {
-		auto p = Painter(this);
+		auto p = QPainter(this);
 		p.setRenderHint(QPainter::Antialiasing, true);
 		const auto pad = 16;
 
@@ -493,7 +493,7 @@ protected:
 	}
 
 	void paintEvent(QPaintEvent *) override {
-		auto p = Painter(this);
+		auto p = QPainter(this);
 		p.setRenderHint(QPainter::Antialiasing, true);
 
 		const auto &s = Current();

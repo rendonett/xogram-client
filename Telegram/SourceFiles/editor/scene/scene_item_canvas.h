@@ -91,7 +91,7 @@ private:
 	int64 _lastPointTime = 0;
 
 	std::unique_ptr<PainterHighQualityEnabler> _hq;
-	std::unique_ptr<Painter> _p;
+	std::unique_ptr<QPainter> _p;
 
 	QRectF _rectToUpdate;
 	QRectF _contentRect;
