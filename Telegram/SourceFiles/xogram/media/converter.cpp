@@ -119,7 +119,20 @@ void CleanOld() {
 }
 
 [[nodiscard]] QString FindTool(const QStringList &names) {
+	const auto appDir = QCoreApplication::applicationDirPath();
 	for (const auto &name : names) {
+		QString fileName = name;
+#ifdef Q_OS_WIN
+		if (!fileName.endsWith(u".exe"_q, Qt::CaseInsensitive)) {
+			fileName += u".exe"_q;
+		}
+#endif
+		for (const auto &cand : { QDir(appDir).filePath(u"tools/"_q + fileName), QDir(appDir).filePath(fileName) }) {
+			const QFileInfo fi(cand);
+			if (fi.exists() && fi.isFile() && fi.isExecutable()) {
+				return fi.absoluteFilePath();
+			}
+		}
 		const auto found = QStandardPaths::findExecutable(name);
 		if (!found.isEmpty()) {
 			return found;

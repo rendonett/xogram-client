@@ -108,11 +108,30 @@ def pre_request(account: int, request_id: int, data: bytes):
     if not listeners:
         return UNCHANGED
     request = s.parse(data)
-    cancelled, request, modified = manager.run_chain(
-        listeners, "pre_request_hook", name, account, request, "request")
-    if cancelled:
-        _pending.pop(request_id, None)
-        return CANCEL
+    from base_plugin import HookStrategy
+    from . import scope
+    modified = False
+    with scope.account(account):
+        for pid in listeners:
+            result = manager.call_plugin(pid, "pre_request_hook", name, account, request)
+            if result is None:
+                continue
+            strategy = getattr(result, "strategy", HookStrategy.DEFAULT)
+            if strategy == HookStrategy.CANCEL:
+                _pending.pop(request_id, None)
+                return CANCEL
+            if strategy == HookStrategy.RESPOND:
+                resp = getattr(result, "response", None)
+                if resp is not None:
+                    _pending.pop(request_id, None)
+                    return ("respond", s.serialize_result(name, resp))
+            if strategy in (HookStrategy.MODIFY, HookStrategy.MODIFY_FINAL):
+                replacement = getattr(result, "request", None)
+                if replacement is not None:
+                    request = replacement
+                modified = True
+                if strategy == HookStrategy.MODIFY_FINAL:
+                    break
     if modified:
         out = request.serialize()
         new_name = s.name_of(int.from_bytes(out[:4], "little"))

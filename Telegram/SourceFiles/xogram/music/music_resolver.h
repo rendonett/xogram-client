@@ -60,9 +60,26 @@ struct ResolveResult {
 
 [[nodiscard]] QString NormalizeMusicText(const QString &input);
 [[nodiscard]] QString CleanMusicTitle(const QString &title);
+[[nodiscard]] QString CleanTrackSearchQuery(const QString &artist, const QString &title);
+[[nodiscard]] QString DirectYtDlpUrlForTrack(const CanonicalTrackMeta &meta);
 [[nodiscard]] QStringList SplitCollabArtists(const QStringList &artists);
 [[nodiscard]] QString CanonicalCacheKey(const CanonicalTrackMeta &meta);
 [[nodiscard]] QString PrimaryArtistNormalized(const QStringList &artists);
+
+struct YtDlpProbeEntry {
+	QString url;
+	QString title;
+	QString uploader;
+	int durationSec = 0;
+	bool isLive = false;
+};
+
+// Picks the best full-length candidate from yt-dlp --flat-playlist search entries.
+// Rejects 30s Go+ previews, live streams, extreme mixes, and unwanted slowed/remix/cover uploads.
+// Returns index into entries, or -1 if none match.
+[[nodiscard]] int PickBestYtDlpCandidate(
+	const CanonicalTrackMeta &target,
+	const std::vector<YtDlpProbeEntry> &entries);
 
 // Scores and picks the best FULL audio candidate for a CanonicalTrackMeta.
 // Strictly rejects:

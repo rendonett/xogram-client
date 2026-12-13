@@ -143,29 +143,44 @@ PRIVATE
 )
 
 # xogram built-in offline speech-to-text (statically linked whisper.cpp, optional Vulkan GPU + CPU fallback)
-set(XOGRAM_WHISPER_INSTALL "${CMAKE_SOURCE_DIR}/../deps/whisper-install")
-if (EXISTS "${XOGRAM_WHISPER_INSTALL}/lib/libwhisper.a")
+set(XOGRAM_WHISPER_INSTALL "${CMAKE_SOURCE_DIR}/../deps/whisper-install" CACHE PATH "Path to whisper.cpp install prefix")
+if (WIN32)
+    set(_xogram_whisper_lib "${XOGRAM_WHISPER_INSTALL}/lib/whisper.lib")
+    set(_xogram_ggml_lib "${XOGRAM_WHISPER_INSTALL}/lib/ggml.lib")
+    set(_xogram_ggml_cpu_lib "${XOGRAM_WHISPER_INSTALL}/lib/ggml-cpu.lib")
+    set(_xogram_ggml_base_lib "${XOGRAM_WHISPER_INSTALL}/lib/ggml-base.lib")
+    set(_xogram_ggml_vk_lib "${XOGRAM_WHISPER_INSTALL}/lib/ggml-vulkan.lib")
+    set(_xogram_vk_sys_lib "vulkan-1")
+else()
+    set(_xogram_whisper_lib "${XOGRAM_WHISPER_INSTALL}/lib/libwhisper.a")
+    set(_xogram_ggml_lib "${XOGRAM_WHISPER_INSTALL}/lib/libggml.a")
+    set(_xogram_ggml_cpu_lib "${XOGRAM_WHISPER_INSTALL}/lib/libggml-cpu.a")
+    set(_xogram_ggml_base_lib "${XOGRAM_WHISPER_INSTALL}/lib/libggml-base.a")
+    set(_xogram_ggml_vk_lib "${XOGRAM_WHISPER_INSTALL}/lib/libggml-vulkan.a")
+    set(_xogram_vk_sys_lib "vulkan")
+endif()
+if (EXISTS "${_xogram_whisper_lib}")
     set_source_files_properties(
         SourceFiles/xogram/ai/local_whisper.cpp
         PROPERTIES INCLUDE_DIRECTORIES "${XOGRAM_WHISPER_INSTALL}/include"
     )
     target_link_libraries(Telegram PRIVATE
-        "${XOGRAM_WHISPER_INSTALL}/lib/libwhisper.a"
-        "${XOGRAM_WHISPER_INSTALL}/lib/libggml.a"
-        "${XOGRAM_WHISPER_INSTALL}/lib/libggml-cpu.a"
+        "${_xogram_whisper_lib}"
+        "${_xogram_ggml_lib}"
+        "${_xogram_ggml_cpu_lib}"
     )
-    if (EXISTS "${XOGRAM_WHISPER_INSTALL}/lib/libggml-vulkan.a")
+    if (EXISTS "${_xogram_ggml_vk_lib}")
         set_source_files_properties(
             SourceFiles/xogram/ai/local_whisper.cpp
             PROPERTIES COMPILE_DEFINITIONS "XOGRAM_WHISPER_VULKAN=1"
         )
         target_link_libraries(Telegram PRIVATE
-            "${XOGRAM_WHISPER_INSTALL}/lib/libggml-vulkan.a"
-            vulkan
+            "${_xogram_ggml_vk_lib}"
+            "${_xogram_vk_sys_lib}"
         )
     endif()
     target_link_libraries(Telegram PRIVATE
-        "${XOGRAM_WHISPER_INSTALL}/lib/libggml-base.a"
+        "${_xogram_ggml_base_lib}"
     )
 endif()
 

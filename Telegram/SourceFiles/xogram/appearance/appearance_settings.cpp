@@ -8,6 +8,7 @@
 #include "base/timer.h"
 #include "core/application.h"
 #include "window/themes/window_theme.h"
+#include "xogram/plugins/xogram_plugins.h"
 
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
@@ -1918,7 +1919,13 @@ bool ExportProfileArchive(
 		}
 		return false;
 	}
-	const auto py = QStandardPaths::findExecutable(u"python3"_q);
+	auto py = Xogram::Plugins::CurrentPythonPaths().executable;
+	if (py.isEmpty()) {
+		py = QStandardPaths::findExecutable(u"python3"_q);
+	}
+	if (py.isEmpty()) {
+		py = QStandardPaths::findExecutable(u"python"_q);
+	}
 	if (py.isEmpty()) {
 		if (error) {
 			*error = u"Python 3 is required to export .xoprofile archives."_q;
@@ -1957,7 +1964,13 @@ bool ImportProfileArchive(const QString &archivePath, QString *error) {
 		|| archivePath.endsWith(u".json"_q, Qt::CaseInsensitive)) {
 		return ImportThemeFile(archivePath, error);
 	}
-	const auto py = QStandardPaths::findExecutable(u"python3"_q);
+	auto py = Xogram::Plugins::CurrentPythonPaths().executable;
+	if (py.isEmpty()) {
+		py = QStandardPaths::findExecutable(u"python3"_q);
+	}
+	if (py.isEmpty()) {
+		py = QStandardPaths::findExecutable(u"python"_q);
+	}
 	if (py.isEmpty()) {
 		if (error) {
 			*error = u"Python 3 is required to import .xoprofile archives."_q;

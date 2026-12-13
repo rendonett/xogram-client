@@ -993,8 +993,8 @@ struct BundledPluginInfo {
 [[nodiscard]] QString BundledPluginsDir() {
 	const auto appDir = QCoreApplication::applicationDirPath();
 	const auto candidates = QStringList{
-		appDir + u"/../share/xogram/bundled_plugins"_q,
 		appDir + u"/bundled_plugins"_q,
+		appDir + u"/../share/xogram/bundled_plugins"_q,
 		u"/usr/share/xogram/bundled_plugins"_q,
 		u"/usr/local/share/xogram/bundled_plugins"_q,
 		appDir + u"/../../plugins"_q,

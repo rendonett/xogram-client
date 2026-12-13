@@ -172,6 +172,57 @@ int main() {
 			"WaveQueueManager restores saved context_queue");
 	}
 
+	// Test 6: CleanTrackSearchQuery strips VK junk, URLs, prod tags, and duplicated artist prefixes
+	{
+		const QString q1 = CleanTrackSearchQuery(
+			QStringLiteral("Бутырка"),
+			QStringLiteral("Бутырка - Аттестат в крови (vk.com/club12345) [320 kbps]"));
+		EXPECT_TRUE(!q1.contains(QStringLiteral("vk.com")) && !q1.contains(QStringLiteral("320"))
+			&& q1.contains(QStringLiteral("Аттестат")) && q1.count(QStringLiteral("Бутырка")) == 1,
+			"CleanTrackSearchQuery strips vk.com/320kbps junk and deduplicates artist");
+
+		const QString q2 = CleanTrackSearchQuery(
+			QStringLiteral("VK Музыка"),
+			QStringLiteral("PHXKHXNG - HAZY MOON JUMPSTYLE (prod. by XYZ) (Official Audio)"));
+		EXPECT_TRUE(!q2.contains(QStringLiteral("VK Музыка")) && !q2.contains(QStringLiteral("prod."))
+			&& !q2.contains(QStringLiteral("Official")) && q2.contains(QStringLiteral("HAZY MOON JUMPSTYLE")),
+			"CleanTrackSearchQuery drops generic VK artist and prod/official noise");
+	}
+
+	// Test 7: DirectYtDlpUrlForTrack recognizes YouTube IDs & SoundCloud URLs
+	{
+		CanonicalTrackMeta yt;
+		yt.provider = QStringLiteral("ytmusic");
+		yt.externalId = QStringLiteral("dQw4w9WgXcQ");
+		EXPECT_TRUE(DirectYtDlpUrlForTrack(yt) == QStringLiteral("https://music.youtube.com/watch?v=dQw4w9WgXcQ"),
+			"DirectYtDlpUrlForTrack builds direct YT Music URL for 11-char ID");
+
+		CanonicalTrackMeta vk;
+		vk.provider = QStringLiteral("vk");
+		vk.externalId = QStringLiteral("12345_67890");
+		EXPECT_TRUE(DirectYtDlpUrlForTrack(vk).isEmpty(),
+			"DirectYtDlpUrlForTrack returns empty for non-URL VK id");
+	}
+
+	// Test 8: PickBestYtDlpCandidate rejects 30s Go+ previews, live streams, slowed uploads & picks exact full match
+	{
+		CanonicalTrackMeta target;
+		target.title = QStringLiteral("Ordinary");
+		target.artists = { QStringLiteral("The Buzzhorn") };
+		target.durationMs = 186'000;
+
+		std::vector<YtDlpProbeEntry> entries = {
+			{ QStringLiteral("https://soundcloud.com/a/preview"), QStringLiteral("The Buzzhorn - Ordinary"), QStringLiteral("The Buzzhorn"), 30, false },
+			{ QStringLiteral("https://youtube.com/watch?v=live1"), QStringLiteral("The Buzzhorn - Ordinary"), QStringLiteral("Radio Live"), 186, true },
+			{ QStringLiteral("https://youtube.com/watch?v=slow1"), QStringLiteral("The Buzzhorn - Ordinary (Slowed + Reverb)"), QStringLiteral("Slowed Vibes"), 215, false },
+			{ QStringLiteral("https://youtube.com/watch?v=mix1"), QStringLiteral("The Buzzhorn - Ordinary Full Album Mix"), QStringLiteral("Rock Mixes"), 3600, false },
+			{ QStringLiteral("https://youtube.com/watch?v=real1"), QStringLiteral("Ordinary"), QStringLiteral("The Buzzhorn - Topic"), 186, false },
+		};
+		const int idx = PickBestYtDlpCandidate(target, entries);
+		EXPECT_TRUE(idx == 4,
+			"PickBestYtDlpCandidate skips 30s preview, live, slowed, 1h mix and picks exact 186s Topic upload");
+	}
+
 	if (gFailed > 0) {
 		std::cerr << gFailed << " test(s) FAILED.\n";
 		return 1;

@@ -7,12 +7,14 @@
 #include <QtCore/QRect>
 #include <QtCore/QString>
 #include <QtGui/QColor>
+#include <QtGui/QImage>
 
 #include <array>
 #include <memory>
 
 class HistoryItem;
 class QPainter;
+class QWidget;
 
 namespace Ui {
 class PopupMenu;
@@ -31,6 +33,19 @@ void OpenPlayer(
 	std::shared_ptr<Ui::Show> show = nullptr,
 	int initialTab = 0,
 	const QString &importXgplPath = QString());
+
+// Picks any track from xogram Music (Likes, Offline Cache, Library, Synced Playlists, or live online search)
+// and resolves/caches it to a local audio file for Telegram 7.5.3 Story Music editor!
+struct StoryPickedTrack {
+	QString filePath;
+	QString title;
+	QString artist;
+	QImage cover;
+	int durationSec = 0;
+};
+void OpenStoryTrackPicker(
+	QWidget *parent,
+	Fn<void(StoryPickedTrack)> onPicked);
 
 // Adds "Open / Import xogram Playlist (.xgpl)" in message context menu when a message
 // carries a .xgpl shared playlist file.

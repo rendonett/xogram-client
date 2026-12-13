@@ -1091,6 +1091,19 @@ void Instance::Private::sendRequest(
 				});
 			}
 			return;
+		} else if (result == Xogram::Plugins::Filter::Respond) {
+			if (callbacks.done) {
+				auto done = std::make_shared<DoneHandler>(
+					std::move(callbacks.done));
+				auto reply = std::make_shared<mtpBuffer>(std::move(body));
+				crl::on_main(_instance, [done, reply, requestId] {
+					(*done)(Response{
+						.reply = std::move(*reply),
+						.requestId = requestId,
+					});
+				});
+			}
+			return;
 		} else if (result == Xogram::Plugins::Filter::Replace) {
 			auto replaced = SerializedRequest::Prepare(body.size());
 			replaced->append(body);

@@ -14,9 +14,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "xogram/editor/shortcuts.h"
 #include "xogram/editor/text_look.h"
 #include "xogram/editor/tools.h"
+#include "xogram/music/music_window.h"
 #include "ui/layers/box_content.h"
 #include "ui/painter.h"
+#include "ui/widgets/popup_menu.h"
 #include "styles/style_basic.h"
+#include "styles/style_menu_icons.h"
 
 #include "apiwrap.h"
 #include "base/platform/base_platform_haptic.h"
@@ -1298,19 +1301,68 @@ void Paint::choosePhotoFile() {
 }
 
 void Paint::chooseAudioFile() {
-	const auto callback = [=](FileDialog::OpenResult &&result) {
-		if (result.paths.isEmpty() && result.remoteContent.isEmpty()) {
-			return;
-		}
-		readAudioFile(
-			result.paths.isEmpty() ? QString() : result.paths.front(),
-			result.remoteContent);
-	};
-	FileDialog::GetOpenPath(
-		this,
-		tr::lng_choose_audio(tr::now),
-		FileDialog::AudioFilesFilter(),
-		crl::guard(this, callback));
+	const auto openDiskFile = crl::guard(this, [=] {
+		const auto callback = [=](FileDialog::OpenResult &&result) {
+			if (result.paths.isEmpty() && result.remoteContent.isEmpty()) {
+				return;
+			}
+			readAudioFile(
+				result.paths.isEmpty() ? QString() : result.paths.front(),
+				result.remoteContent);
+		};
+		FileDialog::GetOpenPath(
+			this,
+			tr::lng_choose_audio(tr::now),
+			FileDialog::AudioFilesFilter(),
+			crl::guard(this, callback));
+	});
+
+	const auto openXogramMusic = crl::guard(this, [=] {
+		Xogram::Music::OpenStoryTrackPicker(
+			this,
+			crl::guard(this, [=](Xogram::Music::StoryPickedTrack picked) {
+				if (picked.filePath.isEmpty()) {
+					return;
+				}
+				const auto done = crl::guard(this, [=](AudioTrack &&track) {
+					if (!track.empty() && track.duration > 0) {
+						if (track.title.isEmpty()
+							|| track.title.startsWith(u"yt_"_q)
+							|| track.title.startsWith(u"sc_"_q)) {
+							track.title = picked.title;
+						}
+						if (track.performer.isEmpty() && !picked.artist.isEmpty()) {
+							track.performer = picked.artist;
+						}
+						if (track.cover.isNull() && !picked.cover.isNull()) {
+							track.cover = picked.cover;
+						}
+					}
+					addAudio(std::move(track));
+				});
+				crl::async([=] {
+					auto track = Storage::ReadPhotoEditorAudio(
+						picked.filePath,
+						QByteArray());
+					crl::on_main([=, track = std::move(track)]() mutable {
+						done(std::move(track));
+					});
+				});
+			}));
+	});
+
+	const auto holder = lifetime().make_state<base::unique_qptr<Ui::PopupMenu>>();
+	*holder = base::make_unique_q<Ui::PopupMenu>(this, st::photoEditorMediaMenu);
+	const auto menu = holder->get();
+	menu->addAction(
+		u"Выбрать из xogram Music…"_q,
+		openXogramMusic,
+		&st::menuIconSoundOn);
+	menu->addAction(
+		u"Выбрать аудиофайл с диска…"_q,
+		openDiskFile,
+		&st::menuIconShowInFolder);
+	menu->popup(QCursor::pos());
 }
 
 void Paint::readAudioFile(const QString &path, const QByteArray &content) {

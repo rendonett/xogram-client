@@ -992,7 +992,30 @@ std::vector<BrowserProfileInfo> DetectInstalledBrowsers() {
 	QSet<QString> seenPaths;
 
 	struct GeckoRoot { QString key; QString name; QString ytDlp; QString path; };
-	const std::vector<GeckoRoot> geckoRoots = {
+	std::vector<GeckoRoot> geckoRoots;
+#ifdef Q_OS_WIN
+	const QString appData = qEnvironmentVariable("APPDATA");
+	const QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
+	if (!appData.isEmpty()) {
+		geckoRoots = {
+			{ QStringLiteral("zen"), QStringLiteral("Zen Browser"), QStringLiteral("firefox"), appData + QStringLiteral("/zen/Profiles") },
+			{ QStringLiteral("firefox"), QStringLiteral("Firefox"), QStringLiteral("firefox"), appData + QStringLiteral("/Mozilla/Firefox/Profiles") },
+			{ QStringLiteral("librewolf"), QStringLiteral("LibreWolf"), QStringLiteral("firefox"), appData + QStringLiteral("/librewolf/Profiles") },
+			{ QStringLiteral("floorp"), QStringLiteral("Floorp"), QStringLiteral("firefox"), appData + QStringLiteral("/Floorp/Profiles") },
+			{ QStringLiteral("waterfox"), QStringLiteral("Waterfox"), QStringLiteral("firefox"), appData + QStringLiteral("/Waterfox/Profiles") },
+		};
+	}
+#elif defined(Q_OS_MAC)
+	const QString appSup = home + QStringLiteral("/Library/Application Support");
+	geckoRoots = {
+		{ QStringLiteral("zen"), QStringLiteral("Zen Browser"), QStringLiteral("firefox"), appSup + QStringLiteral("/zen/Profiles") },
+		{ QStringLiteral("firefox"), QStringLiteral("Firefox"), QStringLiteral("firefox"), appSup + QStringLiteral("/Firefox/Profiles") },
+		{ QStringLiteral("librewolf"), QStringLiteral("LibreWolf"), QStringLiteral("firefox"), appSup + QStringLiteral("/LibreWolf/Profiles") },
+		{ QStringLiteral("floorp"), QStringLiteral("Floorp"), QStringLiteral("firefox"), appSup + QStringLiteral("/Floorp/Profiles") },
+		{ QStringLiteral("waterfox"), QStringLiteral("Waterfox"), QStringLiteral("firefox"), appSup + QStringLiteral("/Waterfox/Profiles") },
+	};
+#else
+	geckoRoots = {
 		{ QStringLiteral("zen"), QStringLiteral("Zen Browser"), QStringLiteral("firefox"), home + QStringLiteral("/.config/zen") },
 		{ QStringLiteral("zen"), QStringLiteral("Zen Browser"), QStringLiteral("firefox"), home + QStringLiteral("/.zen") },
 		{ QStringLiteral("zen"), QStringLiteral("Zen Browser (Flatpak)"), QStringLiteral("firefox"), home + QStringLiteral("/.var/app/app.zen_browser.zen/.zen") },
@@ -1004,6 +1027,7 @@ std::vector<BrowserProfileInfo> DetectInstalledBrowsers() {
 		{ QStringLiteral("floorp"), QStringLiteral("Floorp"), QStringLiteral("firefox"), home + QStringLiteral("/.floorp") },
 		{ QStringLiteral("waterfox"), QStringLiteral("Waterfox"), QStringLiteral("firefox"), home + QStringLiteral("/.waterfox") },
 	};
+#endif
 
 	for (const auto &gr : geckoRoots) {
 		QDir baseDir(gr.path);
@@ -1035,7 +1059,32 @@ std::vector<BrowserProfileInfo> DetectInstalledBrowsers() {
 	}
 
 	struct ChromRoot { QString key; QString name; QString ytDlp; QString path; };
-	const std::vector<ChromRoot> chromRoots = {
+	std::vector<ChromRoot> chromRoots;
+#ifdef Q_OS_WIN
+	if (!localAppData.isEmpty()) {
+		chromRoots.push_back({ QStringLiteral("chrome"), QStringLiteral("Google Chrome"), QStringLiteral("chrome"), localAppData + QStringLiteral("/Google/Chrome/User Data") });
+		chromRoots.push_back({ QStringLiteral("chromium"), QStringLiteral("Chromium"), QStringLiteral("chromium"), localAppData + QStringLiteral("/Chromium/User Data") });
+		chromRoots.push_back({ QStringLiteral("brave"), QStringLiteral("Brave"), QStringLiteral("brave"), localAppData + QStringLiteral("/BraveSoftware/Brave-Browser/User Data") });
+		chromRoots.push_back({ QStringLiteral("vivaldi"), QStringLiteral("Vivaldi"), QStringLiteral("vivaldi"), localAppData + QStringLiteral("/Vivaldi/User Data") });
+		chromRoots.push_back({ QStringLiteral("edge"), QStringLiteral("Microsoft Edge"), QStringLiteral("edge"), localAppData + QStringLiteral("/Microsoft/Edge/User Data") });
+		chromRoots.push_back({ QStringLiteral("yandex-browser"), QStringLiteral("Яндекс Браузер"), QStringLiteral("chromium"), localAppData + QStringLiteral("/Yandex/YandexBrowser/User Data") });
+	}
+	if (!appData.isEmpty()) {
+		chromRoots.push_back({ QStringLiteral("opera"), QStringLiteral("Opera"), QStringLiteral("opera"), appData + QStringLiteral("/Opera Software/Opera Stable") });
+		chromRoots.push_back({ QStringLiteral("opera-gx"), QStringLiteral("Opera GX"), QStringLiteral("opera"), appData + QStringLiteral("/Opera Software/Opera GX Stable") });
+	}
+#elif defined(Q_OS_MAC)
+	chromRoots = {
+		{ QStringLiteral("chrome"), QStringLiteral("Google Chrome"), QStringLiteral("chrome"), appSup + QStringLiteral("/Google/Chrome") },
+		{ QStringLiteral("chromium"), QStringLiteral("Chromium"), QStringLiteral("chromium"), appSup + QStringLiteral("/Chromium") },
+		{ QStringLiteral("brave"), QStringLiteral("Brave"), QStringLiteral("brave"), appSup + QStringLiteral("/BraveSoftware/Brave-Browser") },
+		{ QStringLiteral("vivaldi"), QStringLiteral("Vivaldi"), QStringLiteral("vivaldi"), appSup + QStringLiteral("/Vivaldi") },
+		{ QStringLiteral("edge"), QStringLiteral("Microsoft Edge"), QStringLiteral("edge"), appSup + QStringLiteral("/Microsoft Edge") },
+		{ QStringLiteral("opera"), QStringLiteral("Opera"), QStringLiteral("opera"), appSup + QStringLiteral("/com.operasoftware.Opera") },
+		{ QStringLiteral("yandex-browser"), QStringLiteral("Яндекс Браузер"), QStringLiteral("chromium"), appSup + QStringLiteral("/Yandex/YandexBrowser") },
+	};
+#else
+	chromRoots = {
 		{ QStringLiteral("chrome"), QStringLiteral("Google Chrome"), QStringLiteral("chrome"), home + QStringLiteral("/.config/google-chrome") },
 		{ QStringLiteral("chromium"), QStringLiteral("Chromium"), QStringLiteral("chromium"), home + QStringLiteral("/.config/chromium") },
 		{ QStringLiteral("brave"), QStringLiteral("Brave"), QStringLiteral("brave"), home + QStringLiteral("/.config/BraveSoftware/Brave-Browser") },
@@ -1045,6 +1094,7 @@ std::vector<BrowserProfileInfo> DetectInstalledBrowsers() {
 		{ QStringLiteral("yandex-browser"), QStringLiteral("Яндекс Браузер"), QStringLiteral("chromium"), home + QStringLiteral("/.config/yandex-browser") },
 		{ QStringLiteral("yandex-browser-beta"), QStringLiteral("Яндекс Браузер Beta"), QStringLiteral("chromium"), home + QStringLiteral("/.config/yandex-browser-beta") },
 	};
+#endif
 
 	for (const auto &cr : chromRoots) {
 		QDir baseDir(cr.path);
@@ -1055,7 +1105,11 @@ std::vector<BrowserProfileInfo> DetectInstalledBrowsers() {
 		}
 		for (const auto &prof : candProfs) {
 			const QString pDir = (prof == QStringLiteral(".")) ? cr.path : (cr.path + QStringLiteral("/") + prof);
-			const QString cookiePath = pDir + QStringLiteral("/Cookies");
+			// Chromium >= 96 on Windows stores Cookies inside Network/Cookies
+			QString cookiePath = pDir + QStringLiteral("/Network/Cookies");
+			if (!QFileInfo::exists(cookiePath)) {
+				cookiePath = pDir + QStringLiteral("/Cookies");
+			}
 			QFileInfo ci(cookiePath);
 			if (!ci.exists() || ci.size() <= 0) continue;
 			const QString canon = ci.canonicalFilePath();

@@ -46,6 +46,7 @@ enum class Filter {
 	Pass,
 	Cancel,
 	Replace,
+	Respond,
 };
 
 void Start();

@@ -122,6 +122,198 @@ QString CanonicalCacheKey(const CanonicalTrackMeta &meta) {
 	return PrimaryArtistNormalized(meta.artists) + QStringLiteral("|") + CleanMusicTitle(meta.title);
 }
 
+QString CleanTrackSearchQuery(const QString &artist, const QString &title) {
+	static const QRegularExpression reUrls(
+		QStringLiteral("(?:https?://\\S+|www\\.\\S+|\\b(?:vk\\.com|vk\\.ru|t\\.me|zaycev\\.net|mp3party\\.net|audiopoisk\\.com|muzmo\\.ru|sefon\\.pro)/?\\S*)"),
+		QRegularExpression::CaseInsensitiveOption);
+	static const QRegularExpression reHandles(
+		QStringLiteral("@[A-Za-z0-9_\\.]{3,}"),
+		QRegularExpression::CaseInsensitiveOption);
+	static const QRegularExpression reNoiseBrackets(
+		QStringLiteral("[\\(\\[\\{]\\s*(?:(?:vk\\.com|vk\\.ru|t\\.me|audiopoisk|zaycev|mp3|320\\s*kbps?|128\\s*kbps?|flac|hq|hd|4k|explicit|clean|official\\s*(?:audio|video|music\\s*video|lyric\\s*video|visualizer)?|lyrics?|lyric\\s*video|audio|full\\s*version|original\\s*mix|radio\\s*edit|album\\s*version|single|new\\s*\\d{4}|\\d{4})[^\\)\\]\\}]*|(?:prod\\.?|beat\\s*by|produced\\s*by)\\s+[^\\)\\]\\}]+)[\\)\\]\\}]"),
+		QRegularExpression::CaseInsensitiveOption);
+	static const QRegularExpression reTrailingJunk(
+		QStringLiteral("\\s*[-–—|]\\s*(?:official\\s*(?:audio|video|music\\s*video)|lyric\\s*video|lyrics?|audio|single|remaster(?:ed)?(?:\\s+\\d{2,4})?)\\s*$"),
+		QRegularExpression::CaseInsensitiveOption);
+	static const QRegularExpression reGenericArtist(
+		QStringLiteral("^(?:vk\\s*музыка|vk\\s*music|unknown(?:\\s+artist)?|неизвестный(?:\\s+исполнитель)?|user\\s+\\d+|soundcloud|youtube|various\\s+artists?)$"),
+		QRegularExpression::CaseInsensitiveOption);
+	static const QRegularExpression reMultiSpace(QStringLiteral("\\s+"));
+
+	auto cleanChunk = [&](QString s) -> QString {
+		s = s.normalized(QString::NormalizationForm_KC);
+		s.remove(reUrls);
+		s.remove(reHandles);
+		s.remove(reNoiseBrackets);
+		s.remove(reTrailingJunk);
+		s.replace(QRegularExpression(QStringLiteral("[\\r\\n\\t]+")), QStringLiteral(" "));
+		s.replace(reMultiSpace, QStringLiteral(" "));
+		return s.trimmed();
+	};
+
+	QString cleanArtist = cleanChunk(artist);
+	if (reGenericArtist.match(cleanArtist).hasMatch()) {
+		cleanArtist.clear();
+	}
+	QString cleanTitle = cleanChunk(title);
+
+	// Avoid "Artist Artist - Title" when VK/SC uploads put "Artist - Title" inside title itself
+	if (!cleanArtist.isEmpty() && !cleanTitle.isEmpty()) {
+		const QString normA = NormalizeMusicText(cleanArtist);
+		const QString normT = NormalizeMusicText(cleanTitle);
+		if (!normA.isEmpty() && (normT == normA || normT.startsWith(normA + QStringLiteral(" ")))) {
+			cleanArtist.clear();
+		} else {
+			// Also check if primary artist (before comma / feat.) is already at start of title
+			const QString primA = PrimaryArtistNormalized({ cleanArtist });
+			if (!primA.isEmpty() && primA.size() >= 3 && normT.startsWith(primA + QStringLiteral(" "))) {
+				cleanArtist.clear();
+			}
+		}
+	}
+
+	QString out = cleanArtist.isEmpty()
+		? cleanTitle
+		: (cleanTitle.isEmpty() ? cleanArtist : (cleanArtist + QStringLiteral(" - ") + cleanTitle));
+	out.replace(reMultiSpace, QStringLiteral(" "));
+	out = out.trimmed();
+	if (out.size() > 110) {
+		out = out.left(110).trimmed();
+	}
+	return out;
+}
+
+QString DirectYtDlpUrlForTrack(const CanonicalTrackMeta &meta) {
+	const QString extId = meta.externalId.trimmed();
+	if (extId.isEmpty()) {
+		return QString();
+	}
+	if (extId.startsWith(QStringLiteral("https://soundcloud.com/"), Qt::CaseInsensitive)
+		|| extId.startsWith(QStringLiteral("https://music.youtube.com/watch?v="), Qt::CaseInsensitive)
+		|| extId.startsWith(QStringLiteral("https://www.youtube.com/watch?v="), Qt::CaseInsensitive)
+		|| extId.startsWith(QStringLiteral("https://youtu.be/"), Qt::CaseInsensitive)) {
+		return extId;
+	}
+	const QString prov = meta.provider.trimmed().toLower();
+	if (prov == QStringLiteral("ytmusic") || prov == QStringLiteral("youtube") || prov == QStringLiteral("yt")) {
+		static const QRegularExpression reYtId(QStringLiteral("^[A-Za-z0-9_-]{11}$"));
+		if (reYtId.match(extId).hasMatch()) {
+			return QStringLiteral("https://music.youtube.com/watch?v=") + extId;
+		}
+	}
+	return QString();
+}
+
+int PickBestYtDlpCandidate(
+		const CanonicalTrackMeta &target,
+		const std::vector<YtDlpProbeEntry> &entries) {
+	if (entries.empty()) {
+		return -1;
+	}
+	std::vector<PlayableCandidate> cands;
+	cands.reserve(entries.size());
+	for (int i = 0; i < int(entries.size()); ++i) {
+		const auto &e = entries[i];
+		if (e.url.trimmed().isEmpty() || e.isLive) {
+			continue;
+		}
+		if (e.durationSec > 1200 && (target.durationMs <= 0 || target.durationMs < 600'000)) {
+			continue; // Skip 20m+ DJ mixes / compilations for normal tracks
+		}
+		PlayableCandidate c;
+		c.kind = PlayableCandidate::Kind::OAuthFullStream;
+		c.id = e.url;
+		c.title = e.title;
+		c.artist = e.uploader;
+		c.durationMs = std::max(0, e.durationSec) * 1000;
+		// SoundCloud Go+ previews are strictly ~30s; flag them when target > 60s
+		c.isPreview = (e.durationSec > 0 && e.durationSec <= 32
+			&& (target.durationMs <= 0 || target.durationMs > 60'000));
+		c.payloadIndex = i;
+		cands.push_back(std::move(c));
+	}
+	if (cands.empty()) {
+		return -1;
+	}
+
+	const auto strict = SelectBestFullCandidate(target, cands);
+	if (strict.status == ResolveResult::Status::Found && strict.bestPayloadIndex >= 0) {
+		return strict.bestPayloadIndex;
+	}
+
+	// Graceful relaxed fallback for quirky uploader names (e.g. "Various Artists - Topic" or fan channels)
+	// while still strictly rejecting previews, live streams, unwanted remixes/slowed, and extreme durations.
+	const QString targetCleanTitle = CleanMusicTitle(target.title);
+	const QString targetRawTitle = NormalizeMusicText(target.title);
+	const QStringList titleTokens = targetCleanTitle.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+	const QStringList artistTokens = SplitCollabArtists(target.artists);
+
+	QSet<QString> allowedJunks;
+	for (const auto &jk : JunkKeywords()) {
+		if (ContainsWord(targetRawTitle, jk)) {
+			allowedJunks.insert(jk);
+		}
+	}
+
+	int bestIdx = -1;
+	double bestScore = -1e9;
+	for (const auto &c : cands) {
+		if (c.isPreview) continue;
+		if (target.durationMs > 60'000 && c.durationMs > 0 && c.durationMs < 45'000) continue;
+		if (target.durationMs > 0 && c.durationMs > 0 && std::abs(target.durationMs - c.durationMs) > 60'000) continue;
+
+		const QString candNormTitle = NormalizeMusicText(c.title);
+		const QString candNormArtist = NormalizeMusicText(c.artist);
+		bool hasUnwantedJunk = false;
+		for (const auto &jk : JunkKeywords()) {
+			if (allowedJunks.contains(jk)) continue;
+			if (ContainsWord(candNormTitle, jk)) {
+				hasUnwantedJunk = true;
+				break;
+			}
+		}
+		if (hasUnwantedJunk) continue;
+
+		const QString combined = (candNormTitle + QStringLiteral(" ") + candNormArtist).trimmed();
+		int titleHits = 0;
+		for (const auto &tok : titleTokens) {
+			if (tok.size() >= 2 && combined.contains(tok)) {
+				++titleHits;
+			}
+		}
+		if (titleTokens.size() > 0 && titleHits == 0) {
+			continue;
+		}
+		const double titleCov = titleTokens.isEmpty()
+			? 0.0
+			: double(titleHits) / double(titleTokens.size());
+		if (titleTokens.size() >= 2 && titleCov < 0.5) {
+			continue;
+		}
+
+		double score = titleCov * 45.0;
+		for (const auto &at : artistTokens) {
+			if (!at.isEmpty() && combined.contains(at)) {
+				score += 25.0;
+				break;
+			}
+		}
+		if (target.durationMs > 0 && c.durationMs > 0) {
+			const int diff = std::abs(target.durationMs - c.durationMs);
+			if (diff <= 5'000) score += 20.0;
+			else if (diff <= 15'000) score += 10.0;
+			else score -= 15.0;
+		} else if (c.durationMs >= 60'000 && c.durationMs <= 480'000) {
+			score += 5.0;
+		}
+		if (score > bestScore) {
+			bestScore = score;
+			bestIdx = c.payloadIndex;
+		}
+	}
+	return (bestIdx >= 0 && bestScore >= 28.0) ? bestIdx : -1;
+}
+
 ResolveResult SelectBestFullCandidate(
 		const CanonicalTrackMeta &target,
 		const std::vector<PlayableCandidate> &candidates) {

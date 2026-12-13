@@ -1248,6 +1248,17 @@ void Start() {
 		return;
 	}
 	try {
+		// Configure portable PYTHONHOME for Windows Portable (python_home/) or AppImage (../lib/python3.*)
+		// so embedded Python, plugins, and bundled tg-ws-proxy work with ZERO system Python installed!
+		if (qEnvironmentVariableIsEmpty("PYTHONHOME")) {
+			const auto winPyHome = QDir::cleanPath(cExeDir() + u"python_home"_q);
+			const auto appImgRoot = QDir::cleanPath(cExeDir() + u".."_q);
+			if (QDir(winPyHome).exists()) {
+				qputenv("PYTHONHOME", QDir::toNativeSeparators(winPyHome).toUtf8());
+			} else if (!QDir(appImgRoot + u"/lib"_q).entryList({ u"python3.*"_q }, QDir::Dirs).isEmpty()) {
+				qputenv("PYTHONHOME", appImgRoot.toUtf8());
+			}
+		}
 		py::initialize_interpreter(false);
 		{
 			auto sys = py::module_::import("sys");
@@ -1359,6 +1370,19 @@ PythonPaths CurrentPythonPaths() {
 		}
 	}
 	if (result.executable.isEmpty()) {
+		const QStringList bundledCands = {
+			cExeDir() + u"python_home/python.exe"_q,
+			cExeDir() + u"python_home/bin/python3"_q,
+			cExeDir() + u"python3"_q,
+		};
+		for (const auto &cand : bundledCands) {
+			if (QFileInfo::exists(cand)) {
+				result.executable = QDir::cleanPath(cand);
+				break;
+			}
+		}
+	}
+	if (result.executable.isEmpty()) {
 		for (const auto name : { "python3", "python" }) {
 			result.executable = QStandardPaths::findExecutable(
 				QString::fromLatin1(name));
@@ -1409,6 +1433,15 @@ Filter FilterRequest(
 		} else if (py::isinstance<py::bool_>(result)) {
 			S().trackedResponses.remove(requestId);
 			return Filter::Cancel;
+		} else if (py::isinstance<py::tuple>(result)) {
+			const auto tup = result.cast<py::tuple>();
+			if (tup.size() == 2 && tup[0].cast<std::string>() == "respond") {
+				if (const auto reply = FromBytes(tup[1].cast<py::bytes>())) {
+					S().trackedResponses.remove(requestId);
+					body = *reply;
+					return Filter::Respond;
+				}
+			}
 		} else if (const auto replaced = FromBytes(result.cast<py::bytes>())) {
 			body = *replaced;
 			return Filter::Replace;

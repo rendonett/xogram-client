@@ -16,6 +16,7 @@ class HookStrategy(enum.Enum):
     CANCEL = "CANCEL"
     MODIFY = "MODIFY"
     MODIFY_FINAL = "MODIFY_FINAL"
+    RESPOND = "RESPOND"  # xogram: short-circuit pre_request_hook with a local TL response
 
 
 @dataclass

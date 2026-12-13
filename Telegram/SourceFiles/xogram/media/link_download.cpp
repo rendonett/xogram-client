@@ -56,6 +56,23 @@ constexpr auto kMaxSize = "1900M"; // under the 2 GB upload limit
 	return host.isEmpty() ? url.left(40) : host;
 }
 
+[[nodiscard]] QString FindBundledTool(const QString &baseName) {
+	QString fileName = baseName;
+#ifdef Q_OS_WIN
+	if (!fileName.endsWith(u".exe"_q, Qt::CaseInsensitive)) {
+		fileName += u".exe"_q;
+	}
+#endif
+	const auto exeDir = cExeDir();
+	for (const auto &cand : { exeDir + u"tools/"_q + fileName, exeDir + fileName }) {
+		const QFileInfo fi(cand);
+		if (fi.exists() && fi.isFile() && fi.isExecutable()) {
+			return fi.absoluteFilePath();
+		}
+	}
+	return QStandardPaths::findExecutable(baseName);
+}
+
 struct Job {
 	QPointer<QProcess> process;
 	QString folder;
@@ -102,21 +119,26 @@ void Start(
 		}, box->lifetime());
 	}));
 	controller->lifetime().add([=] { cancel(); });
+	const auto bundledYtDlp = FindBundledTool(u"yt-dlp"_q);
 	const auto python = Plugins::CurrentPythonPaths();
-	if (python.executable.isEmpty()) {
-		*status = u"Python is not found: it runs the downloader."_q;
+	if (bundledYtDlp.isEmpty() && python.executable.isEmpty()) {
+		*status = u"yt-dlp or Python is not found: needed for link downloads."_q;
 		return;
 	}
-	QDir().mkpath(python.sitePackages);
+	if (!python.sitePackages.isEmpty()) {
+		QDir().mkpath(python.sitePackages);
+	}
 	job->folder = cWorkingDir() + u"xogram/tmp/downloads"_q;
 	QDir().mkpath(job->folder);
 	auto environment = QProcessEnvironment::systemEnvironment();
-	const auto existingPyPath = environment.value(u"PYTHONPATH"_q);
-	environment.insert(
-		u"PYTHONPATH"_q,
-		existingPyPath.isEmpty()
-			? python.sitePackages
-			: (python.sitePackages + QDir::listSeparator() + existingPyPath));
+	if (!python.sitePackages.isEmpty()) {
+		const auto existingPyPath = environment.value(u"PYTHONPATH"_q);
+		environment.insert(
+			u"PYTHONPATH"_q,
+			existingPyPath.isEmpty()
+				? python.sitePackages
+				: (python.sitePackages + QDir::listSeparator() + existingPyPath));
+	}
 	environment.insert(u"PYTHONIOENCODING"_q, u"utf-8"_q);
 
 	const auto finished = [=](QString error) {
@@ -156,10 +178,13 @@ void Start(
 		job->process = process;
 		process->setProcessEnvironment(environment);
 		process->setProcessChannelMode(QProcess::MergedChannels);
-		const auto merge = !QStandardPaths::findExecutable(
-			u"ffmpeg"_q).isEmpty();
-		auto arguments = QStringList{
-			u"-m"_q, u"yt_dlp"_q,
+		const auto ffmpegPath = FindBundledTool(u"ffmpeg"_q);
+		const auto merge = !ffmpegPath.isEmpty();
+		auto arguments = QStringList();
+		if (bundledYtDlp.isEmpty()) {
+			arguments.append({ u"-m"_q, u"yt_dlp"_q });
+		}
+		arguments.append({
 			u"--no-playlist"_q,
 			u"--newline"_q,
 			u"--no-colors"_q,
@@ -171,9 +196,10 @@ void Start(
 			merge
 				? u"bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"_q
 				: u"b[ext=mp4][vcodec!=none][acodec!=none]/b"_q,
-		};
+		});
 		if (merge) {
 			arguments.append({ u"--merge-output-format"_q, u"mp4"_q });
+			arguments.append({ u"--ffmpeg-location"_q, QFileInfo(ffmpegPath).absolutePath() });
 		}
 		arguments.push_back(u"--"_q);
 		arguments.push_back(url);
@@ -218,8 +244,12 @@ void Start(
 			}
 		});
 		*status = u"Downloading…"_q;
-		process->start(python.executable, arguments);
+		process->start(bundledYtDlp.isEmpty() ? python.executable : bundledYtDlp, arguments);
 	};
+	if (!bundledYtDlp.isEmpty()) {
+		download();
+		return;
+	}
 	// yt-dlp is set up the first time, into xogram's own packages.
 	auto check = new QProcess();
 	job->process = check;
