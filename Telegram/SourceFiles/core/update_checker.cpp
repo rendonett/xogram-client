@@ -86,11 +86,9 @@ constexpr auto kFlatpakPortalObjectPath = "/org/freedesktop/portal/Flatpak";
 constexpr auto kFlatpakUpdated = "/app/.updated"_cs;
 #endif // !Q_OS_WIN && !Q_OS_MACOS
 
-#ifdef TDESKTOP_DISABLE_AUTOUPDATE
+// xogram: official Telegram autoupdater is permanently disabled so users can
+// never overwrite xogram with stock Telegram Desktop (even on manual builds).
 bool UpdaterIsDisabled = true;
-#else // TDESKTOP_DISABLE_AUTOUPDATE
-bool UpdaterIsDisabled = false;
-#endif // TDESKTOP_DISABLE_AUTOUPDATE
 
 std::weak_ptr<Updater> UpdaterInstance;
 
@@ -1788,7 +1786,7 @@ void Updater::stop() {
 }
 
 void Updater::start(bool forceWait) {
-	if (cExeName().isEmpty()) {
+	if (UpdaterDisabled() || cExeName().isEmpty()) {
 		return;
 	}
 
@@ -1904,6 +1902,9 @@ void Updater::checkerFail(not_null<Implementation*> which) {
 }
 
 void Updater::test() {
+	if (UpdaterDisabled()) {
+		return;
+	}
 	_testing = true;
 	cSetLastUpdateCheck(0);
 	start(false);
@@ -2255,6 +2256,10 @@ namespace {
 } // namespace
 
 bool checkReadyUpdate() {
+	// xogram: never install downloaded official Telegram update packages even
+	// if a user migrates an existing tdata directory containing tupdates/.
+	return false;
+#if 0
 #if defined Q_OS_MACOS || defined Q_OS_WIN
 #ifndef TDESKTOP_DISABLE_AUTOUPDATE
 	return CheckKeptUpdatePackage();
@@ -2318,6 +2323,7 @@ bool checkReadyUpdate() {
 	}
 	return PromoteReadyUpdater();
 #endif // !Q_OS_MACOS && !Q_OS_WIN
+#endif // 0
 }
 
 #if defined Q_OS_MACOS || defined Q_OS_WIN
@@ -2365,6 +2371,9 @@ ReadyUpdateInstall prepareReadyUpdate() {
 #endif // Q_OS_MACOS || Q_OS_WIN
 
 void UpdateApplication() {
+	// xogram: never trigger stock Telegram autoupdate; open xogram release channel.
+	UrlClickHandler::Open(u"https://t.me/xogramo"_q);
+	return;
 	if (UpdaterDisabled()) {
 		const auto url = [&] {
 #ifdef OS_WIN_STORE
