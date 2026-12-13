@@ -5453,7 +5453,8 @@ private:
 			topR->addWidget(bTitle, 1);
 
 			auto *rescanBtn = new QPushButton(u"↻"_q, brCard);
-			rescanBtn->setFixedWidth(30);
+			rescanBtn->setFixedSize(36, 30);
+			rescanBtn->setStyleSheet(u"padding: 0px; min-width: 0px; font-size: 14px; font-weight: 700;"_q);
 			rescanBtn->setToolTip(u"Пересканировать установленные браузеры"_q);
 			connect(rescanBtn, &QPushButton::clicked, this, [=] { rebuildServicesUi(); });
 			topR->addWidget(rescanBtn);
@@ -5486,8 +5487,8 @@ private:
 			}
 			botR->addWidget(_browserCombo, 1);
 
-			auto *cookieFileBtn = new QPushButton(u"cookies.txt…"_q, brCard);
-			cookieFileBtn->setToolTip(u"Импортировать куки из файла cookies.txt любого браузера (Netscape формат)"_q);
+			auto *cookieFileBtn = new QPushButton(u"Импорт cookies.txt…"_q, brCard);
+			cookieFileBtn->setToolTip(u"Запасной способ для Chrome/Яндекс: загрузить экспортированный файл cookies.txt (Netscape формат)"_q);
 			connect(cookieFileBtn, &QPushButton::clicked, this, [=] {
 				const QStringList plats = { u"VK Музыка"_q, u"Яндекс Музыка"_q, u"YouTube Music"_q, u"SoundCloud"_q, u"Spotify"_q };
 				const QStringList ids = { u"vk"_q, u"yandex"_q, u"youtube"_q, u"soundcloud"_q, u"spotify"_q };
@@ -5558,7 +5559,8 @@ private:
 				const QString sid = svc.id;
 				if (!svc.cookieHeader.isEmpty()) {
 					auto *refBtn = new QPushButton(u"↻"_q, card);
-					refBtn->setFixedWidth(30);
+					refBtn->setFixedSize(36, 32);
+					refBtn->setStyleSheet(u"padding: 0px; min-width: 0px; font-size: 14px; font-weight: 700;"_q);
 					refBtn->setToolTip(u"Обновить библиотеку и плейлисты в фоне по сохранённой сессии"_q);
 					connect(refBtn, &QPushButton::clicked, this, [=] { syncPlatformFromSavedCookies(sid); });
 					cl->addWidget(refBtn);
@@ -5583,7 +5585,8 @@ private:
 				cl->addWidget(webSyncBtn);
 
 				auto *moreBtn = new QPushButton(u"⋯"_q, card);
-				moreBtn->setFixedWidth(30);
+				moreBtn->setFixedSize(36, 32);
+				moreBtn->setStyleSheet(u"padding: 0px; min-width: 0px; font-size: 15px; font-weight: 700;"_q);
 				moreBtn->setToolTip(u"Дополнительные способы переноса (cookies.txt, OAuth, профиль)"_q);
 				connect(moreBtn, &QPushButton::clicked, this, [=] {
 					QMenu m(this);
@@ -6010,8 +6013,10 @@ private:
 	}
 
 	void syncPlatformFromCookiesFile(const QString &platformId) {
+		const QString dlDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
 		const QString path = QFileDialog::getOpenFileName(
-			this, u"Выбери файл cookies.txt (%1)"_q.arg(platformNiceTitle(platformId)), QString(),
+			this, u"Выбери экспортированный файл cookies.txt (%1)"_q.arg(platformNiceTitle(platformId)),
+			dlDir.isEmpty() ? QDir::homePath() : dlDir,
 			u"Cookies (*.txt);;All (*)"_q);
 		if (path.isEmpty()) return;
 		const auto cookies = ParseNetscapeCookiesFile(path, PlatformCookieDomains(platformId));
