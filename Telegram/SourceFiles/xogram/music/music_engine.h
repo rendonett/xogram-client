@@ -56,12 +56,13 @@ struct MusicPlaylist {
 };
 
 struct ServiceConnection {
-	QString id;          // "vk", "soundcloud", "spotify", "yandex", "telegram"
+	QString id;          // "vk", "soundcloud", "spotify", "yandex", "youtube", "telegram"
 	QString name;
 	QString authUrl;     // Official OAuth / account page
 	bool connected = false;
 	QString accountLabel;
 	QString token;       // User's own official OAuth token (optional)
+	QString cookieHeader;// User's own web session Cookie header (local library.json only, NEVER synced/committed)
 };
 
 enum class VisualizerStyle : int {
@@ -131,6 +132,7 @@ struct MusicSettings {
 	QString customProxyUrl;      // e.g. http://127.0.0.1:7897 or socks5://127.0.0.1:2081
 	bool ytDlpEnabled = true;    // Optional fast yt-dlp resolver (auto-used if yt-dlp binary is installed)
 	QString audioQuality = u"high"_q; // high (FLAC/Opus/320k/48kHz) | standard
+	QString preferredBrowserId;  // Last selected browser profile ID for 1-click account sync
 };
 
 void Init();

@@ -179,6 +179,7 @@ void EnsureLoaded() {
 					svc.connected = so[u"connected"_q].toBool(false);
 					svc.accountLabel = so[u"accountLabel"_q].toString();
 					svc.token = so[u"token"_q].toString();
+					svc.cookieHeader = so[u"cookieHeader"_q].toString();
 				}
 			}
 		}
@@ -244,6 +245,7 @@ void EnsureLoaded() {
 	st.settings.customProxyUrl = o[u"customProxyUrl"_q].toString().trimmed();
 	st.settings.ytDlpEnabled = o[u"ytDlpEnabled"_q].toBool(true);
 	st.settings.audioQuality = o[u"audioQuality"_q].toString(u"high"_q);
+	st.settings.preferredBrowserId = o[u"preferredBrowserId"_q].toString().trimmed();
 	for (const auto &cv : o[u"tgMusicChannels"_q].toArray()) {
 		const auto ch = cv.toString().trimmed();
 		if (!ch.isEmpty()) st.settings.tgMusicChannels << ch;
@@ -442,6 +444,7 @@ void Save() {
 		so[u"connected"_q] = sc.connected;
 		so[u"accountLabel"_q] = sc.accountLabel;
 		so[u"token"_q] = sc.token;
+		if (!sc.cookieHeader.isEmpty()) so[u"cookieHeader"_q] = sc.cookieHeader;
 		svcs.push_back(so);
 	}
 	root[u"services"_q] = svcs;
@@ -501,6 +504,7 @@ void Save() {
 	root[u"customProxyUrl"_q] = s.customProxyUrl;
 	root[u"ytDlpEnabled"_q] = s.ytDlpEnabled;
 	root[u"audioQuality"_q] = s.audioQuality;
+	if (!s.preferredBrowserId.isEmpty()) root[u"preferredBrowserId"_q] = s.preferredBrowserId;
 	QJsonArray chArr;
 	for (const auto &ch : s.tgMusicChannels) chArr.push_back(ch);
 	root[u"tgMusicChannels"_q] = chArr;

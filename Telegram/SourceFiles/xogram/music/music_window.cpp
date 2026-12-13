@@ -39,6 +39,7 @@
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
 #include "xogram/appearance/appearance_settings.h"
+#include "xogram/music/music_account_sync.h"
 #include "xogram/music/music_api_client.h"
 #include "xogram/music/music_engine.h"
 #include "xogram/music/music_proxy.h"
@@ -5437,7 +5438,80 @@ private:
 			_servicesLay->addWidget(apiCard);
 		}
 
-		// --- PLATFORM ACCOUNTS & LIBRARY TRANSFER CARDS ---
+		// --- CARD 4: Universal Browser Session Sync (Zen / Firefox / Chrome / Brave / cookies.txt) ---
+		{
+			_detectedBrowsers = DetectInstalledBrowsers();
+			auto *brCard = new QFrame(_servicesHost);
+			brCard->setObjectName(u"Card"_q);
+			auto *bl = new QVBoxLayout(brCard);
+			bl->setContentsMargins(12, 10, 12, 10);
+			bl->setSpacing(6);
+
+			auto *topR = new QHBoxLayout();
+			auto *bTitle = new QLabel(u"Быстрый вход из браузера (подхватить активную сессию без повторного логина)"_q, brCard);
+			bTitle->setStyleSheet(u"font-size: 13px; font-weight: 700;"_q);
+			topR->addWidget(bTitle, 1);
+
+			auto *rescanBtn = new QPushButton(u"↻"_q, brCard);
+			rescanBtn->setFixedWidth(30);
+			rescanBtn->setToolTip(u"Пересканировать установленные браузеры"_q);
+			connect(rescanBtn, &QPushButton::clicked, this, [=] { rebuildServicesUi(); });
+			topR->addWidget(rescanBtn);
+			bl->addLayout(topR);
+
+			auto *botR = new QHBoxLayout();
+			botR->setSpacing(6);
+			_browserCombo = new QComboBox(brCard);
+			int selIdx = 0;
+			if (_detectedBrowsers.empty()) {
+				_browserCombo->addItem(u"Браузеры не найдены — используй «Войти и перенести» или cookies.txt"_q, QString());
+				_browserCombo->setEnabled(false);
+			} else {
+				for (int bi = 0; bi < int(_detectedBrowsers.size()); ++bi) {
+					const auto &b = _detectedBrowsers[bi];
+					const QString tag = (b.family == u"gecko"_q) ? u" · прямой синк"_q : u" · yt-dlp / cookies.txt"_q;
+					_browserCombo->addItem(b.displayLabel + tag, b.id);
+					if (b.id == Current().preferredBrowserId) selIdx = bi;
+				}
+				_browserCombo->setCurrentIndex(selIdx);
+				if (Current().preferredBrowserId.isEmpty()) {
+					Current().preferredBrowserId = _detectedBrowsers[selIdx].id;
+				}
+				connect(_browserCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=](int idx) {
+					if (idx >= 0 && idx < int(_detectedBrowsers.size())) {
+						Current().preferredBrowserId = _detectedBrowsers[idx].id;
+						Save();
+					}
+				});
+			}
+			botR->addWidget(_browserCombo, 1);
+
+			auto *cookieFileBtn = new QPushButton(u"cookies.txt…"_q, brCard);
+			cookieFileBtn->setToolTip(u"Импортировать куки из файла cookies.txt любого браузера (Netscape формат)"_q);
+			connect(cookieFileBtn, &QPushButton::clicked, this, [=] {
+				const QStringList plats = { u"VK Музыка"_q, u"Яндекс Музыка"_q, u"YouTube Music"_q, u"SoundCloud"_q, u"Spotify"_q };
+				const QStringList ids = { u"vk"_q, u"yandex"_q, u"youtube"_q, u"soundcloud"_q, u"spotify"_q };
+				bool ok = false;
+				const QString pick = QInputDialog::getItem(this, u"Импорт из cookies.txt"_q, u"Выбери площадку:"_q, plats, 0, false, &ok);
+				if (!ok) return;
+				const int pi = plats.indexOf(pick);
+				if (pi >= 0) syncPlatformFromCookiesFile(ids[pi]);
+			});
+			botR->addWidget(cookieFileBtn);
+			bl->addLayout(botR);
+
+			auto *hint = new QLabel(
+				_detectedBrowsers.empty()
+					? u"Войди на любую площадку через кнопку «Войти и перенести» ниже — xogram автоматически перехватит треки и плейлисты."_q
+					: u"Нажми «Из браузера» у нужной площадки — Zen / Firefox читаются напрямую, а «Войти и перенести» работает везде (включая новый VK и YT Music)."_q,
+				brCard);
+			hint->setObjectName(u"Muted"_q);
+			hint->setWordWrap(true);
+			bl->addWidget(hint);
+			_servicesLay->addWidget(brCard);
+		}
+
+		// --- PLATFORM ACCOUNTS & LIBRARY TRANSFER CARDS (Release-ready clean UI!) ---
 		for (int i = 0; i < int(Current().services.size()); ++i) {
 			auto &svc = Current().services[i];
 			auto *card = new QFrame(_servicesHost);
@@ -5449,22 +5523,24 @@ private:
 			auto *info = new QVBoxLayout();
 			info->setSpacing(2);
 			QString displayName = svc.name;
-			if (svc.id == u"vk"_q) displayName = u"VK Музыка (вход в аккаунт, библиотека и плейлисты)"_q;
-			else if (svc.id == u"yandex"_q) displayName = u"Яндекс Музыка (лайки, плейлисты и поиск)"_q;
-			else if (svc.id == u"spotify"_q) displayName = u"Spotify (перенос лайков и плейлистов)"_q;
-			else if (svc.id == u"soundcloud"_q) displayName = u"SoundCloud (полные треки + авто-прокси)"_q;
-			else if (svc.id == u"youtube"_q) displayName = u"YouTube Music (перенос библиотеки и плейлистов)"_q;
+			if (svc.id == u"vk"_q) displayName = u"VK Музыка"_q;
+			else if (svc.id == u"yandex"_q) displayName = u"Яндекс Музыка"_q;
+			else if (svc.id == u"spotify"_q) displayName = u"Spotify"_q;
+			else if (svc.id == u"soundcloud"_q) displayName = u"SoundCloud"_q;
+			else if (svc.id == u"youtube"_q) displayName = u"YouTube Music"_q;
 
 			auto *nm = new QLabel(displayName, card);
 			nm->setStyleSheet(u"font-size: 13px; font-weight: 700;"_q);
 
 			QString statusStr;
-			if (svc.id == u"vk"_q && !Current().vkLibrary.empty()) {
+			if (svc.connected && !svc.accountLabel.isEmpty()) {
+				statusStr = u"● "_q + svc.accountLabel;
+			} else if (svc.id == u"vk"_q && !Current().vkLibrary.empty()) {
 				statusStr = u"● Подключён · %1 треков в библиотеке VK"_q.arg(Current().vkLibrary.size());
 			} else if (svc.connected) {
-				statusStr = u"● "_q + (svc.accountLabel.isEmpty() ? u"Подключён"_q : svc.accountLabel);
+				statusStr = u"● Подключён"_q;
 			} else {
-				statusStr = u"○ Войди в аккаунт внутри xogram для переноса треков и плейлистов"_q;
+				statusStr = u"○ Перенос лайков и плейлистов: через браузер или встроенное окно"_q;
 			}
 			const bool isConn = svc.connected || (svc.id == u"vk"_q && !Current().vkLibrary.empty());
 			auto *st = new QLabel(statusStr, card);
@@ -5478,45 +5554,65 @@ private:
 				syncBtn->setObjectName(u"AccentBtn"_q);
 				connect(syncBtn, &QPushButton::clicked, this, [=] { searchTelegramMusic(QString()); switchTab(0); });
 				cl->addWidget(syncBtn);
-			} else if (svc.id == u"vk"_q) {
-				auto *vkSearchBtn = new QPushButton(u"Поиск в VK"_q, card);
-				connect(vkSearchBtn, &QPushButton::clicked, this, [=] {
-					openPlatformAccountSync(u"vk"_q, u"https://vk.com/audios"_q, u"VK Музыка"_q);
-				});
-				cl->addWidget(vkSearchBtn);
-
-				auto *vkLoginBtn = new QPushButton(u"Войти и перенести"_q, card);
-				vkLoginBtn->setObjectName(u"AccentBtn"_q);
-				connect(vkLoginBtn, &QPushButton::clicked, this, [=] {
-					openPlatformAccountSync(u"vk"_q, u"https://vk.com/audios"_q, u"VK Музыка"_q);
-				});
-				cl->addWidget(vkLoginBtn);
 			} else {
+				const QString sid = svc.id;
+				if (!svc.cookieHeader.isEmpty()) {
+					auto *refBtn = new QPushButton(u"↻"_q, card);
+					refBtn->setFixedWidth(30);
+					refBtn->setToolTip(u"Обновить библиотеку и плейлисты в фоне по сохранённой сессии"_q);
+					connect(refBtn, &QPushButton::clicked, this, [=] { syncPlatformFromSavedCookies(sid); });
+					cl->addWidget(refBtn);
+				}
+
+				if (!_detectedBrowsers.empty()) {
+					auto *brBtn = new QPushButton(u"Из браузера"_q, card);
+					brBtn->setToolTip(u"Подхватить активный вход из выбранного браузера без повторного логина"_q);
+					connect(brBtn, &QPushButton::clicked, this, [=] { syncPlatformFromBrowser(sid); });
+					cl->addWidget(brBtn);
+				}
+
 				auto *webSyncBtn = new QPushButton(u"Войти и перенести"_q, card);
 				webSyncBtn->setObjectName(u"AccentBtn"_q);
-				connect(webSyncBtn, &QPushButton::clicked, this, [=, sid = svc.id] {
-					if (sid == u"yandex"_q) openPlatformAccountSync(u"yandex"_q, u"https://music.yandex.ru/collection"_q, u"Яндекс Музыка"_q);
+				connect(webSyncBtn, &QPushButton::clicked, this, [=] {
+					if (sid == u"vk"_q) openPlatformAccountSync(u"vk"_q, u"https://vk.com/audios"_q, u"VK Музыка"_q);
+					else if (sid == u"yandex"_q) openPlatformAccountSync(u"yandex"_q, u"https://music.yandex.ru/collection"_q, u"Яндекс Музыка"_q);
 					else if (sid == u"spotify"_q) openPlatformAccountSync(u"spotify"_q, u"https://open.spotify.com/collection/tracks"_q, u"Spotify"_q);
 					else if (sid == u"soundcloud"_q) openPlatformAccountSync(u"soundcloud"_q, u"https://soundcloud.com/you/likes"_q, u"SoundCloud"_q);
 					else openPlatformAccountSync(u"youtube"_q, u"https://music.youtube.com/library"_q, u"YouTube Music"_q);
 				});
 				cl->addWidget(webSyncBtn);
 
-				if (svc.id == u"soundcloud"_q) {
-					auto *profBtn = new QPushButton(u"Лайки по нику"_q, card);
-					connect(profBtn, &QPushButton::clicked, this, [=] { importSoundCloudUserProfile(); });
-					cl->addWidget(profBtn);
-				}
-				if (svc.id == u"yandex"_q && svc.connected && !svc.token.isEmpty()) {
-					auto *likesBtn = new QPushButton(u"Sync OAuth"_q, card);
-					connect(likesBtn, &QPushButton::clicked, this, [=] { syncYandexUserLikes(); });
-					cl->addWidget(likesBtn);
-				}
-				auto *tokBtn = new QPushButton(
-					svc.id == u"soundcloud"_q ? u"client_id"_q : (svc.id == u"yandex"_q ? u"OAuth"_q : u"Токен"_q),
-					card);
-				connect(tokBtn, &QPushButton::clicked, this, [=] { connectOfficialService(i); });
-				cl->addWidget(tokBtn);
+				auto *moreBtn = new QPushButton(u"⋯"_q, card);
+				moreBtn->setFixedWidth(30);
+				moreBtn->setToolTip(u"Дополнительные способы переноса (cookies.txt, OAuth, профиль)"_q);
+				connect(moreBtn, &QPushButton::clicked, this, [=] {
+					QMenu m(this);
+					m.addAction(u"📄  Импорт из файла cookies.txt…"_q, this, [=] { syncPlatformFromCookiesFile(sid); });
+					if (sid == u"soundcloud"_q) {
+						m.addAction(u"👤  Импорт лайков и плейлистов по нику…"_q, this, [=] { importSoundCloudUserProfile(); });
+					}
+					if (sid == u"yandex"_q && !ServiceToken(u"yandex"_q).isEmpty()) {
+						m.addAction(u"↻  Синхронизировать лайки через OAuth"_q, this, [=] { syncYandexUserLikes(); });
+					}
+					m.addSeparator();
+					const QString tokLbl = (sid == u"soundcloud"_q)
+						? u"🔑  Задать SoundCloud client_id вручную…"_q
+						: (sid == u"yandex"_q ? u"🔑  Задать Yandex OAuth токен вручную…"_q : u"🔑  Задать OAuth токен вручную…"_q);
+					m.addAction(tokLbl, this, [=] { connectOfficialService(i); });
+					if (Current().services[i].connected || !Current().services[i].cookieHeader.isEmpty()) {
+						m.addSeparator();
+						m.addAction(u"✕  Отключить сохранённую сессию"_q, this, [=] {
+							Current().services[i].connected = false;
+							Current().services[i].accountLabel.clear();
+							Current().services[i].cookieHeader.clear();
+							Save();
+							rebuildServicesUi();
+							ShowToast(u"Сессия отключена."_q);
+						});
+					}
+					m.exec(moreBtn->mapToGlobal(QPoint(0, moreBtn->height() + 4)));
+				});
+				cl->addWidget(moreBtn);
 			}
 			_servicesLay->addWidget(card);
 		}
@@ -5630,9 +5726,334 @@ private:
 		});
 	}
 
+	const BrowserProfileInfo *selectedBrowserProfile() const {
+		if (_detectedBrowsers.empty()) return nullptr;
+		if (_browserCombo) {
+			const int idx = _browserCombo->currentIndex();
+			if (idx >= 0 && idx < int(_detectedBrowsers.size())) {
+				return &_detectedBrowsers[idx];
+			}
+		}
+		for (const auto &b : _detectedBrowsers) {
+			if (b.id == Current().preferredBrowserId) return &b;
+		}
+		return &_detectedBrowsers.front();
+	}
+
+	static QString platformNiceTitle(const QString &platformId) {
+		if (platformId == u"vk"_q) return u"VK Музыка"_q;
+		if (platformId == u"yandex"_q) return u"Яндекс Музыка"_q;
+		if (platformId == u"youtube"_q) return u"YouTube Music"_q;
+		if (platformId == u"soundcloud"_q) return u"SoundCloud"_q;
+		if (platformId == u"spotify"_q) return u"Spotify"_q;
+		return platformId.toUpper();
+	}
+
+	void applySelectedSyncCollections(
+			const SyncResult &res,
+			const std::vector<int> &chosenIndices,
+			bool addLikesToHome,
+			bool likesOnlyMode) {
+		QSet<QString> vkExisting;
+		if (res.platformId == u"vk"_q) {
+			for (const auto &vt : Current().vkLibrary) {
+				vkExisting.insert(TrackLikeKey(vt.artist, vt.title));
+			}
+		}
+		QSet<QString> likedExisting;
+		for (const auto &lt : Current().likedTracks) {
+			likedExisting.insert(TrackLikeKey(lt.artist, lt.title));
+		}
+
+		int addedPlaylists = 0;
+		int updatedPlaylists = 0;
+		int totalTracksImported = 0;
+		int addedToLikes = 0;
+		int addedToVk = 0;
+		TrackSource mainSrc = TrackSource::WebLink;
+
+		for (const int idx : chosenIndices) {
+			if (idx < 0 || idx >= int(res.collections.size())) continue;
+			const auto &col = res.collections[idx];
+			if (col.tracks.empty()) continue;
+			mainSrc = col.source;
+			totalTracksImported += int(col.tracks.size());
+
+			for (const auto &mt : col.tracks) {
+				const QString key = TrackLikeKey(mt.artist, mt.title);
+				if (res.platformId == u"vk"_q && !vkExisting.contains(key)) {
+					vkExisting.insert(key);
+					Current().vkLibrary.push_back(mt);
+					++addedToVk;
+				}
+				if ((likesOnlyMode || (addLikesToHome && col.isLikes)) && !likedExisting.contains(key)) {
+					likedExisting.insert(key);
+					Current().likedTracks.insert(Current().likedTracks.begin(), mt);
+					++addedToLikes;
+				}
+			}
+
+			if (!likesOnlyMode) {
+				MusicPlaylist pl;
+				pl.id = col.id.isEmpty()
+					? u"sync_%1_%2"_q.arg(res.platformId).arg(QDateTime::currentMSecsSinceEpoch())
+					: col.id;
+				pl.name = col.name.isEmpty() ? platformNiceTitle(res.platformId) : col.name;
+				pl.accentColor = SourceColor(col.source);
+				pl.tracks = col.tracks;
+
+				int existingIdx = -1;
+				for (int pi = 0; pi < int(Current().playlists.size()); ++pi) {
+					if (Current().playlists[pi].id == pl.id) {
+						existingIdx = pi;
+						break;
+					}
+				}
+				if (existingIdx >= 0) {
+					Current().playlists[existingIdx] = std::move(pl);
+					_selectedPlaylist = existingIdx;
+					++updatedPlaylists;
+				} else {
+					Current().playlists.push_back(std::move(pl));
+					_selectedPlaylist = int(Current().playlists.size()) - 1;
+					++addedPlaylists;
+				}
+			}
+		}
+
+		if (totalTracksImported <= 0) {
+			ShowToast(u"Ничего не выбрано для переноса."_q);
+			return;
+		}
+
+		for (auto &svc : Current().services) {
+			if (svc.id == res.platformId) {
+				svc.connected = true;
+				if (!res.cookieHeader.isEmpty()) svc.cookieHeader = res.cookieHeader;
+				const QString who = res.accountName.isEmpty() ? u"Подключён"_q : res.accountName;
+				svc.accountLabel = (res.platformId == u"vk"_q)
+					? u"%1 · %2 треков в VK"_q.arg(who).arg(Current().vkLibrary.size())
+					: u"%1 · %2 треков"_q.arg(who).arg(totalTracksImported);
+			}
+		}
+		Save();
+		refreshHomeLikedShelf();
+		refreshPlaylists();
+		refreshCombinedList();
+		rebuildServicesUi();
+
+		if (likesOnlyMode) {
+			const QString pk = platformKeyForSource(mainSrc);
+			_activeHomeLikesFilter = pk;
+			_activeHomeFilterLabel = u"♥ %1"_q.arg(platformDisplayName(pk));
+			switchTab(0);
+			updateHomeVsSearchMode(false);
+			refreshHomeLikedShelf();
+			refreshCombinedList();
+			ShowToast(u"♥ %1: добавлено %2 треков в Любимые (+%3 новых)!"_q
+				.arg(platformNiceTitle(res.platformId)).arg(totalTracksImported).arg(addedToLikes));
+		} else {
+			switchTab(2);
+			QString summary = u"✓ %1: перенесено %2 треков"_q.arg(platformNiceTitle(res.platformId)).arg(totalTracksImported);
+			if (addedPlaylists + updatedPlaylists > 0) {
+				summary += u" · плейлистов: %1"_q.arg(addedPlaylists + updatedPlaylists);
+			}
+			if (addedToLikes > 0) summary += u" · ♥ +%1"_q.arg(addedToLikes);
+			if (addedToVk > 0) summary += u" · VK поиск +%1"_q.arg(addedToVk);
+			ShowToast(summary);
+		}
+	}
+
+	void handleSyncResult(SyncResult res, bool forceLikesOnly = false) {
+		if (!res.ok || res.collections.empty() || res.totalTracks() <= 0) {
+			ShowToast(res.error.isEmpty()
+				? u"На странице пока не найдено треков — открой «Моя музыка», «Лайки» или плейлист."_q
+				: res.error);
+			return;
+		}
+		if (forceLikesOnly) {
+			std::vector<int> all;
+			for (int i = 0; i < int(res.collections.size()); ++i) all.push_back(i);
+			applySelectedSyncCollections(res, all, true, true);
+			return;
+		}
+
+		// Clean themed picker dialog with checkboxes for Likes + every discovered playlist!
+		auto *dlg = new QDialog(this);
+		dlg->setAttribute(Qt::WA_DeleteOnClose);
+		dlg->setWindowTitle(u"Перенос из %1"_q.arg(platformNiceTitle(res.platformId)));
+		dlg->resize(520, 420);
+		dlg->setStyleSheet(
+			u"QDialog { background: #0d0f15; color: #f4f6fc; }"
+			"QListWidget { background: #141722; border: 1px solid rgba(255,255,255,0.10); border-radius: 10px; padding: 6px; }"
+			"QListWidget::item { padding: 7px 6px; color: #f4f6fc; }"
+			"QPushButton { background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.14); border-radius: 9px; padding: 7px 14px; color: #fff; font-weight: 600; }"
+			"QPushButton#Primary { background: #6366f1; border: none; }"
+			"QCheckBox { color: #e2e8f0; spacing: 8px; }"_q);
+
+		auto *lay = new QVBoxLayout(dlg);
+		lay->setContentsMargins(16, 14, 16, 14);
+		lay->setSpacing(10);
+
+		const QString who = res.accountName.isEmpty() ? platformNiceTitle(res.platformId) : (platformNiceTitle(res.platformId) + u" · "_q + res.accountName);
+		auto *hdr = new QLabel(u"Найдено: %1 треков в %2 списках (%3)"_q
+			.arg(res.totalTracks()).arg(res.collections.size()).arg(who), dlg);
+		hdr->setStyleSheet(u"font-size: 13.5px; font-weight: 700; color: #4ade80;"_q);
+		lay->addWidget(hdr);
+
+		auto *list = new QListWidget(dlg);
+		for (int i = 0; i < int(res.collections.size()); ++i) {
+			const auto &c = res.collections[i];
+			const QString tag = c.isLikes ? u" [Лайки / Библиотека]"_q : QString();
+			auto *it = new QListWidgetItem(u"%1  (%2 треков)%3"_q.arg(c.name).arg(c.tracks.size()).arg(tag), list);
+			it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
+			it->setCheckState(Qt::Checked);
+		}
+		lay->addWidget(list, 1);
+
+		auto *chkHomeLikes = new QCheckBox(u"Также добавить лайки / «Мою музыку» в ♥ Любимые на главной"_q, dlg);
+		chkHomeLikes->setChecked(true);
+		lay->addWidget(chkHomeLikes);
+
+		auto *btns = new QHBoxLayout();
+		auto *selAll = new QPushButton(u"Выбрать все"_q, dlg);
+		connect(selAll, &QPushButton::clicked, dlg, [=] {
+			for (int i = 0; i < list->count(); ++i) list->item(i)->setCheckState(Qt::Checked);
+		});
+		auto *selNone = new QPushButton(u"Снять все"_q, dlg);
+		connect(selNone, &QPushButton::clicked, dlg, [=] {
+			for (int i = 0; i < list->count(); ++i) list->item(i)->setCheckState(Qt::Unchecked);
+		});
+		auto *cancelBtn = new QPushButton(u"Отмена"_q, dlg);
+		connect(cancelBtn, &QPushButton::clicked, dlg, &QDialog::reject);
+
+		auto *okBtn = new QPushButton(u"✓ Перенести выбранное"_q, dlg);
+		okBtn->setObjectName(u"Primary"_q);
+		auto sharedRes = std::make_shared<SyncResult>(std::move(res));
+		const auto weak = QPointer<MusicHubWidget>(this);
+		connect(okBtn, &QPushButton::clicked, dlg, [=] {
+			std::vector<int> chosen;
+			for (int i = 0; i < list->count(); ++i) {
+				if (list->item(i)->checkState() == Qt::Checked) chosen.push_back(i);
+			}
+			if (chosen.empty()) {
+				ShowToast(u"Выбери хотя бы один список для переноса."_q);
+				return;
+			}
+			const bool addLikes = chkHomeLikes->isChecked();
+			dlg->accept();
+			if (weak) weak->applySelectedSyncCollections(*sharedRes, chosen, addLikes, false);
+		});
+		btns->addWidget(selAll);
+		btns->addWidget(selNone);
+		btns->addStretch(1);
+		btns->addWidget(cancelBtn);
+		btns->addWidget(okBtn);
+		lay->addLayout(btns);
+		dlg->show();
+		dlg->raise();
+		dlg->activateWindow();
+	}
+
+	QNetworkAccessManager *syncNetForPlatform(const QString &platformId) {
+		const bool needsProxy = (platformId == u"youtube"_q || platformId == u"soundcloud"_q || platformId == u"spotify"_q);
+		if (needsProxy && _proxyMgr
+			&& (_proxyMgr->mode() == u"custom"_q || _proxyMgr->mode() == u"always"_q)
+			&& _proxyMgr->hasWorkingProxy()) {
+			_proxyMgr->applyTo(_proxyNet);
+			return _proxyNet;
+		}
+		return _net;
+	}
+
+	void syncPlatformFromBrowser(const QString &platformId) {
+		const auto *br = selectedBrowserProfile();
+		if (!br) {
+			ShowToast(u"Браузер не найден — нажми «Войти и перенести»."_q);
+			return;
+		}
+		const auto weak = QPointer<MusicHubWidget>(this);
+		if (br->family == u"gecko"_q) {
+			const auto cookies = ReadGeckoCookies(br->cookieDbPath, PlatformCookieDomains(platformId));
+			const QString header = BuildCookieHeader(cookies);
+			if (header.isEmpty()) {
+				ShowToast(u"В %1 нет кук для %2 — сначала войди на сайт в %1 или нажми «Войти и перенести»."_q
+					.arg(br->browserName, platformNiceTitle(platformId)));
+				return;
+			}
+			ShowToast(u"⚡ Синхронизируем %1 из %2…"_q.arg(platformNiceTitle(platformId), br->browserName));
+			auto runSync = [weak, platformId, header](const QString &scCid) {
+				if (!weak) return;
+				SyncPlatformWithCookieHeader(weak->syncNetForPlatform(platformId), platformId, header, scCid, [weak](SyncResult res) {
+					if (weak) weak->handleSyncResult(std::move(res), false);
+				});
+			};
+			if (platformId == u"soundcloud"_q && ServiceToken(u"soundcloud"_q).isEmpty()) {
+				ensureSoundCloudClientId(runSync);
+			} else {
+				runSync(ServiceToken(u"soundcloud"_q));
+			}
+			return;
+		}
+
+		// Chromium family (Chrome / Chromium / Brave / Vivaldi / Edge / Opera / Yandex Browser):
+		// YT Music & SoundCloud work directly via yt-dlp --cookies-from-browser; for others offer cookies.txt or WebView!
+		if ((platformId == u"youtube"_q || platformId == u"soundcloud"_q) && !_ytDlpPath.isEmpty()) {
+			ShowToast(u"⚡ Читаем %1 из %2 через yt-dlp…"_q.arg(platformNiceTitle(platformId), br->browserName));
+			SyncPlatformWithYtDlpBrowser(this, _ytDlpPath, *br, platformId, [weak](SyncResult res) {
+				if (weak) weak->handleSyncResult(std::move(res), false);
+			});
+			return;
+		}
+		ShowToast(u"%1 шифрует куки через системный keyring — для %2 используй «Войти и перенести» или «⋯ → cookies.txt»."_q
+			.arg(br->browserName, platformNiceTitle(platformId)));
+	}
+
+	void syncPlatformFromCookiesFile(const QString &platformId) {
+		const QString path = QFileDialog::getOpenFileName(
+			this, u"Выбери файл cookies.txt (%1)"_q.arg(platformNiceTitle(platformId)), QString(),
+			u"Cookies (*.txt);;All (*)"_q);
+		if (path.isEmpty()) return;
+		const auto cookies = ParseNetscapeCookiesFile(path, PlatformCookieDomains(platformId));
+		const QString header = BuildCookieHeader(cookies);
+		if (header.isEmpty()) {
+			ShowToast(u"В файле cookies.txt не найдено активных кук для %1."_q.arg(platformNiceTitle(platformId)));
+			return;
+		}
+		ShowToast(u"⚡ Синхронизируем %1 по cookies.txt…"_q.arg(platformNiceTitle(platformId)));
+		const auto weak = QPointer<MusicHubWidget>(this);
+		auto runSync = [weak, platformId, header](const QString &scCid) {
+			if (!weak) return;
+			SyncPlatformWithCookieHeader(weak->syncNetForPlatform(platformId), platformId, header, scCid, [weak](SyncResult res) {
+				if (weak) weak->handleSyncResult(std::move(res), false);
+			});
+		};
+		if (platformId == u"soundcloud"_q && ServiceToken(u"soundcloud"_q).isEmpty()) {
+			ensureSoundCloudClientId(runSync);
+		} else {
+			runSync(ServiceToken(u"soundcloud"_q));
+		}
+	}
+
+	void syncPlatformFromSavedCookies(const QString &platformId) {
+		QString header;
+		for (const auto &svc : Current().services) {
+			if (svc.id == platformId) { header = svc.cookieHeader; break; }
+		}
+		if (header.isEmpty()) {
+			syncPlatformFromBrowser(platformId);
+			return;
+		}
+		ShowToast(u"↻ Обновляем %1 в фоне…"_q.arg(platformNiceTitle(platformId)));
+		const auto weak = QPointer<MusicHubWidget>(this);
+		SyncPlatformWithCookieHeader(syncNetForPlatform(platformId), platformId, header, ServiceToken(u"soundcloud"_q), [weak](SyncResult res) {
+			if (weak) weak->handleSyncResult(std::move(res), false);
+		});
+	}
+
 	// ============================================================================
-	// Native Embedded In-App Account Login & Library/Likes/Playlist Transfer (Webview::Window)
-	// Supports VK Music, Yandex Music, Spotify, SoundCloud, YouTube Music!
+	// Native Embedded In-App Account Login & Passive fetch/XHR Library Transfer (Webview::Window)
+	// Supports VK Music (new VKUI React SPA), YouTube Music, Yandex Music, Spotify & SoundCloud!
 	// Zero DRM bypass, zero spoofed client secrets — user authenticates natively (with 2FA/QR)!
 	// ============================================================================
 	void openPlatformAccountSync(const QString &platformId, const QString &startUrl, const QString &titleHint) {
@@ -5654,7 +6075,7 @@ private:
 		_accountWebview = std::make_unique<Webview::Window>(nullptr, std::move(cfg));
 		if (!_accountWebview || !_accountWebview->valid()) {
 			_accountWebview.reset();
-			ShowToast(u"WebView недоступен в системе — используй импорт файла или URL."_q);
+			ShowToast(u"WebView недоступен в системе — используй «Из браузера» или cookies.txt."_q);
 			QDesktopServices::openUrl(QUrl(startUrl));
 			return;
 		}
@@ -5684,12 +6105,18 @@ private:
 				if (!weak) return;
 				const auto obj = doc.object();
 				if (obj[u"event"_q].toString() != u"xogram_import_tracks"_q) return;
-				const auto arr = obj[u"tracks"_q].toArray();
-				if (arr.isEmpty()) {
-					ShowToast(u"На странице пока не найдено треков — войди в аккаунт и открой список треков/лайков."_q);
-					return;
+
+				const QString capturedScCid = obj[u"scClientId"_q].toString().trimmed();
+				if (!capturedScCid.isEmpty() && ServiceToken(u"soundcloud"_q).isEmpty()) {
+					for (auto &svc : Current().services) {
+						if (svc.id == u"soundcloud"_q) {
+							svc.token = capturedScCid;
+							svc.connected = true;
+						}
+					}
+					Save();
 				}
-				const QString importMode = obj[u"mode"_q].toString(u"playlist"_q);
+
 				TrackSource src = TrackSource::WebLink;
 				if (platformId == u"vk"_q) src = TrackSource::VkMusic;
 				else if (platformId == u"yandex"_q) src = TrackSource::YandexMusic;
@@ -5697,344 +6124,77 @@ private:
 				else if (platformId == u"soundcloud"_q) src = TrackSource::SoundCloud;
 				else if (platformId == u"youtube"_q) src = TrackSource::YouTube;
 
-				QString plName = obj[u"playlistName"_q].toString().trimmed();
-				if (plName.isEmpty() || plName.size() > 64) {
-					plName = u"♥ "_q + titleHint;
-				}
-				MusicPlaylist pl;
-				pl.id = u"sync_%1_%2"_q.arg(platformId).arg(QDateTime::currentMSecsSinceEpoch());
-				pl.name = plName;
-				pl.accentColor = SourceColor(src);
+				auto parseTracksArray = [&](const QJsonArray &arr) {
+					std::vector<MusicTrack> list;
+					QSet<QString> seen;
+					for (const auto &v : arr) {
+						const auto to = v.toObject();
+						const QString title = to[u"title"_q].toString().trimmed();
+						const QString artist = to[u"artist"_q].toString().trimmed();
+						if (title.isEmpty()) continue;
+						const QString k = TrackLikeKey(artist, title);
+						if (seen.contains(k)) continue;
+						seen.insert(k);
 
-				QSet<QString> seen;
-				QSet<QString> vkExisting;
-				if (platformId == u"vk"_q) {
-					for (const auto &vt : Current().vkLibrary) {
-						vkExisting.insert(TrackLikeKey(vt.artist, vt.title));
+						MusicTrack mt;
+						mt.id = to[u"id"_q].toString().trimmed();
+						if (mt.id.isEmpty()) mt.id = u"%1_%2"_q.arg(platformId).arg(list.size());
+						mt.providerTrackId = mt.id;
+						mt.title = title;
+						mt.artist = artist.isEmpty() ? titleHint : artist;
+						mt.album = to[u"album"_q].toString().trimmed();
+						mt.durationSec = std::max(0, to[u"durationSec"_q].toInt(0));
+						mt.coverUrl = to[u"coverUrl"_q].toString().trimmed();
+						mt.source = src;
+						list.push_back(std::move(mt));
 					}
-				}
-				QSet<QString> likedExisting;
-				for (const auto &lt : Current().likedTracks) {
-					likedExisting.insert(TrackLikeKey(lt.artist, lt.title));
+					return list;
+				};
+
+				SyncResult res;
+				res.platformId = platformId;
+				res.accountName = obj[u"accountName"_q].toString().trimmed();
+
+				const auto colsArr = obj[u"collections"_q].toArray();
+				for (const auto &cv : colsArr) {
+					const auto co = cv.toObject();
+					auto tracks = parseTracksArray(co[u"tracks"_q].toArray());
+					if (tracks.empty()) continue;
+					SyncedCollection col;
+					col.id = co[u"id"_q].toString().trimmed();
+					col.name = co[u"name"_q].toString().trimmed();
+					if (col.name.isEmpty()) col.name = u"♥ "_q + titleHint;
+					col.isLikes = co[u"isLikes"_q].toBool(false);
+					col.source = src;
+					col.tracks = std::move(tracks);
+					res.collections.push_back(std::move(col));
 				}
 
-				int addedToVk = 0;
-				int addedToLikes = 0;
-				for (const auto &v : arr) {
-					const auto to = v.toObject();
-					const QString title = to[u"title"_q].toString().trimmed();
-					const QString artist = to[u"artist"_q].toString().trimmed();
-					if (title.isEmpty()) continue;
-					const QString key = TrackLikeKey(artist, title);
-					if (seen.contains(key)) continue;
-					seen.insert(key);
-
-					MusicTrack mt;
-					mt.id = to[u"id"_q].toString().trimmed();
-					if (mt.id.isEmpty()) mt.id = u"%1_%2"_q.arg(platformId).arg(pl.tracks.size());
-					mt.providerTrackId = mt.id;
-					mt.title = title;
-					mt.artist = artist.isEmpty() ? titleHint : artist;
-					mt.durationSec = std::max(0, to[u"durationSec"_q].toInt(0));
-					mt.coverUrl = to[u"coverUrl"_q].toString().trimmed();
-					mt.source = src;
-					pl.tracks.push_back(mt);
-
-					if (platformId == u"vk"_q && !vkExisting.contains(key)) {
-						vkExisting.insert(key);
-						Current().vkLibrary.push_back(mt);
-						++addedToVk;
-					}
-					if (importMode == u"likes"_q && !likedExisting.contains(key)) {
-						likedExisting.insert(key);
-						Current().likedTracks.insert(Current().likedTracks.begin(), mt);
-						++addedToLikes;
+				// Fallback if only flat tracks array arrived
+				if (res.collections.empty()) {
+					auto tracks = parseTracksArray(obj[u"tracks"_q].toArray());
+					if (!tracks.empty()) {
+						QString plName = obj[u"playlistName"_q].toString().trimmed();
+						if (plName.isEmpty() || plName.size() > 64) plName = u"♥ "_q + titleHint;
+						SyncedCollection col;
+						col.id = u"sync_%1_%2"_q.arg(platformId).arg(QDateTime::currentMSecsSinceEpoch());
+						col.name = plName;
+						col.isLikes = true;
+						col.source = src;
+						col.tracks = std::move(tracks);
+						res.collections.push_back(std::move(col));
 					}
 				}
-				if (pl.tracks.empty()) {
-					ShowToast(u"Не удалось извлечь треки со страницы."_q);
-					return;
-				}
-				const int totalCount = int(pl.tracks.size());
-				if (importMode != u"likes"_q) {
-					Current().playlists.push_back(std::move(pl));
-				}
-				for (auto &svc : Current().services) {
-					if (svc.id == platformId) {
-						svc.connected = true;
-						svc.accountLabel = (platformId == u"vk"_q)
-							? u"Подключён · %1 треков в библиотеке"_q.arg(Current().vkLibrary.size())
-							: u"Синхронизировано · %1 треков"_q.arg(totalCount);
-					}
-				}
-				Save();
-				weak->refreshHomeLikedShelf();
-				weak->refreshPlaylists();
-				weak->refreshCombinedList();
-				weak->rebuildServicesUi();
-				if (importMode == u"likes"_q) {
-					const QString pk = platformKeyForSource(src);
-					weak->_activeHomeLikesFilter = pk;
-					weak->_activeHomeFilterLabel = u"♥ %1"_q.arg(platformDisplayName(pk));
-					weak->switchTab(0);
-					weak->updateHomeVsSearchMode(false);
-					weak->refreshHomeLikedShelf();
-					weak->refreshCombinedList();
-					ShowToast(u"♥ %1: добавлено %2 треков в Любимые (+%3 новых)!"_q
-						.arg(titleHint).arg(totalCount).arg(addedToLikes));
-				} else {
-					weak->_selectedPlaylist = int(Current().playlists.size()) - 1;
-					weak->refreshPlaylists();
-					weak->switchTab(2);
-					if (platformId == u"vk"_q) {
-						ShowToast(u"✓ VK Музыка: перенесено %1 треков (+%2 в поиск VK)!"_q
-							.arg(totalCount).arg(addedToVk));
-					} else {
-						ShowToast(u"✓ %1: перенесено %2 треков в плейлист «%3»!"_q
-							.arg(titleHint).arg(totalCount).arg(Current().playlists.back().name));
-					}
-				}
+				res.ok = (res.totalTracks() > 0);
+				const QString mode = obj[u"mode"_q].toString(u"picker"_q);
+				weak->handleSyncResult(std::move(res), mode == u"likes"_q);
 			});
 		});
 
-		// Inject sleek obsidian floating sync toolbar directly into the webview (works on VK, Yandex, Spotify, SC, YTM!)
-		const QByteArray syncJs = QStringLiteral(R"JS(
-(function() {
-	if (window !== window.top || window.__xogramSyncInjected) return;
-	window.__xogramSyncInjected = true;
-	const PLATFORM = '%1';
-
-	function parseDur(txt) {
-		if (!txt) return 0;
-		const m = String(txt).trim().match(/(\d+):(\d{2})/);
-		return m ? (parseInt(m[1], 10) * 60 + parseInt(m[2], 10)) : 0;
-	}
-	function bgImgUrl(el) {
-		if (!el) return '';
-		if (el.tagName === 'IMG' && el.src && el.src.startsWith('http')) return el.src;
-		const img = el.querySelector && el.querySelector('img');
-		if (img && img.src && img.src.startsWith('http')) return img.src;
-		const bg = (typeof getComputedStyle === 'function' && getComputedStyle(el).backgroundImage) || '';
-		const m = bg.match(/url\(["']?(https?:[^"')]+)["']?\)/);
-		return m ? m[1] : '';
-	}
-	function addTrack(bag, title, artist, dur, cover, id) {
-		title = (title || '').trim();
-		artist = (artist || '').trim();
-		if (!title) return;
-		const k = (artist + '|' + title).toLowerCase().replace(/\s+/g, ' ');
-		if (!bag.has(k)) {
-			bag.set(k, { id: id ? String(id) : '', title, artist, durationSec: dur || 0, coverUrl: cover || '' });
-		}
-	}
-
-	async function trySameOriginApi(bag) {
-		try {
-			// Yandex Music same-origin web handlers (returns 100% of likes or current playlist when logged in!)
-			if (location.hostname.includes('music.yandex.')) {
-				const path = location.pathname;
-				const mPl = path.match(/\/users\/([^\/]+)\/playlists\/(\d+)/);
-				if (mPl) {
-					const r = await fetch('/handlers/playlist.jsx?owner=' + encodeURIComponent(mPl[1]) + '&kinds=' + encodeURIComponent(mPl[2]), { credentials: 'include' });
-					if (r.ok) {
-						const j = await r.json();
-						const tracks = (j.playlist && j.playlist.tracks) || [];
-						for (const t of tracks) {
-							const arts = (t.artists || []).map(a => a.name).filter(Boolean).join(', ');
-							const cov = t.coverUri ? ('https://' + t.coverUri.replace('%%', '400x400')) : '';
-							addTrack(bag, t.title, arts, Math.round((t.durationMs || 0) / 1000), cov, t.id);
-						}
-						if (tracks.length > 0) return (j.playlist && j.playlist.title) || '';
-					}
-				}
-				const rAuth = await fetch('/handlers/auth.jsx', { credentials: 'include' });
-				if (rAuth.ok) {
-					const a = await rAuth.json();
-					const login = (a.login || (a.user && a.user.login) || '').trim();
-					if (login) {
-						const rLib = await fetch('/handlers/library.jsx?owner=' + encodeURIComponent(login) + '&filter=tracks&likeFilter=favorite', { credentials: 'include' });
-						if (rLib.ok) {
-							const j = await rLib.json();
-							const tracks = j.tracks || [];
-							for (const t of tracks) {
-								const arts = (t.artists || []).map(x => x.name).filter(Boolean).join(', ');
-								const cov = t.coverUri ? ('https://' + t.coverUri.replace('%%', '400x400')) : '';
-								addTrack(bag, t.title, arts, Math.round((t.durationMs || 0) / 1000), cov, t.id);
-							}
-							if (tracks.length > 0) return '♥ Яндекс · Мне нравится';
-						}
-					}
-				}
-			}
-		} catch (e) {}
-		return '';
-	}
-
-	function scrapePage(bag) {
-		// 1. VK Music (desktop .audio_row, new VK UI data-testid, mobile .audio_item)
-		document.querySelectorAll('.audio_row, [data-testid="audio-row"], .audio_item, .ai_body').forEach(row => {
-			let title = '', artist = '', dur = 0, cover = '', id = '';
-			const da = row.getAttribute('data-audio');
-			if (da && da.startsWith('[')) {
-				try {
-					const arr = JSON.parse(da);
-					if (arr[0] && arr[1]) id = String(arr[1]) + '_' + String(arr[0]);
-					if (arr[3]) title = String(arr[3]);
-					if (arr[4]) artist = String(arr[4]);
-					if (arr[5]) dur = parseInt(arr[5], 10) || 0;
-					if (arr[14]) {
-						const parts = String(arr[14]).split(',');
-						cover = parts[parts.length - 1] || parts[0] || '';
-					}
-				} catch (e) {}
-			}
-			if (!title) {
-				const tEl = row.querySelector('.audio_row__title_inner, .ai_title, [class*="title"]');
-				const aEl = row.querySelector('.audio_row__performers, .ai_artist, [class*="performer"], [class*="artist"]');
-				const dEl = row.querySelector('.audio_row__duration, .ai_dur, [class*="duration"]');
-				if (tEl) title = tEl.textContent.trim();
-				if (aEl) artist = aEl.textContent.trim();
-				if (dEl) dur = parseDur(dEl.textContent);
-			}
-			if (!cover) cover = bgImgUrl(row.querySelector('.audio_row__cover, .ai_play, img') || row);
-			addTrack(bag, title, artist, dur, cover, id);
-		});
-
-		// 2. Yandex Music (old .d-track & new Next.js UI)
-		document.querySelectorAll('.d-track, [data-test-id*="TRACK"], [class*="HorizontalCardContainer"]').forEach(row => {
-			const tEl = row.querySelector('.d-track__title, [class*="Track_title"], a[href*="/track/"]');
-			const aEl = row.querySelector('.d-track__artists, [class*="Meta_artists"], a[href*="/artist/"]');
-			const dEl = row.querySelector('.d-track__info, [class*="Duration"], time');
-			const title = tEl ? tEl.textContent.trim() : '';
-			const artist = aEl ? aEl.textContent.trim() : '';
-			const dur = dEl ? parseDur(dEl.textContent) : 0;
-			const cover = bgImgUrl(row);
-			addTrack(bag, title, artist, dur, cover, '');
-		});
-
-		// 3. Spotify Web
-		document.querySelectorAll('[data-testid="tracklist-row"]').forEach(row => {
-			const tEl = row.querySelector('[data-testid="internal-track-link"] div, a[href*="/track/"] div, a[href*="/track/"]');
-			const aEls = row.querySelectorAll('a[href*="/artist/"]');
-			const title = tEl ? tEl.textContent.trim() : '';
-			const artist = Array.from(aEls).map(x => x.textContent.trim()).filter(Boolean).join(', ');
-			const cover = bgImgUrl(row);
-			const dur = parseDur(row.textContent);
-			addTrack(bag, title, artist, dur, cover, '');
-		});
-
-		// 4. SoundCloud Web
-		document.querySelectorAll('.soundList__item, .trackItem, .audibleTile, .sound__header').forEach(row => {
-			const tEl = row.querySelector('.soundTitle__title, .trackItem__trackTitle, .audibleTile__heading');
-			const aEl = row.querySelector('.soundTitle__username, .trackItem__username, .audibleTile__username');
-			const title = tEl ? tEl.textContent.trim() : '';
-			const artist = aEl ? aEl.textContent.trim() : '';
-			const cover = bgImgUrl(row);
-			addTrack(bag, title, artist, 0, cover, '');
-		});
-
-		// 5. YouTube Music
-		document.querySelectorAll('ytmusic-responsive-list-item-renderer').forEach(row => {
-			const cols = row.querySelectorAll('yt-formatted-string');
-			if (cols.length >= 2) {
-				const title = cols[0].textContent.trim();
-				const artist = cols[1].textContent.trim();
-				const dur = parseDur(row.textContent);
-				const cover = bgImgUrl(row);
-				addTrack(bag, title, artist, dur, cover, '');
-			}
-		});
-		return bag.size;
-	}
-
-	function sendTracks(bag, mode, forcedName) {
-		const tracks = Array.from(bag.values());
-		const h1 = document.querySelector('h1');
-		const plName = forcedName || (h1 && h1.textContent.trim()) || document.title.split('|')[0].split('—')[0].trim();
-		if (window.external && window.external.invoke) {
-			window.external.invoke(JSON.stringify({
-				event: 'xogram_import_tracks',
-				platform: PLATFORM,
-				mode: mode || 'playlist',
-				playlistName: plName,
-				tracks: tracks
-			}));
-		}
-		return tracks.length;
-	}
-
-	function mountBar() {
-		if (!document.body || document.getElementById('xogram-sync-bar')) return;
-		const bar = document.createElement('div');
-		bar.id = 'xogram-sync-bar';
-		bar.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;display:flex;align-items:center;gap:7px;padding:10px 14px;background:rgba(12,13,18,0.95);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,0.18);border-radius:16px;box-shadow:0 12px 32px rgba(0,0,0,0.65);font-family:system-ui,-apple-system,sans-serif;color:#fff;font-size:12.5px;';
-
-		const lbl = document.createElement('span');
-		lbl.textContent = 'xogram Sync';
-		lbl.style.cssText = 'font-weight:800;letter-spacing:0.2px;margin-right:4px;';
-
-		const btnPl = document.createElement('button');
-		btnPl.textContent = '⬇ В плейлист';
-		btnPl.style.cssText = 'background:#fff;color:#070709;border:none;border-radius:11px;padding:7px 12px;font-weight:700;cursor:pointer;font-size:12px;';
-		btnPl.onclick = async () => {
-			const bag = new Map();
-			lbl.textContent = 'Собираем…';
-			const apiName = await trySameOriginApi(bag);
-			scrapePage(bag);
-			const n = sendTracks(bag, 'playlist', apiName);
-			lbl.textContent = n > 0 ? ('✓ В плейлист: ' + n) : 'Войди и открой треки';
-		};
-
-		const btnLikes = document.createElement('button');
-		btnLikes.textContent = '♥ В Любимые';
-		btnLikes.style.cssText = 'background:#f43f5e;color:#fff;border:none;border-radius:11px;padding:7px 12px;font-weight:700;cursor:pointer;font-size:12px;';
-		btnLikes.onclick = async () => {
-			const bag = new Map();
-			lbl.textContent = 'Собираем лайки…';
-			const apiName = await trySameOriginApi(bag);
-			scrapePage(bag);
-			const n = sendTracks(bag, 'likes', apiName);
-			lbl.textContent = n > 0 ? ('♥ В Любимые: ' + n) : 'Войди и открой треки';
-		};
-
-		const btnAll = document.createElement('button');
-		btnAll.textContent = '⬇ Авто-скролл';
-		btnAll.style.cssText = 'background:rgba(255,255,255,0.12);color:#fff;border:1px solid rgba(255,255,255,0.2);border-radius:11px;padding:7px 11px;font-weight:600;cursor:pointer;font-size:12px;';
-		btnAll.onclick = async () => {
-			const bag = new Map();
-			let stagnant = 0, lastCount = 0;
-			btnAll.disabled = true;
-			const apiName = await trySameOriginApi(bag);
-			for (let step = 0; step < 40; step++) {
-				const cnt = scrapePage(bag);
-				lbl.textContent = 'Собираем: ' + cnt + '…';
-				if (cnt === lastCount) stagnant++; else stagnant = 0;
-				lastCount = cnt;
-				if (stagnant >= 4 && cnt > 0) break;
-				window.scrollBy(0, 950);
-				document.querySelectorAll('[role="main"], .main-view-container__scroll-node, .audio_page_content, [data-overlayscrollbars-viewport]').forEach(el => { el.scrollTop += 950; });
-				await new Promise(r => setTimeout(r, 300));
-			}
-			const n = sendTracks(bag, 'playlist', apiName);
-			lbl.textContent = '✓ Собрано: ' + n;
-			btnAll.disabled = false;
-		};
-
-		bar.appendChild(lbl);
-		bar.appendChild(btnPl);
-		bar.appendChild(btnLikes);
-		bar.appendChild(btnAll);
-		document.body.appendChild(bar);
-	}
-	if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountBar);
-	else mountBar();
-	setInterval(mountBar, 1500);
-})();
-)JS").arg(platformId).toUtf8();
-
-		_accountWebview->init(syncJs);
+		// Inject document-start passive fetch/XHR + React Fiber + Shadow DOM interceptor!
+		_accountWebview->init(BuildWebviewSyncScript(platformId));
 		_accountWebview->navigate(startUrl);
-		ShowToast(u"Войди в %1 и нажми «⬇ В плейлист» или «♥ В Любимые» внизу справа!"_q.arg(titleHint));
+		ShowToast(u"Войди в %1 — как только внизу загорится зелёный счётчик треков, нажми «⬇ Перенести…»!"_q.arg(titleHint));
 	}
 
 	void importSoundCloudUserProfile() {
@@ -9429,6 +9589,8 @@ private:
 		btns->addWidget(saveBtn);
 		lay->addLayout(btns);
 		dlg->show();
+		dlg->raise();
+		dlg->activateWindow();
 	}
 
 	void openArtistCardForSelectedRow() {
@@ -10379,10 +10541,12 @@ private:
 	QLabel *_lblSpeed = nullptr, *_lblRev = nullptr, *_lblBass = nullptr;
 	QCheckBox *_chk8D = nullptr;
 
-	// Services, Smart Rotating Proxy & Embedded Account Webview + Optional yt-dlp
+	// Services, Smart Rotating Proxy & Embedded Account Webview + Browser Sync + Optional yt-dlp
 	QWidget *_servicesHost = nullptr;
 	QVBoxLayout *_servicesLay = nullptr;
 	QLabel *_proxyStatusLbl = nullptr;
+	QComboBox *_browserCombo = nullptr;
+	std::vector<BrowserProfileInfo> _detectedBrowsers;
 	QNetworkAccessManager *_net = nullptr;
 	QNetworkAccessManager *_proxyNet = nullptr;
 	MusicProxyManager *_proxyMgr = nullptr;

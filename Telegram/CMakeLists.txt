@@ -175,6 +175,8 @@ set(xogram_files
         xogram/voicemod/voicemod_engine.h
         xogram/voicemod/voicemod_studio.cpp
         xogram/voicemod/voicemod_studio.h
+        xogram/music/music_account_sync.cpp
+        xogram/music/music_account_sync.h
         xogram/music/music_api_client.cpp
         xogram/music/music_api_client.h
         xogram/music/music_engine.cpp
