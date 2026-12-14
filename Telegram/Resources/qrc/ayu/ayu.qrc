@@ -10,8 +10,14 @@
         <file alias="art/ayu/chibi2/app_icon.ico">../../art/ayu/chibi2/app_icon.ico</file>
         <file alias="art/ayu/ayugram/app.svg">../../art/ayu/ayugram/app.svg</file>
         <file alias="art/ayu/ayugram/app_icon.ico">../../art/ayu/ayugram/app_icon.ico</file>
-        <file alias="art/ayu/default/app.svg">../../art/ayu/default/app.svg</file>
+        <file alias="art/ayu/default/app.png">../../art/ayu/default/app.png</file>
         <file alias="art/ayu/default/app_icon.ico">../../art/ayu/default/app_icon.ico</file>
+        <file alias="art/ayu/xogram_ring/app.png">../../art/ayu/xogram_ring/app.png</file>
+        <file alias="art/ayu/xogram_ring/app_icon.ico">../../art/ayu/xogram_ring/app_icon.ico</file>
+        <file alias="art/ayu/xogram_orbital/app.png">../../art/ayu/xogram_orbital/app.png</file>
+        <file alias="art/ayu/xogram_orbital/app_icon.ico">../../art/ayu/xogram_orbital/app_icon.ico</file>
+        <file alias="art/ayu/xogram_classic/app.svg">../../art/ayu/xogram_classic/app.svg</file>
+        <file alias="art/ayu/xogram_classic/app_icon.ico">../../art/ayu/xogram_classic/app_icon.ico</file>
         <file alias="art/ayu/discord/app.svg">../../art/ayu/discord/app.svg</file>
         <file alias="art/ayu/discord/app_icon.ico">../../art/ayu/discord/app_icon.ico</file>
         <file alias="art/ayu/extera/app.svg">../../art/ayu/extera/app.svg</file>

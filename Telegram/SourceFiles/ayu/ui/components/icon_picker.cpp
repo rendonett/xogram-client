@@ -23,6 +23,9 @@ namespace {
 
 const QVector<QString> icons{
 	AyuAssets::DEFAULT_ICON,
+	AyuAssets::XOGRAM_RING_ICON,
+	AyuAssets::XOGRAM_ORBITAL_ICON,
+	AyuAssets::XOGRAM_CLASSIC_ICON,
 	AyuAssets::AYUGRAM_ICON,
 	AyuAssets::ALT_ICON,
 	AyuAssets::DISCORD_ICON,

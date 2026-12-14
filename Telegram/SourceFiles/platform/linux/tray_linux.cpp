@@ -19,6 +19,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/popup_menu.h"
 #include "window/window_controller.h"
 
+// xogram: live tray icon sync with selected app icon
+#include "ayu/ayu_settings.h"
+
 #include <QtCore/QCoreApplication>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QSystemTrayIcon>
@@ -53,6 +56,7 @@ private:
 	struct State {
 		QIcon systemIcon;
 		QString iconThemeName;
+		QString appIconName;
 		bool monochrome = false;
 		int32 counter = 0;
 		bool muted = false;
@@ -80,6 +84,12 @@ IconGraphic::IconGraphic()
 IconGraphic::~IconGraphic() = default;
 
 QIcon IconGraphic::systemIcon() const {
+	// xogram: in non-monochrome mode, always render from Window::Logo() so the
+	// tray icon immediately reflects both the updated xogram mascot and live
+	// switches in Settings -> App Icon (Fusion / Clean Ring / Fluffy Orbital).
+	if (!_new.monochrome) {
+		return QIcon();
+	}
 	if (_new.iconThemeName == _current.iconThemeName
 		&& _new.monochrome == _current.monochrome
 		&& (_new.counter > 0) == (_current.counter > 0)
@@ -123,6 +133,7 @@ QSize IconGraphic::dprSize(const QImage &image) const {
 
 void IconGraphic::updateState() {
 	_new.iconThemeName = QIcon::themeName();
+	_new.appIconName = AyuSettings::getInstance().appIcon();
 	_new.monochrome = Core::App().settings().trayIconMonochrome();
 	_new.counter = Core::App().unreadBadge();
 	_new.muted = Core::App().unreadBadgeMuted();
@@ -132,6 +143,8 @@ void IconGraphic::updateState() {
 bool IconGraphic::isRefreshNeeded() const {
 	return _trayIcon.isNull()
 		|| _new.iconThemeName != _current.iconThemeName
+		|| _new.appIconName != _current.appIconName
+		|| _new.monochrome != _current.monochrome
 		|| _new.systemIcon.name() != _current.systemIcon.name()
 		|| (isCounterNeeded(_new)
 			? _new.muted != _current.muted
@@ -161,6 +174,8 @@ QIcon IconGraphic::trayIcon() {
 
 		if (currentImageBack.isNull()
 			|| _new.iconThemeName != _current.iconThemeName
+			|| _new.appIconName != _current.appIconName
+			|| _new.monochrome != _current.monochrome
 			|| _new.systemIcon.name() != _current.systemIcon.name()) {
 			currentImageBack = {};
 

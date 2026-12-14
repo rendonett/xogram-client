@@ -11,6 +11,9 @@
 namespace AyuAssets {
 
 ICON(DEFAULT, "default");
+ICON(XOGRAM_RING, "xogram_ring");
+ICON(XOGRAM_ORBITAL, "xogram_orbital");
+ICON(XOGRAM_CLASSIC, "xogram_classic");
 ICON(AYUGRAM, "ayugram");
 ICON(ALT, "alt");
 ICON(DISCORD, "discord");
