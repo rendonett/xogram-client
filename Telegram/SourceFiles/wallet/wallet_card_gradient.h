@@ -29,12 +29,17 @@ private:
 	QSize _drawn;
 	std::optional<CardTint> _tint;
 	std::vector<QRgb> _tintRamp;
+	std::optional<CardTint> _autoTint;
+	std::vector<QRgb> _autoTintRamp;
 	float64 _angle = 0.;
 	int _ratio = 0;
 
 };
 
 void PaintCardQrPlate(QPainter &p, const QRect &plate);
+
+// Automatic brand-card tint derived from xogram's active Appearance palette.
+[[nodiscard]] std::optional<CardTint> ThemeBrandCardTint();
 
 // The sweep's average, the colour surfaces next to the card match.
 [[nodiscard]] QColor CardReferenceColor();

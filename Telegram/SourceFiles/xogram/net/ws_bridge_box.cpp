@@ -509,6 +509,12 @@ void ShowBox(std::shared_ptr<Ui::Show> show, bool stuck) {
 				content,
 				rpl::single(u"Telegram is not responding. Tap Enable Bypass below "
 					"to route traffic automatically without a VPN."_q));
+		} else if (!Current().enabled) {
+			Ui::AddDividerText(
+				content,
+				rpl::single(u"If Telegram is blocked or slow in your network, tap "
+					"Enable Bypass below to connect via built-in tg-ws-proxy "
+					"without a VPN."_q));
 		}
 
 		const auto hero = content->add(object_ptr<HeroPanel>(content, [=] {

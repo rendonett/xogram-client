@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "wallet/wallet_card_look.h"
 #include "window/themes/window_theme.h"
 #include "window/themes/window_themes_embedded.h"
+#include "xogram/appearance/appearance_settings.h"
 
 namespace Wallet {
 namespace {
@@ -172,7 +173,9 @@ WindowPalette::WindowPalette(not_null<QWidget*> window)
 }
 
 const style::palette *WindowPalette::resolve(bool child) {
-	if (_version != style::PaletteVersion()) {
+	const auto xogramEnabled = Xogram::Appearance::Current().palette.enabled;
+	if (_version != style::PaletteVersion()
+		|| _xogramPaletteEnabled != xogramEnabled) {
 		rebuild();
 	}
 	return !_type
@@ -233,8 +236,13 @@ void WindowPalette::notify() {
 
 void WindowPalette::rebuild() {
 	_version = style::PaletteVersion();
+	_xogramPaletteEnabled = Xogram::Appearance::Current().palette.enabled;
 	_childrenHeld = false;
 	_recipe = nullptr;
+	if (_xogramPaletteEnabled) {
+		_type = std::nullopt;
+		return;
+	}
 	_type = Window::Theme::CurrentEmbeddedType();
 	if (!_type) {
 		return;

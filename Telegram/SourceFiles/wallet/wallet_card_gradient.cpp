@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "wallet/wallet_card_gradient.h"
 
 #include "ui/painter.h"
+#include "xogram/appearance/appearance_settings.h"
 
 #include <QtCore/QtMath>
 #include <QtGui/QConicalGradient>
@@ -205,9 +206,34 @@ void TintImage(QImage &image, const std::vector<QRgb> &ramp) {
 
 } // namespace
 
+std::optional<CardTint> ThemeBrandCardTint() {
+	const auto &pal = Xogram::Appearance::Current().palette;
+	if (!pal.enabled) {
+		return std::nullopt;
+	}
+	const auto base = pal.accent.isValid() ? pal.accent : pal.buttonBg;
+	if (!base.isValid()) {
+		return std::nullopt;
+	}
+	return ComputeCardTint(
+		base.lighter(118),
+		base.darker(148),
+		{ pal.windowBg, st::windowBgOver->c });
+}
+
 void CardBackground::paint(QPainter &p, const QRect &card, float64 angle) {
 	if (card.isEmpty()) {
 		return;
+	}
+	if (!_tint) {
+		auto autoTint = ThemeBrandCardTint();
+		if (_autoTint != autoTint) {
+			_autoTint = std::move(autoTint);
+			_autoTintRamp = _autoTint
+				? MakeTintRamp(*_autoTint)
+				: std::vector<QRgb>();
+			_image = QImage();
+		}
 	}
 	const auto ratio = style::DevicePixelRatio();
 	const auto device = card.size() * ratio;
@@ -226,6 +252,8 @@ void CardBackground::paint(QPainter &p, const QRect &card, float64 angle) {
 			angle);
 		if (_tint) {
 			TintImage(_image, _tintRamp);
+		} else if (_autoTint) {
+			TintImage(_image, _autoTintRamp);
 		}
 		_drawn = card.size();
 		_angle = angle;

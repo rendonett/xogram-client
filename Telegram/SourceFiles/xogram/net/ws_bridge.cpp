@@ -120,6 +120,7 @@ void Load() {
 		s.options.poolSize = std::clamp(object.value(u"pool_size"_q).toInt(4), 0, 32);
 		s.options.bufKb = std::clamp(object.value(u"buf_kb"_q).toInt(256), 16, 4096);
 		s.options.verbose = object.value(u"verbose"_q).toBool(false);
+		s.options.firstRunOffered = object.value(u"first_run_offered"_q).toBool(false);
 		s.options.port = object.value(u"port"_q).toInt();
 		s.options.secret = object.value(u"secret"_q).toString();
 		if (object.contains(u"previous_type"_q)) {
@@ -163,6 +164,7 @@ void Save() {
 		{ u"pool_size"_q, s.options.poolSize },
 		{ u"buf_kb"_q, s.options.bufKb },
 		{ u"verbose"_q, s.options.verbose },
+		{ u"first_run_offered"_q, s.options.firstRunOffered },
 		{ u"port"_q, s.options.port },
 		{ u"secret"_q, s.options.secret },
 	};
@@ -282,6 +284,7 @@ void Apply(Options options) {
 	auto &s = S();
 	options.port = s.options.port;
 	options.secret = s.options.secret;
+	options.firstRunOffered = s.options.firstRunOffered || options.firstRunOffered;
 	options.poolSize = std::clamp(options.poolSize, 0, 32);
 	options.bufKb = std::clamp(options.bufKb, 16, 4096);
 	s.options = std::move(options);
@@ -331,6 +334,17 @@ void Start() {
 		}
 	});
 	watch->callEach(kSilentCheckEach);
+}
+
+bool ConsumeFirstRunOffer() {
+	Load();
+	auto &s = S();
+	if (s.options.firstRunOffered || s.options.enabled) {
+		return false;
+	}
+	s.options.firstRunOffered = true;
+	Save();
+	return true;
 }
 
 Stats CurrentStats() {

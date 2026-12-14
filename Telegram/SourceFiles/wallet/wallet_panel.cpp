@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/ton_common.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/separate_panel.h"
+#include "ui/window_palette.h"
 #include "wallet/wallet_address.h"
 #include "wallet/wallet_card_stickers.h"
 #include "wallet/wallet_content.h"
@@ -96,6 +97,8 @@ not_null<Ui::SeparatePanel*> ShowWallet(not_null<Main::Session*> session) {
 		panel->overrideBodyColor(palette->resolve(false)
 			? std::make_optional(st::windowBg->c)
 			: std::nullopt);
+		Ui::UpdateWindowPaletteChildren(panel);
+		panel->update();
 	}, panel->lifetime());
 	TransactionsShownValue(
 		session

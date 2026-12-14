@@ -177,6 +177,9 @@ void CardLookPainter::paint(QPainter &p, const QRect &card, float64 angle) {
 
 QColor CardLookPainter::stripInk() {
 	if (_look.brand()) {
+		if (const auto tint = ThemeBrandCardTint()) {
+			return CardStripInk(*tint);
+		}
 		return st::windowActiveTextFg->c;
 	}
 	validateTint();
@@ -204,6 +207,9 @@ void CardLookPainter::validateTint() {
 
 CardMarkTint CardLookPainter::markTint() {
 	if (_look.brand()) {
+		if (const auto tint = ThemeBrandCardTint()) {
+			return { .hue = CardReferenceColor(*tint), .amount = 1. };
+		}
 		return {};
 	}
 	validateTint();

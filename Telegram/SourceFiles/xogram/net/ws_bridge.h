@@ -25,6 +25,7 @@ struct Options {
 	int poolSize = 4;
 	int bufKb = 256;
 	bool verbose = false;
+	bool firstRunOffered = false;
 	int port = 0; // chosen once, kept so that the proxy entry stays
 	QString secret; // 32 hex characters, chosen once
 };
@@ -52,6 +53,7 @@ struct Stats {
 void Apply(Options options); // saves, starts or stops, sets the proxy
 void Restart(); // restarts proxy with current options
 void Start(); // at launch
+[[nodiscard]] bool ConsumeFirstRunOffer(); // true once on clean first launch
 
 [[nodiscard]] Stats CurrentStats();
 [[nodiscard]] rpl::producer<> StatsChanges();

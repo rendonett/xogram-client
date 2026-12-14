@@ -59,6 +59,7 @@ private:
 	std::vector<Derived> _derived;
 	int _version = -1;
 	bool _childrenHeld = false;
+	bool _xogramPaletteEnabled = false;
 
 };
 

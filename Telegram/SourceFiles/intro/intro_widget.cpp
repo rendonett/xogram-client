@@ -58,7 +58,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Intro {
 namespace {
 
-constexpr auto kBypassSuggestDelay = crl::time(12000);
+constexpr auto kBypassFirstRunDelay = crl::time(600);
+constexpr auto kBypassSuggestDelay = crl::time(5000);
 
 using namespace ::Intro::details;
 
@@ -198,7 +199,9 @@ void Widget::setupBypassButton() {
 			st::defaultBoxButton));
 	_bypass->entity()->setTextTransform(
 		Ui::RoundButtonTextTransform::ToUpper);
+	const auto opened = std::make_shared<bool>(false);
 	const auto show = [=](bool stuck) {
+		*opened = true;
 		Xogram::WsBridge::ShowBox(
 			getData()->controller->uiShow(),
 			stuck);
@@ -208,15 +211,26 @@ void Widget::setupBypassButton() {
 		_bypass->toggle(shown, anim::type::normal);
 		_bypass->raise();
 	}, _bypass->lifetime());
-	// WHY: a new user behind a block sees only "Connecting" forever, so the
-	// way around it is offered by itself when the first connection does
-	// not come up.
-	base::call_delayed(kBypassSuggestDelay, this, [=] {
-		if (!Xogram::WsBridge::Current().enabled
-			&& _account->mtp().dcstate() != MTP::ConnectedState) {
-			show(true);
-		}
-	});
+	_bypass->toggle(!_settings->isHidden(), anim::type::instant);
+	_bypass->raise();
+	// WHY: guarantee every fresh first-run login opens the built-in
+	// tg-ws-proxy bypass dialog immediately, and also offer it automatically
+	// on subsequent logins if Telegram stays disconnected behind a block.
+	if (Xogram::WsBridge::ConsumeFirstRunOffer()) {
+		base::call_delayed(kBypassFirstRunDelay, this, [=] {
+			if (!*opened && !Xogram::WsBridge::Current().enabled) {
+				show(_account->mtp().dcstate() != MTP::ConnectedState);
+			}
+		});
+	} else {
+		base::call_delayed(kBypassSuggestDelay, this, [=] {
+			if (!*opened
+				&& !Xogram::WsBridge::Current().enabled
+				&& _account->mtp().dcstate() != MTP::ConnectedState) {
+				show(true);
+			}
+		});
+	}
 }
 
 rpl::producer<> Widget::showSettingsRequested() const {
