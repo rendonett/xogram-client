@@ -1223,6 +1223,7 @@ public:
 	void setSkin(const SkinColors &c) { _skin = c; }
 	void setGridCellSize(const QSize &sz) { _cellSize = sz; }
 	void setAnimPhase(double phase) { _animPhase = phase; }
+	void setOnNeedCover(Fn<void(const QString &)> cb) { _onNeedCover = std::move(cb); }
 
 	static QRect HeartHitRect(const QRect &itemRect) {
 		const QRect r = itemRect.adjusted(2, 2, -2, -2);
@@ -1308,7 +1309,11 @@ public:
 
 		// Left 44x44 rounded album cover (real async cover art or subtle gradient monogram)
 		const QRectF artR(r.left() + 7, r.top() + (r.height() - 44) * 0.5, 44, 44);
-		const QPixmap pix = (_covers && !coverUrl.isEmpty()) ? _covers->value(coverUrl) : QPixmap();
+		QPixmap pix = (_covers && !coverUrl.isEmpty()) ? _covers->value(coverUrl) : QPixmap();
+		if (pix.isNull() && _onNeedCover && !coverUrl.isEmpty()) {
+			_onNeedCover(coverUrl);
+			if (_covers) pix = _covers->value(coverUrl);
+		}
 		if (!pix.isNull()) {
 			p->drawPixmap(artR.toRect(), pix);
 		} else {
@@ -1429,6 +1434,7 @@ public:
 
 private:
 	const QHash<QString, QPixmap> *_covers = nullptr;
+	Fn<void(const QString &)> _onNeedCover;
 	SkinColors _skin;
 	QSize _cellSize;
 	double _animPhase = 0.0;
@@ -3204,6 +3210,9 @@ public:
 		_api = new MusicApiClient(_net, this);
 		_api->configure(Current().apiBaseUrl, Current().apiKey);
 		_trackDelegate = new TrackRowDelegate(&_coverPixmaps, this);
+		_trackDelegate->setOnNeedCover([this](const QString &url) {
+			requestCoverArt(url, true);
+		});
 
 		_searchDebounceTimer.setSingleShot(true);
 		_searchDebounceTimer.setInterval(220);
@@ -4409,51 +4418,131 @@ private:
 		_dockCoverLbl->setPixmap(MakeRoundedCoverPixmap(img, 46, 10));
 	}
 
-	// Async LRU Cover Art Cache with FIFO pending queue (loads ALL covers reliably, never drops after 10!)
-	void requestCoverArt(const QString &url) {
-		if (url.isEmpty() || _coverPixmaps.contains(url) || _coverInFlight.contains(url) || _coverQueuedSet.contains(url)) {
+	[[nodiscard]] QString coverDiskPath(const QString &url) const {
+		const QString dir = QDir(MusicCacheDir()).filePath(u"covers"_q);
+		const QString hash = QString::fromLatin1(
+			QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha1).toHex().left(20));
+		return QDir(dir).filePath(hash + u".jpg"_q);
+	}
+
+	void storeCoverPixmap(const QString &url, const QImage &img, bool saveToDisk) {
+		if (url.isEmpty() || img.isNull()) return;
+		if (!_coverPixmaps.contains(url)) {
+			_coverLruOrder.append(url);
+		}
+		_coverPixmaps.insert(url, MakeRoundedCoverPixmap(img, 44, 9));
+		_coverFailed.remove(url);
+		while (_coverPixmaps.size() > 2000 && !_coverLruOrder.isEmpty()) {
+			const QString oldest = _coverLruOrder.takeFirst();
+			if (oldest != url) _coverPixmaps.remove(oldest);
+		}
+		if (saveToDisk) {
+			const QString path = coverDiskPath(url);
+			if (!QFileInfo::exists(path)) {
+				QDir().mkpath(QFileInfo(path).absolutePath());
+				img.scaled(96, 96, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation)
+					.save(path, "JPG", 82);
+			}
+		}
+		if (_recentMosaicImages.size() < 12) {
+			_recentMosaicImages.push_back(img.scaled(96, 96, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+			updateVibeMosaics();
+		}
+	}
+
+	// Async LRU Cover Art Cache with viewport priority, disk cache, proxy/retry fallback!
+	void requestCoverArt(const QString &url, bool highPriority = false) {
+		if (url.isEmpty() || _coverPixmaps.contains(url) || _coverInFlight.contains(url) || _coverFailed.contains(url)) {
 			return;
 		}
-		if (_coverPending.size() < 240) {
-			_coverPending.enqueue(url);
+		// 1. Instant hit from local disk cover cache (0 ms, zero network!)
+		const QString diskPath = coverDiskPath(url);
+		if (QFileInfo::exists(diskPath)) {
+			QImage cached;
+			if (cached.load(diskPath)) {
+				storeCoverPixmap(url, cached, false);
+				return;
+			}
+		}
+		if (_coverQueuedSet.contains(url)) {
+			if (highPriority) {
+				_coverPending.removeOne(url);
+				_coverPending.prepend(url);
+			}
+			return;
+		}
+		if (highPriority) {
+			_coverPending.prepend(url);
+			_coverQueuedSet.insert(url);
+			while (_coverPending.size() > 260) {
+				const QString dropped = _coverPending.takeLast();
+				_coverQueuedSet.remove(dropped);
+			}
+		} else if (_coverPending.size() < 240) {
+			_coverPending.append(url);
 			_coverQueuedSet.insert(url);
 		}
 		pumpCoverQueue();
 	}
 
 	void pumpCoverQueue() {
-		while (_coverInFlight.size() < 10 && !_coverPending.isEmpty()) {
-			const QString url = _coverPending.dequeue();
+		while (_coverInFlight.size() < 8 && !_coverPending.isEmpty()) {
+			const QString url = _coverPending.takeFirst();
 			_coverQueuedSet.remove(url);
-			if (_coverPixmaps.contains(url) || _coverInFlight.contains(url)) continue;
-			if (_coverPixmaps.size() > 260) {
-				_coverPixmaps.clear();
-			}
+			if (_coverPixmaps.contains(url) || _coverInFlight.contains(url) || _coverFailed.contains(url)) continue;
 			_coverInFlight.insert(url);
-			QNetworkRequest req((QUrl(url)));
-			req.setTransferTimeout(5000);
-			req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-			auto *rep = _net->get(req);
+
+			// For 44x44 list thumbs, SoundCloud -t200x200 is ~5x smaller & much less prone to ISP throttling than -t500x500!
+			QString fetchUrl = url;
+			if (fetchUrl.contains(u"sndcdn.com"_q, Qt::CaseInsensitive)) {
+				fetchUrl.replace(u"-t500x500."_q, u"-t200x200."_q);
+			}
+
+			auto startReq = std::make_shared<Fn<void(QString, int)>>();
 			const auto weak = QPointer<MusicHubWidget>(this);
-			connect(rep, &QNetworkReply::finished, this, [=] {
-				rep->deleteLater();
+			*startReq = [weak, url, startReq](QString targetUrl, int attempt) {
 				if (!weak) return;
-				weak->_coverInFlight.remove(url);
-				if (rep->error() == QNetworkReply::NoError) {
-					QImage img;
-					if (img.loadFromData(rep->readAll())) {
-						weak->_coverPixmaps.insert(url, MakeRoundedCoverPixmap(img, 44, 9));
-						if (weak->_recentMosaicImages.size() < 12) {
-							weak->_recentMosaicImages.push_back(img.scaled(96, 96, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
-							weak->updateVibeMosaics();
-						}
-						if (weak->_trackList) weak->_trackList->viewport()->update();
-						if (weak->_artistTracksList) weak->_artistTracksList->viewport()->update();
-						if (weak->_plTracksList) weak->_plTracksList->viewport()->update();
-					}
+				auto *mgr = weak->coverNetForUrl(targetUrl);
+				if (attempt > 0 && weak->_proxyMgr && weak->_proxyMgr->hasWorkingProxy()) {
+					weak->_proxyMgr->applyTo(weak->_proxyNet);
+					mgr = weak->_proxyNet;
 				}
-				weak->pumpCoverQueue();
-			});
+				QNetworkRequest req((QUrl(targetUrl)));
+				req.setTransferTimeout(9000);
+				req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+				req.setRawHeader("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36");
+				auto *rep = mgr->get(req);
+				connect(rep, &QNetworkReply::finished, weak, [weak, rep, url, targetUrl, attempt, startReq] {
+					rep->deleteLater();
+					if (!weak) return;
+					if (rep->error() == QNetworkReply::NoError) {
+						QImage img;
+						if (img.loadFromData(rep->readAll())) {
+							weak->_coverInFlight.remove(url);
+							weak->storeCoverPixmap(url, img, true);
+							if (weak->_trackList) weak->_trackList->viewport()->update();
+							if (weak->_artistTracksList) weak->_artistTracksList->viewport()->update();
+							if (weak->_plTracksList) weak->_plTracksList->viewport()->update();
+							weak->pumpCoverQueue();
+							return;
+						}
+					}
+					if (attempt == 0) {
+						QString nextUrl = targetUrl;
+						if (nextUrl.contains(u"-t200x200."_q)) {
+							nextUrl.replace(u"-t200x200."_q, u"-large."_q);
+						} else if (nextUrl != url) {
+							nextUrl = url;
+						}
+						(*startReq)(nextUrl, 1);
+						return;
+					}
+					weak->_coverInFlight.remove(url);
+					weak->_coverFailed.insert(url);
+					weak->pumpCoverQueue();
+				});
+			};
+			(*startReq)(fetchUrl, 0);
 		}
 	}
 
@@ -8486,7 +8575,13 @@ private:
 	}
 
 	void fetchHeroCover(const QString &url) {
-		auto *rep = _net->get(QNetworkRequest(QUrl(url)));
+		if (url.isEmpty()) return;
+		auto *mgr = coverNetForUrl(url);
+		QNetworkRequest req((QUrl(url)));
+		req.setTransferTimeout(9000);
+		req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+		req.setRawHeader("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36");
+		auto *rep = mgr->get(req);
 		const auto weak = QPointer<MusicHubWidget>(this);
 		connect(rep, &QNetworkReply::finished, this, [=] {
 			rep->deleteLater();
@@ -8495,6 +8590,10 @@ private:
 			if (img.loadFromData(rep->readAll())) {
 				weak->_hero->setCover(img);
 				weak->setDockCover(img);
+				weak->storeCoverPixmap(url, img, true);
+				if (weak->_trackList) weak->_trackList->viewport()->update();
+				if (weak->_artistTracksList) weak->_artistTracksList->viewport()->update();
+				if (weak->_plTracksList) weak->_plTracksList->viewport()->update();
 			}
 		});
 	}
@@ -10748,6 +10847,7 @@ private:
 		}
 		const auto &pl = Current().playlists[_selectedPlaylist];
 		_plTitleLbl->setText(u"%1  ·  %2 tracks"_q.arg(pl.name).arg(pl.tracks.size()));
+		int prefetched = 0;
 		for (const auto &t : pl.tracks) {
 			auto *it = new QListWidgetItem(_plTracksList);
 			it->setText(u"[%1] %2 — %3"_q.arg(SourceBadge(t.source), t.artist, t.title));
@@ -10758,7 +10858,10 @@ private:
 			it->setData(RoleDuration, t.durationSec > 0 ? FormatSec(t.durationSec) : QString());
 			if (!t.coverUrl.isEmpty()) {
 				it->setData(RoleCoverUrl, t.coverUrl);
-				requestCoverArt(t.coverUrl);
+				if (prefetched < 24) {
+					requestCoverArt(t.coverUrl, true);
+					++prefetched;
+				}
 			}
 		}
 	}
@@ -10862,11 +10965,13 @@ private:
 	double _uiAnimPhase = 0.0;
 	Fn<void()> _onRequestClose;
 
-	// Async Cover Cache (real 44x44 rounded album covers + FIFO queue + Dot-Matrix mosaic art)
+	// Async Cover Cache (real 44x44 rounded album covers + LRU + disk cache + viewport priority)
 	QHash<QString, QPixmap> _coverPixmaps;
+	QList<QString> _coverLruOrder;
 	QSet<QString> _coverInFlight;
-	QQueue<QString> _coverPending;
+	QList<QString> _coverPending;
 	QSet<QString> _coverQueuedSet;
+	QSet<QString> _coverFailed;
 	std::vector<QImage> _recentMosaicImages;
 	QString _lastAutoCoverKey;
 
