@@ -6160,9 +6160,9 @@ private:
 	}
 
 	// Auto-resolve SoundCloud's public web frontend client_id (zero secret spoofing — public JS asset key)
-	void ensureSoundCloudClientId(Fn<void(const QString &cid)> onDone) {
+	void ensureSoundCloudClientId(Fn<void(const QString &cid)> onDone, bool forceRefresh = false) {
 		const QString existing = ServiceToken(u"soundcloud"_q);
-		if (!existing.isEmpty()) {
+		if (!forceRefresh && !existing.isEmpty()) {
 			if (onDone) onDone(existing);
 			return;
 		}
@@ -6480,16 +6480,26 @@ private:
 				return;
 			}
 			ShowToast(u"⚡ Синхронизируем %1 из %2…"_q.arg(platformNiceTitle(platformId), br->browserName));
-			auto runSync = [weak, platformId, header](const QString &scCid) {
+			auto runSync = [weak, platformId, header](const QString &scCid, bool canRetryRefresh) {
 				if (!weak) return;
-				SyncPlatformWithCookieHeader(weak->syncNetForPlatform(platformId), platformId, header, scCid, [weak](SyncResult res) {
-					if (weak) weak->handleSyncResult(std::move(res), false);
+				SyncPlatformWithCookieHeader(weak->syncNetForPlatform(platformId), platformId, header, scCid, [weak, platformId, header, canRetryRefresh](SyncResult res) {
+					if (!weak) return;
+					if (!res.ok && platformId == u"soundcloud"_q && canRetryRefresh) {
+						weak->ensureSoundCloudClientId([weak, header](const QString &freshCid) {
+							if (!weak) return;
+							SyncPlatformWithCookieHeader(weak->syncNetForPlatform(u"soundcloud"_q), u"soundcloud"_q, header, freshCid, [weak](SyncResult res2) {
+								if (weak) weak->handleSyncResult(std::move(res2), false);
+							});
+						}, true);
+						return;
+					}
+					weak->handleSyncResult(std::move(res), false);
 				});
 			};
 			if (platformId == u"soundcloud"_q && ServiceToken(u"soundcloud"_q).isEmpty()) {
-				ensureSoundCloudClientId(runSync);
+				ensureSoundCloudClientId([runSync](const QString &cid) { runSync(cid, false); }, true);
 			} else {
-				runSync(ServiceToken(u"soundcloud"_q));
+				runSync(ServiceToken(u"soundcloud"_q), platformId == u"soundcloud"_q);
 			}
 			return;
 		}
@@ -6522,16 +6532,26 @@ private:
 		}
 		ShowToast(u"⚡ Синхронизируем %1 по cookies.txt…"_q.arg(platformNiceTitle(platformId)));
 		const auto weak = QPointer<MusicHubWidget>(this);
-		auto runSync = [weak, platformId, header](const QString &scCid) {
+		auto runSync = [weak, platformId, header](const QString &scCid, bool canRetryRefresh) {
 			if (!weak) return;
-			SyncPlatformWithCookieHeader(weak->syncNetForPlatform(platformId), platformId, header, scCid, [weak](SyncResult res) {
-				if (weak) weak->handleSyncResult(std::move(res), false);
+			SyncPlatformWithCookieHeader(weak->syncNetForPlatform(platformId), platformId, header, scCid, [weak, platformId, header, canRetryRefresh](SyncResult res) {
+				if (!weak) return;
+				if (!res.ok && platformId == u"soundcloud"_q && canRetryRefresh) {
+					weak->ensureSoundCloudClientId([weak, header](const QString &freshCid) {
+						if (!weak) return;
+						SyncPlatformWithCookieHeader(weak->syncNetForPlatform(u"soundcloud"_q), u"soundcloud"_q, header, freshCid, [weak](SyncResult res2) {
+							if (weak) weak->handleSyncResult(std::move(res2), false);
+						});
+					}, true);
+					return;
+				}
+				weak->handleSyncResult(std::move(res), false);
 			});
 		};
 		if (platformId == u"soundcloud"_q && ServiceToken(u"soundcloud"_q).isEmpty()) {
-			ensureSoundCloudClientId(runSync);
+			ensureSoundCloudClientId([runSync](const QString &cid) { runSync(cid, false); }, true);
 		} else {
-			runSync(ServiceToken(u"soundcloud"_q));
+			runSync(ServiceToken(u"soundcloud"_q), platformId == u"soundcloud"_q);
 		}
 	}
 
@@ -6709,125 +6729,29 @@ private:
 		}
 
 		const auto weak = QPointer<MusicHubWidget>(this);
-		ensureSoundCloudClientId([weak, uInput](const QString &cid) {
+		auto runPublicImport = [weak, uInput](const QString &cid, bool canRetryRefresh) {
 			if (!weak) return;
 			if (cid.isEmpty()) {
 				ShowToast(u"Не удалось получить SoundCloud client_id — укажи вручную в Источниках."_q);
 				return;
 			}
-			QUrl resUrl(u"https://api-v2.soundcloud.com/resolve"_q);
-			QUrlQuery rq;
-			rq.addQueryItem(u"url"_q, uInput);
-			rq.addQueryItem(u"client_id"_q, cid);
-			resUrl.setQuery(rq);
-			ShowToast(u"Загружаем лайки и плейлисты профиля SoundCloud…"_q);
-			auto *mgr = (weak->_proxyMgr && weak->_proxyMgr->mode() == u"always"_q && weak->_proxyMgr->hasWorkingProxy()) ? weak->_proxyNet : weak->_net;
-			auto *rep = mgr->get(makeSoundCloudRequest(resUrl));
-			connect(rep, &QNetworkReply::finished, weak, [=] {
-				rep->deleteLater();
-				if (!weak || rep->error() != QNetworkReply::NoError) {
-					ShowToast(u"Не удалось найти профиль SoundCloud."_q);
-					return;
-				}
-				const auto userObj = QJsonDocument::fromJson(rep->readAll()).object();
-				const QString uid = QString::number(userObj[u"id"_q].toVariant().toLongLong());
-				const QString uname = userObj[u"username"_q].toString(u"SoundCloud"_q);
-				if (uid.isEmpty() || uid == u"0"_q) {
-					ShowToast(u"Профиль не распознан."_q);
-					return;
-				}
-				// 1. Fetch public likes
-				QUrl lkUrl(u"https://api-v2.soundcloud.com/users/%1/track_likes"_q.arg(uid));
-				QUrlQuery lq;
-				lq.addQueryItem(u"limit"_q, u"100"_q);
-				lq.addQueryItem(u"client_id"_q, cid);
-				lkUrl.setQuery(lq);
-				auto *lkRep = mgr->get(makeSoundCloudRequest(lkUrl));
-				connect(lkRep, &QNetworkReply::finished, weak, [=] {
-					lkRep->deleteLater();
-					if (!weak) return;
-					int importedLikes = 0;
-					if (lkRep->error() == QNetworkReply::NoError) {
-						const auto arr = QJsonDocument::fromJson(lkRep->readAll()).object()[u"collection"_q].toArray();
-						MusicPlaylist pl;
-						pl.id = u"sc_likes_%1"_q.arg(uid);
-						pl.name = u"♥ SC Likes · "_q + uname;
-						pl.accentColor = SourceColor(TrackSource::SoundCloud);
-						QSet<QString> likedKeys;
-						for (const auto &lt : Current().likedTracks) likedKeys.insert(TrackLikeKey(lt.artist, lt.title));
-						for (const auto &v : arr) {
-							const auto to = v.toObject()[u"track"_q].toObject();
-							auto ct = parseSoundCloudTrackObj(to);
-							if (!ct.id.isEmpty() && !ct.title.isEmpty()) {
-								auto mt = catalogToMusicTrack(ct);
-								mt.source = TrackSource::SoundCloud;
-								pl.tracks.push_back(mt);
-								const QString lk = TrackLikeKey(mt.artist, mt.title);
-								if (!likedKeys.contains(lk)) {
-									likedKeys.insert(lk);
-									Current().likedTracks.push_back(mt);
-								}
-							}
-						}
-						importedLikes = int(pl.tracks.size());
-						if (!pl.tracks.empty()) {
-							Current().playlists.push_back(std::move(pl));
-						}
-					}
-					// 2. Also fetch user's public playlists!
-					QUrl plUrl(u"https://api-v2.soundcloud.com/users/%1/playlists"_q.arg(uid));
-					QUrlQuery pq;
-					pq.addQueryItem(u"limit"_q, u"20"_q);
-					pq.addQueryItem(u"client_id"_q, cid);
-					plUrl.setQuery(pq);
-					auto *plRep = mgr->get(makeSoundCloudRequest(plUrl));
-					connect(plRep, &QNetworkReply::finished, weak, [=] {
-						plRep->deleteLater();
+			ShowToast(u"⚡ Загружаем ВСЕ лайки и плейлисты профиля SoundCloud (может занять пару секунд)…"_q);
+			SyncSoundCloudPublicProfile(weak->syncNetForPlatform(u"soundcloud"_q), uInput, cid, [weak, uInput, canRetryRefresh](SyncResult res) {
+				if (!weak) return;
+				if (!res.ok && canRetryRefresh) {
+					weak->ensureSoundCloudClientId([weak, uInput](const QString &freshCid) {
 						if (!weak) return;
-						int importedPlaylists = 0;
-						if (plRep->error() == QNetworkReply::NoError) {
-							const auto col = QJsonDocument::fromJson(plRep->readAll()).object()[u"collection"_q].toArray();
-							for (const auto &pv : col) {
-								const auto po = pv.toObject();
-								MusicPlaylist mpl;
-								mpl.id = u"sc_pl_%1"_q.arg(po[u"id"_q].toVariant().toString());
-								mpl.name = u"SC · "_q + po[u"title"_q].toString(u"Playlist"_q);
-								mpl.accentColor = SourceColor(TrackSource::SoundCloud);
-								for (const auto &tv : po[u"tracks"_q].toArray()) {
-									auto ct = parseSoundCloudTrackObj(tv.toObject());
-									if (!ct.id.isEmpty() && !ct.title.isEmpty()) {
-										auto mt = catalogToMusicTrack(ct);
-										mt.source = TrackSource::SoundCloud;
-										mpl.tracks.push_back(std::move(mt));
-									}
-								}
-								if (!mpl.tracks.empty()) {
-									Current().playlists.push_back(std::move(mpl));
-									++importedPlaylists;
-								}
-							}
-						}
-						if (importedLikes == 0 && importedPlaylists == 0) {
-							ShowToast(u"В профиле нет открытых лайков и плейлистов."_q);
-							return;
-						}
-						for (auto &svc : Current().services) {
-							if (svc.id == u"soundcloud"_q) {
-								svc.connected = true;
-								svc.accountLabel = u"%1 · %2 лайков · %3 плейлистов"_q.arg(uname).arg(importedLikes).arg(importedPlaylists);
-							}
-						}
-						Save();
-						weak->_selectedPlaylist = int(Current().playlists.size()) - 1;
-						weak->refreshHomeLikedShelf();
-						weak->refreshPlaylists();
-						weak->rebuildServicesUi();
-						weak->switchTab(2);
-						ShowToast(u"✓ SoundCloud (%1): %2 лайков + %3 плейлистов!"_q
-							.arg(uname).arg(importedLikes).arg(importedPlaylists));
-					});
-				});
+						SyncSoundCloudPublicProfile(weak->syncNetForPlatform(u"soundcloud"_q), uInput, freshCid, [weak](SyncResult res2) {
+							if (weak) weak->handleSyncResult(std::move(res2), false);
+						});
+					}, true);
+					return;
+				}
+				weak->handleSyncResult(std::move(res), false);
 			});
+		};
+		ensureSoundCloudClientId([runPublicImport](const QString &cid) {
+			runPublicImport(cid, true);
 		});
 	}
 

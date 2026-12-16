@@ -125,6 +125,13 @@ void SyncPlatformWithCookieHeader(
 	const QString &soundCloudClientId,
 	std::function<void(SyncResult)> onDone);
 
+// Full paginated public SoundCloud profile import (likes + owned playlists + liked playlists + stub hydration).
+void SyncSoundCloudPublicProfile(
+	QNetworkAccessManager *net,
+	const QString &profileUrlOrName,
+	const QString &soundCloudClientId,
+	std::function<void(SyncResult)> onDone);
+
 // Chromium-family fallback via yt-dlp --cookies-from-browser (YT Music & SoundCloud).
 void SyncPlatformWithYtDlpBrowser(
 	QObject *context,

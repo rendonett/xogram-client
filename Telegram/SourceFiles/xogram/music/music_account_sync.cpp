@@ -11,6 +11,7 @@
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QHash>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
@@ -397,13 +398,47 @@ void SyncYandexInternal(
 	res->platformId = QStringLiteral("yandex");
 	res->cookieHeader = cookieHeader;
 
-	auto makeYaReq = [&](const QUrl &u) {
+	auto makeYaReq = [=](const QUrl &u) {
 		QNetworkRequest req = MakeAuthedRequest(u, cookieHeader);
 		req.setRawHeader("Origin", "https://music.yandex.ru");
 		req.setRawHeader("Referer", "https://music.yandex.ru/");
 		req.setRawHeader("X-Yandex-Music-Client", "YandexMusicWebNext/1.0.0");
 		req.setRawHeader("Accept", "application/json");
 		return req;
+	};
+
+	auto hydrateYaTrackIds = [=](
+			const QStringList &trackIds,
+			const QString &colName,
+			bool isLikes,
+			std::function<void()> onBatchDone) {
+		if (trackIds.isEmpty()) {
+			if (onBatchDone) onBatchDone();
+			return;
+		}
+		auto offset = std::make_shared<int>(0);
+		auto batchStep = std::make_shared<std::function<void()>>();
+		*batchStep = [=] {
+			if (*offset >= trackIds.size()) {
+				auto keep = std::move(*batchStep);
+				if (onBatchDone) onBatchDone();
+				return;
+			}
+			const QStringList chunk = trackIds.mid(*offset, 150);
+			*offset += chunk.size();
+			QNetworkRequest req = makeYaReq(QUrl(QStringLiteral("https://api.music.yandex.net/tracks")));
+			req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
+			const QByteArray postData = QByteArray("track-ids=") + QUrl::toPercentEncoding(chunk.join(QLatin1Char(',')));
+			auto *trRep = net->post(req, postData);
+			QObject::connect(trRep, &QNetworkReply::finished, net, [=] {
+				trRep->deleteLater();
+				if (trRep->error() == QNetworkReply::NoError) {
+					ParseYandexLibraryJson(trRep->readAll(), colName, isLikes, *res);
+				}
+				if (*batchStep) (*batchStep)();
+			});
+		};
+		(*batchStep)();
 	};
 
 	// Modern Yandex Music (v4 Next.js) uses api.music.yandex.net directly with Session_id cookies!
@@ -428,25 +463,18 @@ void SyncYandexInternal(
 		}
 		res->accountName = login.isEmpty() ? (QStringLiteral("uid ") + uid) : login;
 
+		struct YaPlaylistRef {
+			QString ownerUid;
+			QString kind;
+			QString title;
+		};
+
 		auto fetchPlaylistsStage = [=]() {
-			// 2. Fetch user's playlists list via api.music.yandex.net/users/<uid>/playlists/list
-			const QUrl plsUrl(QStringLiteral("https://api.music.yandex.net/users/%1/playlists/list").arg(uid));
-			auto *plsRep = net->get(makeYaReq(plsUrl));
-			QObject::connect(plsRep, &QNetworkReply::finished, net, [=] {
-				plsRep->deleteLater();
-				QVector<QPair<QString, QString>> playlistsToFetch; // (kind, title)
-				if (plsRep->error() == QNetworkReply::NoError) {
-					const auto pRoot = QJsonDocument::fromJson(plsRep->readAll()).object();
-					for (const auto &pv : pRoot[QStringLiteral("result")].toArray()) {
-						const auto po = pv.toObject();
-						const QString kind = po[QStringLiteral("kind")].toVariant().toString();
-						const QString title = po[QStringLiteral("title")].toString().trimmed();
-						if (!kind.isEmpty() && kind != QStringLiteral("3") && playlistsToFetch.size() < 15) {
-							playlistsToFetch.push_back({ kind, title.isEmpty() ? QStringLiteral("Яндекс Плейлист") : title });
-						}
-					}
-				}
-				if (playlistsToFetch.isEmpty()) {
+			auto playlistsToFetch = std::make_shared<QVector<YaPlaylistRef>>();
+			auto seenPlKeys = std::make_shared<QSet<QString>>();
+
+			auto runPlaylistDownload = [=]() {
+				if (playlistsToFetch->isEmpty()) {
 					res->ok = (res->totalTracks() > 0);
 					if (!res->ok) res->error = QStringLiteral("В аккаунте Яндекс Музыки не найдено треков.");
 					onDone(std::move(*res));
@@ -455,29 +483,88 @@ void SyncYandexInternal(
 				auto idx = std::make_shared<int>(0);
 				auto step = std::make_shared<std::function<void()>>();
 				*step = [=] {
-					if (*idx >= playlistsToFetch.size()) {
+					if (*idx >= playlistsToFetch->size()) {
 						res->ok = (res->totalTracks() > 0);
 						if (!res->ok) res->error = QStringLiteral("В аккаунте Яндекс Музыки не найдено треков.");
 						auto keep = std::move(*step);
 						onDone(std::move(*res));
 						return;
 					}
-					const auto [kind, plTitle] = playlistsToFetch[(*idx)++];
-					const QUrl u(QStringLiteral("https://api.music.yandex.net/users/%1/playlists/%2").arg(uid, kind));
+					const auto ref = (*playlistsToFetch)[(*idx)++];
+					const QUrl u(QStringLiteral("https://api.music.yandex.net/users/%1/playlists/%2").arg(ref.ownerUid, ref.kind));
 					auto *r = net->get(makeYaReq(u));
 					QObject::connect(r, &QNetworkReply::finished, net, [=] {
 						r->deleteLater();
+						QStringList stubIds;
 						if (r->error() == QNetworkReply::NoError) {
-							ParseYandexLibraryJson(r->readAll(), plTitle, false, *res);
+							const QByteArray bytes = r->readAll();
+							ParseYandexLibraryJson(bytes, ref.title, false, *res);
+							// Large Yandex playlists may return track stubs ({id} without nested "track" object) — hydrate them!
+							const auto pObj = QJsonDocument::fromJson(bytes).object()[QStringLiteral("result")].toObject();
+							for (const auto &tv : pObj[QStringLiteral("tracks")].toArray()) {
+								const auto to = tv.toObject();
+								if (!to[QStringLiteral("track")].isObject() && to[QStringLiteral("title")].toString().isEmpty()) {
+									const QString tid = to[QStringLiteral("id")].toVariant().toString().trimmed();
+									if (!tid.isEmpty()) stubIds << tid;
+									if (stubIds.size() >= 3000) break;
+								}
+							}
 						}
-						if (*step) (*step)();
+						if (!stubIds.isEmpty()) {
+							hydrateYaTrackIds(stubIds, ref.title, false, [=] {
+								if (*step) (*step)();
+							});
+						} else {
+							if (*step) (*step)();
+						}
 					});
 				};
 				(*step)();
+			};
+
+			// 2a. User's own playlists
+			const QUrl plsUrl(QStringLiteral("https://api.music.yandex.net/users/%1/playlists/list").arg(uid));
+			auto *plsRep = net->get(makeYaReq(plsUrl));
+			QObject::connect(plsRep, &QNetworkReply::finished, net, [=] {
+				plsRep->deleteLater();
+				if (plsRep->error() == QNetworkReply::NoError) {
+					const auto pRoot = QJsonDocument::fromJson(plsRep->readAll()).object();
+					for (const auto &pv : pRoot[QStringLiteral("result")].toArray()) {
+						const auto po = pv.toObject();
+						const QString kind = po[QStringLiteral("kind")].toVariant().toString();
+						const QString title = po[QStringLiteral("title")].toString().trimmed();
+						const QString key = uid + QLatin1Char(':') + kind;
+						if (!kind.isEmpty() && kind != QStringLiteral("3") && !seenPlKeys->contains(key) && playlistsToFetch->size() < 150) {
+							seenPlKeys->insert(key);
+							playlistsToFetch->push_back({ uid, kind, title.isEmpty() ? QStringLiteral("Яндекс Плейлист") : title });
+						}
+					}
+				}
+				// 2b. Liked foreign playlists
+				const QUrl likedPlsUrl(QStringLiteral("https://api.music.yandex.net/users/%1/likes/playlists").arg(uid));
+				auto *lplRep = net->get(makeYaReq(likedPlsUrl));
+				QObject::connect(lplRep, &QNetworkReply::finished, net, [=] {
+					lplRep->deleteLater();
+					if (lplRep->error() == QNetworkReply::NoError) {
+						const auto lpRoot = QJsonDocument::fromJson(lplRep->readAll()).object();
+						for (const auto &pv : lpRoot[QStringLiteral("result")].toArray()) {
+							const auto po = pv.toObject()[QStringLiteral("playlist")].toObject();
+							const QString ownerUid = po[QStringLiteral("owner")].toObject()[QStringLiteral("uid")].toVariant().toString();
+							const QString kind = po[QStringLiteral("kind")].toVariant().toString();
+							const QString title = po[QStringLiteral("title")].toString().trimmed();
+							const QString key = ownerUid + QLatin1Char(':') + kind;
+							if (!ownerUid.isEmpty() && !kind.isEmpty() && !seenPlKeys->contains(key) && playlistsToFetch->size() < 200) {
+								seenPlKeys->insert(key);
+								playlistsToFetch->push_back({ ownerUid, kind, title.isEmpty() ? QStringLiteral("Яндекс Плейлист") : title });
+							}
+						}
+					}
+					runPlaylistDownload();
+				});
 			});
 		};
 
-		// 1. Fetch Likes track IDs via api.music.yandex.net/users/<uid>/likes/tracks, then hydrate via POST /tracks
+		// 1. Fetch ALL Likes track IDs (up to 10,000) via /users/<uid>/likes/tracks, hydrate in batches of 150
 		const QUrl likesUrl(QStringLiteral("https://api.music.yandex.net/users/%1/likes/tracks").arg(uid));
 		auto *likesRep = net->get(makeYaReq(likesUrl));
 		QObject::connect(likesRep, &QNetworkReply::finished, net, [=] {
@@ -490,39 +577,38 @@ void SyncYandexInternal(
 				for (const auto &v : arr) {
 					const QString tid = v.toObject()[QStringLiteral("id")].toVariant().toString().trimmed();
 					if (!tid.isEmpty()) trackIds << tid;
-					if (trackIds.size() >= 300) break;
+					if (trackIds.size() >= 10000) break;
 				}
 			}
-			if (trackIds.isEmpty()) {
-				fetchPlaylistsStage();
-				return;
-			}
-			// Hydrate track metadata in batches of 150 via POST /tracks
-			auto offset = std::make_shared<int>(0);
-			auto batchStep = std::make_shared<std::function<void()>>();
-			*batchStep = [=] {
-				if (*offset >= trackIds.size()) {
-					auto keep = std::move(*batchStep);
-					fetchPlaylistsStage();
-					return;
-				}
-				const QStringList chunk = trackIds.mid(*offset, 150);
-				*offset += chunk.size();
-				QNetworkRequest req = makeYaReq(QUrl(QStringLiteral("https://api.music.yandex.net/tracks")));
-				req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
-				const QByteArray postData = QByteArray("track-ids=") + QUrl::toPercentEncoding(chunk.join(QLatin1Char(',')));
-				auto *trRep = net->post(req, postData);
-				QObject::connect(trRep, &QNetworkReply::finished, net, [=] {
-					trRep->deleteLater();
-					if (trRep->error() == QNetworkReply::NoError) {
-						ParseYandexLibraryJson(trRep->readAll(), QStringLiteral("♥ Яндекс · Мне нравится"), true, *res);
-					}
-					if (*batchStep) (*batchStep)();
-				});
-			};
-			(*batchStep)();
+			hydrateYaTrackIds(trackIds, QStringLiteral("♥ Яндекс · Мне нравится"), true, fetchPlaylistsStage);
 		});
 	});
+}
+
+[[nodiscard]] QString ExtractYoutubeContinuationToken(const QJsonValue &val, int depth = 0) {
+	if (depth > 22) return QString();
+	if (val.isArray()) {
+		for (const auto &item : val.toArray()) {
+			const QString tok = ExtractYoutubeContinuationToken(item, depth + 1);
+			if (!tok.isEmpty()) return tok;
+		}
+		return QString();
+	}
+	if (!val.isObject()) return QString();
+	const auto obj = val.toObject();
+	if (obj.contains(QStringLiteral("nextContinuationData"))) {
+		const QString tok = obj[QStringLiteral("nextContinuationData")].toObject()[QStringLiteral("continuation")].toString().trimmed();
+		if (!tok.isEmpty()) return tok;
+	}
+	if (obj.contains(QStringLiteral("continuationCommand"))) {
+		const QString tok = obj[QStringLiteral("continuationCommand")].toObject()[QStringLiteral("token")].toString().trimmed();
+		if (!tok.isEmpty()) return tok;
+	}
+	for (auto it = obj.begin(); it != obj.end(); ++it) {
+		const QString tok = ExtractYoutubeContinuationToken(it.value(), depth + 1);
+		if (!tok.isEmpty()) return tok;
+	}
+	return QString();
 }
 
 void SyncYoutubeInternal(
@@ -560,10 +646,17 @@ void SyncYoutubeInternal(
 		return parts.join(QLatin1Char(' '));
 	};
 
-	auto makeYtBrowsePost = [=](const QString &browseId) {
-		QNetworkRequest req = MakeAuthedRequest(
-			QUrl(QStringLiteral("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false")),
-			cookieHeader);
+	auto makeYtBrowsePost = [=](const QString &browseId, const QString &continuation = QString()) {
+		QUrl u(QStringLiteral("https://music.youtube.com/youtubei/v1/browse"));
+		QUrlQuery q;
+		q.addQueryItem(QStringLiteral("prettyPrint"), QStringLiteral("false"));
+		if (!continuation.isEmpty()) {
+			q.addQueryItem(QStringLiteral("continuation"), continuation);
+			q.addQueryItem(QStringLiteral("ctoken"), continuation);
+			q.addQueryItem(QStringLiteral("type"), QStringLiteral("next"));
+		}
+		u.setQuery(q);
+		QNetworkRequest req = MakeAuthedRequest(u, cookieHeader);
 		req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
 		req.setRawHeader("Origin", "https://music.youtube.com");
 		req.setRawHeader("Referer", "https://music.youtube.com/");
@@ -573,27 +666,96 @@ void SyncYoutubeInternal(
 
 		QJsonObject client;
 		client[QStringLiteral("clientName")] = QStringLiteral("WEB_REMIX");
-		client[QStringLiteral("clientVersion")] = QStringLiteral("1.20250101.01.00");
+		client[QStringLiteral("clientVersion")] = QStringLiteral("1.20260101.01.00");
 		client[QStringLiteral("hl")] = QStringLiteral("ru");
 		QJsonObject ctx;
 		ctx[QStringLiteral("client")] = client;
 		QJsonObject body;
 		body[QStringLiteral("context")] = ctx;
-		body[QStringLiteral("browseId")] = browseId;
+		if (!continuation.isEmpty()) {
+			body[QStringLiteral("continuation")] = continuation;
+		} else {
+			body[QStringLiteral("browseId")] = browseId;
+		}
 		return net->post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
 	};
 
-	auto fetchPlaylistsStage = [=]() {
-		// 2. Discover user's playlists (FEmusic_liked_playlists)
-		auto *plsRep = makeYtBrowsePost(QStringLiteral("FEmusic_liked_playlists"));
-		QObject::connect(plsRep, &QNetworkReply::finished, net, [=] {
-			plsRep->deleteLater();
-			auto discovered = std::make_shared<QStringList>();
-			if (plsRep->error() == QNetworkReply::NoError) {
-				SyncResult tmp;
-				ParseYoutubeBrowseJson(plsRep->readAll(), QString(), false, *discovered, tmp);
+	// Paginated YouTube Music browse helper (follows continuation tokens up to maxPages).
+	auto fetchYtBrowseAll = [=](
+			const QString &browseId,
+			const QString &defaultTitle,
+			bool isLikes,
+			bool parseTitleFromHeader,
+			std::shared_ptr<QStringList> discoveredOut,
+			int maxPages,
+			std::function<void()> onFinished) {
+		auto resolvedTitle = std::make_shared<QString>(defaultTitle);
+		auto page = std::make_shared<int>(0);
+		auto seenTokens = std::make_shared<QSet<QString>>();
+		auto nextStep = std::make_shared<std::function<void(QString)>>();
+		*nextStep = [=](QString contToken) {
+			if (*page >= maxPages) {
+				auto keep = std::move(*nextStep);
+				if (onFinished) onFinished();
+				return;
 			}
-			if (discovered->size() > 10) *discovered = discovered->mid(0, 10);
+			const bool isFirst = (*page == 0);
+			(*page)++;
+			auto *r = makeYtBrowsePost(browseId, contToken);
+			QObject::connect(r, &QNetworkReply::finished, net, [=] {
+				r->deleteLater();
+				QString nextTok;
+				if (r->error() == QNetworkReply::NoError) {
+					const QByteArray bytes = r->readAll();
+					const auto doc = QJsonDocument::fromJson(bytes);
+					if (isFirst && parseTitleFromHeader && doc.isObject()) {
+						const auto root = doc.object();
+						const auto h1 = root[QStringLiteral("header")].toObject()
+							[QStringLiteral("musicDetailHeaderRenderer")].toObject()
+							[QStringLiteral("title")].toObject()[QStringLiteral("runs")].toArray();
+						if (!h1.isEmpty()) *resolvedTitle = h1.first().toObject()[QStringLiteral("text")].toString(*resolvedTitle);
+						const auto h2 = root[QStringLiteral("contents")].toObject()
+							[QStringLiteral("twoColumnBrowseResultsRenderer")].toObject()
+							[QStringLiteral("tabs")].toArray();
+						if (*resolvedTitle == defaultTitle && !h2.isEmpty()) {
+							const auto hdr = h2.first().toObject()[QStringLiteral("tabRenderer")].toObject()
+								[QStringLiteral("content")].toObject()[QStringLiteral("sectionListRenderer")].toObject()
+								[QStringLiteral("contents")].toArray();
+							if (!hdr.isEmpty()) {
+								const auto r2 = hdr.first().toObject()[QStringLiteral("musicResponsiveHeaderRenderer")].toObject()
+									[QStringLiteral("title")].toObject()[QStringLiteral("runs")].toArray();
+								if (!r2.isEmpty()) *resolvedTitle = r2.first().toObject()[QStringLiteral("text")].toString(*resolvedTitle);
+							}
+						}
+					}
+					QStringList localDummy;
+					QStringList &discTarget = discoveredOut ? *discoveredOut : localDummy;
+					if (discoveredOut && defaultTitle.isEmpty()) {
+						SyncResult tmp;
+						ParseYoutubeBrowseJson(bytes, QString(), false, discTarget, tmp);
+					} else {
+						ParseYoutubeBrowseJson(bytes, *resolvedTitle, isLikes, discTarget, *res);
+					}
+					if (!doc.isNull()) {
+						nextTok = ExtractYoutubeContinuationToken(doc.isObject() ? QJsonValue(doc.object()) : QJsonValue(doc.array()));
+					}
+				}
+				if (!nextTok.isEmpty() && !seenTokens->contains(nextTok) && *page < maxPages && *nextStep) {
+					seenTokens->insert(nextTok);
+					(*nextStep)(nextTok);
+				} else {
+					auto keep = std::move(*nextStep);
+					if (onFinished) onFinished();
+				}
+			});
+		};
+		(*nextStep)(QString());
+	};
+
+	auto fetchPlaylistsStage = [=]() {
+		auto discovered = std::make_shared<QStringList>();
+		fetchYtBrowseAll(QStringLiteral("FEmusic_liked_playlists"), QString(), false, false, discovered, 10, [=] {
+			if (discovered->size() > 50) *discovered = discovered->mid(0, 50);
 			if (discovered->isEmpty()) {
 				res->ok = (res->totalTracks() > 0);
 				if (!res->ok) {
@@ -616,34 +778,7 @@ void SyncYoutubeInternal(
 					return;
 				}
 				const QString bid = (*discovered)[(*idx)++];
-				auto *r = makeYtBrowsePost(bid);
-				QObject::connect(r, &QNetworkReply::finished, net, [=] {
-					r->deleteLater();
-					if (r->error() == QNetworkReply::NoError) {
-						const QByteArray bytes = r->readAll();
-						// Try to read playlist title from header
-						QString plTitle = QStringLiteral("YT Music Плейлист");
-						const auto root = QJsonDocument::fromJson(bytes).object();
-						const auto h1 = root[QStringLiteral("header")].toObject()
-							[QStringLiteral("musicDetailHeaderRenderer")].toObject()
-							[QStringLiteral("title")].toObject()[QStringLiteral("runs")].toArray();
-						if (!h1.isEmpty()) plTitle = h1.first().toObject()[QStringLiteral("text")].toString(plTitle);
-						const auto h2 = root[QStringLiteral("contents")].toObject()
-							[QStringLiteral("twoColumnBrowseResultsRenderer")].toObject()
-							[QStringLiteral("tabs")].toArray();
-						if (plTitle == QStringLiteral("YT Music Плейлист") && !h2.isEmpty()) {
-							const auto hdr = h2.first().toObject()[QStringLiteral("tabRenderer")].toObject()
-								[QStringLiteral("content")].toObject()[QStringLiteral("sectionListRenderer")].toObject()
-								[QStringLiteral("contents")].toArray();
-							if (!hdr.isEmpty()) {
-								const auto r2 = hdr.first().toObject()[QStringLiteral("musicResponsiveHeaderRenderer")].toObject()
-									[QStringLiteral("title")].toObject()[QStringLiteral("runs")].toArray();
-								if (!r2.isEmpty()) plTitle = r2.first().toObject()[QStringLiteral("text")].toString(plTitle);
-							}
-						}
-						QStringList dummy;
-						ParseYoutubeBrowseJson(bytes, plTitle, false, dummy, *res);
-					}
+				fetchYtBrowseAll(bid, QStringLiteral("YT Music Плейлист"), false, true, nullptr, 30, [=] {
 					if (*step) (*step)();
 				});
 			};
@@ -651,28 +786,34 @@ void SyncYoutubeInternal(
 		});
 	};
 
-	// 1. Fetch Liked Music (VLLM first, then fallback to FEmusic_liked_videos)
-	auto *likesRep = makeYtBrowsePost(QStringLiteral("VLLM"));
-	QObject::connect(likesRep, &QNetworkReply::finished, net, [=] {
-		likesRep->deleteLater();
-		QStringList ignored;
-		if (likesRep->error() == QNetworkReply::NoError) {
-			ParseYoutubeBrowseJson(likesRep->readAll(), QStringLiteral("♥ YouTube Music · Понравившиеся"), true, ignored, *res);
-		}
+	// 1. Fetch ALL Liked Music with full continuation pagination (VLLM, fallback FEmusic_liked_videos)
+	fetchYtBrowseAll(QStringLiteral("VLLM"), QStringLiteral("♥ YouTube Music · Понравившиеся"), true, false, nullptr, 30, [=] {
 		if (res->totalTracks() == 0) {
-			auto *fbRep = makeYtBrowsePost(QStringLiteral("FEmusic_liked_videos"));
-			QObject::connect(fbRep, &QNetworkReply::finished, net, [=] {
-				fbRep->deleteLater();
-				QStringList ignored2;
-				if (fbRep->error() == QNetworkReply::NoError) {
-					ParseYoutubeBrowseJson(fbRep->readAll(), QStringLiteral("♥ YouTube Music · Понравившиеся"), true, ignored2, *res);
-				}
-				fetchPlaylistsStage();
-			});
+			fetchYtBrowseAll(QStringLiteral("FEmusic_liked_videos"), QStringLiteral("♥ YouTube Music · Понравившиеся"), true, false, nullptr, 30, fetchPlaylistsStage);
 		} else {
 			fetchPlaylistsStage();
 		}
 	});
+}
+
+void ExtractVkAlPagination(const QJsonValue &val, bool &hasMore, int &nextOffset, int depth = 0) {
+	if (depth > 10) return;
+	if (val.isArray()) {
+		for (const auto &v : val.toArray()) ExtractVkAlPagination(v, hasMore, nextOffset, depth + 1);
+		return;
+	}
+	if (!val.isObject()) return;
+	const auto o = val.toObject();
+	if (o.contains(QStringLiteral("hasMore")) && o[QStringLiteral("hasMore")].toBool()) {
+		hasMore = true;
+	}
+	if (o.contains(QStringLiteral("nextOffset"))) {
+		const int off = o[QStringLiteral("nextOffset")].toInt(-1);
+		if (off > nextOffset) nextOffset = off;
+	}
+	for (auto it = o.begin(); it != o.end(); ++it) {
+		ExtractVkAlPagination(it.value(), hasMore, nextOffset, depth + 1);
+	}
 }
 
 void SyncVkInternal(
@@ -719,9 +860,73 @@ void SyncVkInternal(
 			res->accountName = QStringLiteral("id%1").arg(ownerId);
 		}
 
-		// Also try desktop al_audio.php load_section for the full library (often returns ALL tracks beyond mobile page 1!)
+		// Paginated desktop al_audio.php load_section fetcher (fetches ALL pages by offset!).
+		auto fetchVkAlSection = [=](
+				const QString &secOwnerId,
+				const QString &playlistId,
+				const QString &accessHash,
+				const QString &colId,
+				const QString &colName,
+				bool isLikes,
+				int maxPages,
+				std::function<void(int)> onSectionDone) {
+			auto offset = std::make_shared<int>(0);
+			auto page = std::make_shared<int>(0);
+			auto addedTotal = std::make_shared<int>(0);
+			auto step = std::make_shared<std::function<void()>>();
+			*step = [=] {
+				if (*page >= maxPages) {
+					auto keep = std::move(*step);
+					if (onSectionDone) onSectionDone(*addedTotal);
+					return;
+				}
+				(*page)++;
+				QNetworkRequest alReq = MakeAuthedRequest(
+					QUrl(QStringLiteral("https://%1/al_audio.php?act=load_section").arg(finalHost)),
+					cookieHeader,
+					kDesktopUserAgent);
+				alReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
+				alReq.setRawHeader("X-Requested-With", "XMLHttpRequest");
+				alReq.setRawHeader("Origin", QStringLiteral("https://%1").arg(finalHost).toUtf8());
+				alReq.setRawHeader("Referer", QStringLiteral("https://%1/audios%2").arg(finalHost, ownerId).toUtf8());
+				const QByteArray postData = QStringLiteral("access_hash=%1&al=1&claim=0&is_loading_all=1&offset=%2&owner_id=%3&playlist_id=%4&type=playlist")
+					.arg(accessHash).arg(*offset).arg(secOwnerId, playlistId).toUtf8();
+				auto *alRep = net->post(alReq, postData);
+				QObject::connect(alRep, &QNetworkReply::finished, net, [=] {
+					alRep->deleteLater();
+					bool hasMore = false;
+					int nextOff = -1;
+					int addedThisPage = 0;
+					if (alRep->error() == QNetworkReply::NoError) {
+						QByteArray raw = alRep->readAll();
+						if (raw.startsWith("<!--")) raw = raw.mid(4);
+						const auto doc = QJsonDocument::fromJson(raw);
+						if (!doc.isNull()) {
+							const QJsonValue rootVal = doc.isObject() ? QJsonValue(doc.object()) : QJsonValue(doc.array());
+							ExtractVkAlPagination(rootVal, hasMore, nextOff);
+							auto &col = EnsureCollection(*res, colId, colName, isLikes, TrackSource::VkMusic);
+							const int before = int(col.tracks.size());
+							QSet<QString> seen;
+							for (const auto &t : col.tracks) seen.insert(DedupKey(t.artist, t.title));
+							WalkVkJsonValue(rootVal, col, seen, *res, 0);
+							addedThisPage = int(col.tracks.size()) - before;
+							*addedTotal += addedThisPage;
+						}
+					}
+					if (hasMore && nextOff > *offset && addedThisPage > 0 && *page < maxPages && *step) {
+						*offset = nextOff;
+						(*step)();
+					} else {
+						auto keep = std::move(*step);
+						if (onSectionDone) onSectionDone(*addedTotal);
+					}
+				});
+			};
+			(*step)();
+		};
+
 		auto finishWithPlaylists = [=] {
-			if (discoveredPlaylists->size() > 10) *discoveredPlaylists = discoveredPlaylists->mid(0, 10);
+			if (discoveredPlaylists->size() > 60) *discoveredPlaylists = discoveredPlaylists->mid(0, 60);
 			if (discoveredPlaylists->isEmpty()) {
 				res->ok = (res->totalTracks() > 0);
 				if (!res->ok) {
@@ -744,63 +949,444 @@ void SyncVkInternal(
 				const QUrl plUrl = plPath.startsWith(QStringLiteral("http"))
 					? QUrl(plPath)
 					: QUrl(QStringLiteral("https://m.") + finalHost + plPath);
+				// Fetch mobile page for playlist title + page 1, then paginate remaining tracks via al_audio.php!
 				auto *pr = net->get(MakeAuthedRequest(plUrl, cookieHeader, kMobileUserAgent));
 				QObject::connect(pr, &QNetworkReply::finished, net, [=] {
 					pr->deleteLater();
+					QString plTitle = QStringLiteral("VK Плейлист");
+					const QString colId = QStringLiteral("vk_pl_") + QString::fromLatin1(
+						QCryptographicHash::hash(plPath.toUtf8(), QCryptographicHash::Sha1).toHex().left(10));
 					if (pr->error() == QNetworkReply::NoError) {
 						const QString pHtml = QString::fromUtf8(pr->readAll());
-						QString plTitle = QStringLiteral("VK Плейлист");
 						const auto tm = QRegularExpression(QStringLiteral("<title>([^<]+)</title>")).match(pHtml);
 						if (tm.hasMatch()) {
 							plTitle = UnescapeHtmlEntities(tm.captured(1).split(QLatin1Char('|')).first().trimmed());
 						}
+						if (plTitle.isEmpty()) plTitle = QStringLiteral("VK Плейлист");
 						SyncResult sub;
 						QStringList subLinks;
 						QString subOwner;
 						ParseVkMobileHtml(pHtml, subLinks, subOwner, sub);
 						if (!sub.collections.empty() && !sub.collections.front().tracks.empty()) {
-							auto col = std::move(sub.collections.front());
-							col.id = QStringLiteral("vk_pl_") + QString::fromLatin1(
-								QCryptographicHash::hash(plPath.toUtf8(), QCryptographicHash::Sha1).toHex().left(10));
-							col.name = plTitle.isEmpty() ? QStringLiteral("VK Плейлист") : plTitle;
-							col.isLikes = false;
-							res->collections.push_back(std::move(col));
+							auto &dst = EnsureCollection(*res, colId, plTitle, false, TrackSource::VkMusic);
+							QSet<QString> seen;
+							for (const auto &t : dst.tracks) seen.insert(DedupKey(t.artist, t.title));
+							for (auto &t : sub.collections.front().tracks) AppendUniqueTrack(dst, seen, std::move(t));
 						}
 					}
-					if (*step) (*step)();
+					const auto pm = QRegularExpression(QStringLiteral("/music/playlist/(-?\\d+)_(\\d+)(?:_([a-zA-Z0-9]+))?")).match(plPath);
+					if (pm.hasMatch()) {
+						fetchVkAlSection(pm.captured(1), pm.captured(2), pm.captured(3), colId, plTitle, false, 30, [=](int) {
+							if (*step) (*step)();
+						});
+					} else {
+						if (*step) (*step)();
+					}
 				});
 			};
 			(*step)();
 		};
 
 		if (!ownerId.isEmpty()) {
-			QNetworkRequest alReq = MakeAuthedRequest(
-				QUrl(QStringLiteral("https://%1/al_audio.php?act=load_section").arg(finalHost)),
-				cookieHeader,
-				kDesktopUserAgent);
-			alReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
-			alReq.setRawHeader("X-Requested-With", "XMLHttpRequest");
-			alReq.setRawHeader("Origin", QStringLiteral("https://%1").arg(finalHost).toUtf8());
-			alReq.setRawHeader("Referer", QStringLiteral("https://%1/audios%2").arg(finalHost, ownerId).toUtf8());
-			const QByteArray postData = QStringLiteral("access_hash=&al=1&claim=0&is_loading_all=1&offset=0&owner_id=%1&playlist_id=-1&type=playlist")
-				.arg(ownerId).toUtf8();
-			auto *alRep = net->post(alReq, postData);
-			QObject::connect(alRep, &QNetworkReply::finished, net, [=] {
-				alRep->deleteLater();
-				if (alRep->error() == QNetworkReply::NoError) {
-					QByteArray raw = alRep->readAll();
-					if (raw.startsWith("<!--")) raw = raw.mid(4);
-					const auto doc = QJsonDocument::fromJson(raw);
-					if (!doc.isNull()) {
-						ParseVkAudioJson(doc.isObject() ? QJsonValue(doc.object()) : QJsonValue(doc.array()), *res);
-					}
-				}
+			fetchVkAlSection(ownerId, QStringLiteral("-1"), QString(), QStringLiteral("vk_my_music"), QStringLiteral("♥ VK · Моя музыка"), true, 50, [=](int) {
 				finishWithPlaylists();
 			});
 		} else {
 			finishWithPlaylists();
 		}
 	});
+}
+
+[[nodiscard]] MusicTrack ParseSoundCloudTrackObject(const QJsonObject &to) {
+	MusicTrack mt;
+	const QString title = to[QStringLiteral("title")].toString().trimmed();
+	if (title.isEmpty()) return mt;
+	const auto user = to[QStringLiteral("user")].toObject();
+	mt.id = QString::number(to[QStringLiteral("id")].toVariant().toLongLong());
+	mt.providerTrackId = mt.id;
+	mt.title = title;
+	mt.artist = user[QStringLiteral("username")].toString(QStringLiteral("SoundCloud")).trimmed();
+	mt.durationSec = int(to[QStringLiteral("duration")].toVariant().toLongLong() / 1000);
+	QString art = to[QStringLiteral("artwork_url")].toString();
+	if (art.isEmpty()) art = user[QStringLiteral("avatar_url")].toString();
+	if (!art.isEmpty()) art.replace(QStringLiteral("-large."), QStringLiteral("-t500x500."));
+	mt.coverUrl = art;
+	mt.externalUrl = to[QStringLiteral("permalink_url")].toString();
+	mt.source = TrackSource::SoundCloud;
+	return mt;
+}
+
+[[nodiscard]] QUrl AppendSoundCloudClientId(const QString &rawUrl, const QString &clientId) {
+	QUrl u(rawUrl);
+	if (clientId.isEmpty()) return u;
+	QUrlQuery q(u);
+	if (!q.hasQueryItem(QStringLiteral("client_id"))) {
+		q.addQueryItem(QStringLiteral("client_id"), clientId);
+		u.setQuery(q);
+	}
+	return u;
+}
+
+[[nodiscard]] QString ExtractSoundCloudUidFromCookies(const QString &cookieHeader) {
+	// 1. Decode JWT payload from oauth_token (sub: "soundcloud:users:<uid>") — works even if JWT expired!
+	const QString oauth = QUrl::fromPercentEncoding(
+		ExtractCookieFromHeader(cookieHeader, QStringLiteral("oauth_token")).toUtf8()).trimmed();
+	const QStringList parts = oauth.split(QLatin1Char('.'));
+	if (parts.size() >= 2) {
+		const QByteArray payloadBytes = QByteArray::fromBase64(
+			parts[1].toUtf8(),
+			QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+		const auto payloadObj = QJsonDocument::fromJson(payloadBytes).object();
+		const QString sub = payloadObj[QStringLiteral("sub")].toString();
+		const auto m = QRegularExpression(QStringLiteral("(\\d{5,})")).match(sub);
+		if (m.hasMatch()) return m.captured(1);
+	}
+	// 2. Fallback to sc_tracking_user_id cookie ("%22soundcloud:users:<uid>%22")
+	const QString tracking = QUrl::fromPercentEncoding(
+		ExtractCookieFromHeader(cookieHeader, QStringLiteral("sc_tracking_user_id")).toUtf8());
+	const auto m2 = QRegularExpression(QStringLiteral("(\\d{5,})")).match(tracking);
+	if (m2.hasMatch()) return m2.captured(1);
+	return QString();
+}
+
+void SyncSoundCloudByUserIdInternal(
+		QNetworkAccessManager *net,
+		const QString &uid,
+		const QString &uname,
+		const QString &clientId,
+		const QString &oauthToken,
+		const QString &cookieHeader,
+		std::shared_ptr<SyncResult> res,
+		std::function<void(SyncResult)> onDone) {
+	res->accountName = uname;
+
+	auto makeScReq = [=](const QUrl &u) {
+		QNetworkRequest req(u);
+		req.setTransferTimeout(15000);
+		req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+		req.setRawHeader("User-Agent", kDesktopUserAgent);
+		req.setRawHeader("Accept", "application/json, text/plain, */*");
+		req.setRawHeader("Origin", "https://soundcloud.com");
+		req.setRawHeader("Referer", "https://soundcloud.com/");
+		if (!oauthToken.isEmpty()) {
+			req.setRawHeader("Authorization", ("OAuth " + oauthToken).toUtf8());
+			if (!cookieHeader.isEmpty()) {
+				req.setRawHeader("Cookie", cookieHeader.toUtf8());
+			}
+		}
+		return req;
+	};
+
+	struct ScPlaylistDraft {
+		QString id;
+		QString title;
+		bool isLikedPlaylist = false;
+		bool needsExpand = false;
+		QStringList trackIds;
+	};
+
+	auto trackCache = std::make_shared<QHash<QString, MusicTrack>>();
+	auto drafts = std::make_shared<QVector<ScPlaylistDraft>>();
+	auto seenDraftIds = std::make_shared<QSet<QString>>();
+
+	auto recordPlaylistObj = [=](const QJsonObject &po, bool isLikedPl) {
+		const QString pid = QString::number(po[QStringLiteral("id")].toVariant().toLongLong());
+		if (pid.isEmpty() || pid == QStringLiteral("0") || seenDraftIds->contains(pid)) return;
+		seenDraftIds->insert(pid);
+		ScPlaylistDraft d;
+		d.id = pid;
+		d.title = po[QStringLiteral("title")].toString(QStringLiteral("SC Playlist")).trimmed();
+		if (d.title.isEmpty()) d.title = QStringLiteral("SC Playlist");
+		d.isLikedPlaylist = isLikedPl;
+		const auto tracksArr = po[QStringLiteral("tracks")].toArray();
+		const int expectedCount = po[QStringLiteral("track_count")].toInt(0);
+		if (tracksArr.isEmpty() && expectedCount > 0) {
+			d.needsExpand = true;
+		} else {
+			for (const auto &tv : tracksArr) {
+				const auto to = tv.toObject();
+				const QString tid = QString::number(to[QStringLiteral("id")].toVariant().toLongLong());
+				if (tid.isEmpty() || tid == QStringLiteral("0")) continue;
+				d.trackIds << tid;
+				if (!to[QStringLiteral("title")].toString().trimmed().isEmpty()) {
+					auto mt = ParseSoundCloudTrackObject(to);
+					if (!mt.id.isEmpty()) trackCache->insert(mt.id, std::move(mt));
+				}
+			}
+		}
+		drafts->push_back(std::move(d));
+	};
+
+	// Stage 6: Assemble all playlists in exact track order & complete sync.
+	auto finishAll = [=]() {
+		for (const auto &d : *drafts) {
+			SyncedCollection col;
+			col.id = QStringLiteral("sc_pl_") + d.id;
+			col.name = (d.isLikedPlaylist ? QStringLiteral("SC ♥ · ") : QStringLiteral("SC · ")) + d.title;
+			col.isLikes = false;
+			col.source = TrackSource::SoundCloud;
+			QSet<QString> seen;
+			for (const QString &tid : d.trackIds) {
+				const auto it = trackCache->constFind(tid);
+				if (it != trackCache->constEnd()) {
+					AppendUniqueTrack(col, seen, it.value());
+				}
+			}
+			if (!col.tracks.empty()) {
+				res->collections.push_back(std::move(col));
+			}
+		}
+		res->ok = (res->totalTracks() > 0);
+		if (!res->ok) {
+			res->error = QStringLiteral("В профиле SoundCloud не найдено открытых лайков или плейлистов.");
+		}
+		onDone(std::move(*res));
+	};
+
+	// Stage 5: Deduplicated parallel batch hydration of ALL stub track IDs (4 concurrent × 50 IDs).
+	auto hydrateAllStubTracks = [=]() {
+		QStringList missing;
+		QSet<QString> missingSet;
+		for (const auto &d : *drafts) {
+			for (const QString &tid : d.trackIds) {
+				if (!trackCache->contains(tid) && !missingSet.contains(tid)) {
+					missingSet.insert(tid);
+					missing << tid;
+				}
+			}
+		}
+		if (missing.isEmpty()) {
+			finishAll();
+			return;
+		}
+		auto chunks = std::make_shared<QVector<QStringList>>();
+		for (int i = 0; i < missing.size(); i += 50) {
+			chunks->push_back(missing.mid(i, 50));
+		}
+		auto nextIdx = std::make_shared<int>(0);
+		auto inFlight = std::make_shared<int>(0);
+		auto doneFlag = std::make_shared<bool>(false);
+		auto pump = std::make_shared<std::function<void()>>();
+		*pump = [=] {
+			if (*doneFlag) return;
+			while (*inFlight < 4 && *nextIdx < chunks->size()) {
+				const QStringList batch = (*chunks)[(*nextIdx)++];
+				(*inFlight)++;
+				QUrl u(QStringLiteral("https://api-v2.soundcloud.com/tracks"));
+				QUrlQuery q;
+				q.addQueryItem(QStringLiteral("ids"), batch.join(QLatin1Char(',')));
+				if (!clientId.isEmpty()) q.addQueryItem(QStringLiteral("client_id"), clientId);
+				u.setQuery(q);
+				auto *r = net->get(makeScReq(u));
+				QObject::connect(r, &QNetworkReply::finished, net, [=] {
+					r->deleteLater();
+					(*inFlight)--;
+					if (r->error() == QNetworkReply::NoError) {
+						const auto arr = QJsonDocument::fromJson(r->readAll()).array();
+						for (const auto &v : arr) {
+							auto mt = ParseSoundCloudTrackObject(v.toObject());
+							if (!mt.id.isEmpty()) trackCache->insert(mt.id, std::move(mt));
+						}
+					}
+					if (*nextIdx >= chunks->size() && *inFlight == 0) {
+						*doneFlag = true;
+						auto keep = std::move(*pump);
+						finishAll();
+					} else if (*pump) {
+						(*pump)();
+					}
+				});
+			}
+		};
+		(*pump)();
+	};
+
+	// Stage 4: Expand liked playlists whose embedded tracks array was empty (concurrency = 4).
+	auto expandEmptyPlaylists = [=]() {
+		auto toExpand = std::make_shared<QVector<int>>();
+		for (int i = 0; i < drafts->size(); ++i) {
+			if ((*drafts)[i].needsExpand) toExpand->push_back(i);
+		}
+		if (toExpand->isEmpty()) {
+			hydrateAllStubTracks();
+			return;
+		}
+		auto nextIdx = std::make_shared<int>(0);
+		auto inFlight = std::make_shared<int>(0);
+		auto doneFlag = std::make_shared<bool>(false);
+		auto pump = std::make_shared<std::function<void()>>();
+		*pump = [=] {
+			if (*doneFlag) return;
+			while (*inFlight < 4 && *nextIdx < toExpand->size()) {
+				const int draftIdx = (*toExpand)[(*nextIdx)++];
+				(*inFlight)++;
+				const QString pid = (*drafts)[draftIdx].id;
+				QUrl u(QStringLiteral("https://api-v2.soundcloud.com/playlists/%1").arg(pid));
+				if (!clientId.isEmpty()) {
+					QUrlQuery q;
+					q.addQueryItem(QStringLiteral("client_id"), clientId);
+					u.setQuery(q);
+				}
+				auto *r = net->get(makeScReq(u));
+				QObject::connect(r, &QNetworkReply::finished, net, [=] {
+					r->deleteLater();
+					(*inFlight)--;
+					if (r->error() == QNetworkReply::NoError) {
+						const auto po = QJsonDocument::fromJson(r->readAll()).object();
+						auto &d = (*drafts)[draftIdx];
+						d.needsExpand = false;
+						for (const auto &tv : po[QStringLiteral("tracks")].toArray()) {
+							const auto to = tv.toObject();
+							const QString tid = QString::number(to[QStringLiteral("id")].toVariant().toLongLong());
+							if (tid.isEmpty() || tid == QStringLiteral("0")) continue;
+							d.trackIds << tid;
+							if (!to[QStringLiteral("title")].toString().trimmed().isEmpty()) {
+								auto mt = ParseSoundCloudTrackObject(to);
+								if (!mt.id.isEmpty()) trackCache->insert(mt.id, std::move(mt));
+							}
+						}
+					}
+					if (*nextIdx >= toExpand->size() && *inFlight == 0) {
+						*doneFlag = true;
+						auto keep = std::move(*pump);
+						hydrateAllStubTracks();
+					} else if (*pump) {
+						(*pump)();
+					}
+				});
+			}
+		};
+		(*pump)();
+	};
+
+	// Stage 3: Paginate liked playlists (/users/<uid>/playlist_likes).
+	auto fetchLikedPlaylists = [=]() {
+		QUrl firstUrl(QStringLiteral("https://api-v2.soundcloud.com/users/%1/playlist_likes").arg(uid));
+		QUrlQuery pq;
+		pq.addQueryItem(QStringLiteral("limit"), QStringLiteral("50"));
+		if (!clientId.isEmpty()) pq.addQueryItem(QStringLiteral("client_id"), clientId);
+		firstUrl.setQuery(pq);
+
+		auto page = std::make_shared<int>(0);
+		auto step = std::make_shared<std::function<void(QUrl)>>();
+		*step = [=](QUrl url) {
+			if (*page >= 10) {
+				auto keep = std::move(*step);
+				expandEmptyPlaylists();
+				return;
+			}
+			(*page)++;
+			auto *r = net->get(makeScReq(url));
+			QObject::connect(r, &QNetworkReply::finished, net, [=] {
+				r->deleteLater();
+				QString nextHref;
+				if (r->error() == QNetworkReply::NoError) {
+					const auto root = QJsonDocument::fromJson(r->readAll()).object();
+					for (const auto &pv : root[QStringLiteral("collection")].toArray()) {
+						const auto po = pv.toObject()[QStringLiteral("playlist")].toObject();
+						if (!po.isEmpty()) recordPlaylistObj(po, true);
+					}
+					nextHref = root[QStringLiteral("next_href")].toString().trimmed();
+				}
+				if (!nextHref.isEmpty() && *page < 10 && *step) {
+					(*step)(AppendSoundCloudClientId(nextHref, clientId));
+				} else {
+					auto keep = std::move(*step);
+					expandEmptyPlaylists();
+				}
+			});
+		};
+		(*step)(firstUrl);
+	};
+
+	// Stage 2: Paginate owned playlists (/users/<uid>/playlists).
+	auto fetchOwnedPlaylists = [=]() {
+		QUrl firstUrl(QStringLiteral("https://api-v2.soundcloud.com/users/%1/playlists").arg(uid));
+		QUrlQuery pq;
+		pq.addQueryItem(QStringLiteral("limit"), QStringLiteral("50"));
+		if (!clientId.isEmpty()) pq.addQueryItem(QStringLiteral("client_id"), clientId);
+		firstUrl.setQuery(pq);
+
+		auto page = std::make_shared<int>(0);
+		auto step = std::make_shared<std::function<void(QUrl)>>();
+		*step = [=](QUrl url) {
+			if (*page >= 10) {
+				auto keep = std::move(*step);
+				fetchLikedPlaylists();
+				return;
+			}
+			(*page)++;
+			auto *r = net->get(makeScReq(url));
+			QObject::connect(r, &QNetworkReply::finished, net, [=] {
+				r->deleteLater();
+				QString nextHref;
+				if (r->error() == QNetworkReply::NoError) {
+					const auto root = QJsonDocument::fromJson(r->readAll()).object();
+					for (const auto &pv : root[QStringLiteral("collection")].toArray()) {
+						recordPlaylistObj(pv.toObject(), false);
+					}
+					nextHref = root[QStringLiteral("next_href")].toString().trimmed();
+				}
+				if (!nextHref.isEmpty() && *page < 10 && *step) {
+					(*step)(AppendSoundCloudClientId(nextHref, clientId));
+				} else {
+					auto keep = std::move(*step);
+					fetchLikedPlaylists();
+				}
+			});
+		};
+		(*step)(firstUrl);
+	};
+
+	// Stage 1: Paginate ALL track_likes via next_href (up to 100 pages = 20,000 tracks!).
+	QUrl firstLikesUrl(QStringLiteral("https://api-v2.soundcloud.com/users/%1/track_likes").arg(uid));
+	QUrlQuery lq;
+	lq.addQueryItem(QStringLiteral("limit"), QStringLiteral("200"));
+	if (!clientId.isEmpty()) lq.addQueryItem(QStringLiteral("client_id"), clientId);
+	firstLikesUrl.setQuery(lq);
+
+	auto likesPage = std::make_shared<int>(0);
+	auto likesStep = std::make_shared<std::function<void(QUrl)>>();
+	*likesStep = [=](QUrl url) {
+		if (*likesPage >= 100) {
+			auto keep = std::move(*likesStep);
+			fetchOwnedPlaylists();
+			return;
+		}
+		(*likesPage)++;
+		auto *lkRep = net->get(makeScReq(url));
+		QObject::connect(lkRep, &QNetworkReply::finished, net, [=] {
+			lkRep->deleteLater();
+			QString nextHref;
+			if (lkRep->error() == QNetworkReply::NoError) {
+				const QByteArray bytes = lkRep->readAll();
+				const auto root = QJsonDocument::fromJson(bytes).object();
+				const auto arr = root[QStringLiteral("collection")].toArray();
+				if (!arr.isEmpty()) {
+					auto &col = EnsureCollection(*res, QStringLiteral("sc_likes"), QStringLiteral("♥ SoundCloud · ") + uname, true, TrackSource::SoundCloud);
+					QSet<QString> seen;
+					for (const auto &t : col.tracks) seen.insert(DedupKey(t.artist, t.title));
+					for (const auto &v : arr) {
+						const auto raw = v.toObject();
+						const auto to = raw[QStringLiteral("track")].isObject() ? raw[QStringLiteral("track")].toObject() : raw;
+						auto mt = ParseSoundCloudTrackObject(to);
+						if (!mt.id.isEmpty()) {
+							trackCache->insert(mt.id, mt);
+							AppendUniqueTrack(col, seen, std::move(mt));
+						}
+					}
+				}
+				nextHref = root[QStringLiteral("next_href")].toString().trimmed();
+			}
+			if (!nextHref.isEmpty() && *likesPage < 100 && *likesStep) {
+				(*likesStep)(AppendSoundCloudClientId(nextHref, clientId));
+			} else {
+				auto keep = std::move(*likesStep);
+				fetchOwnedPlaylists();
+			}
+		});
+	};
+	(*likesStep)(firstLikesUrl);
 }
 
 void SyncSoundCloudInternal(
@@ -812,81 +1398,69 @@ void SyncSoundCloudInternal(
 	res->platformId = QStringLiteral("soundcloud");
 	res->cookieHeader = cookieHeader;
 
-	const QString oauth = ExtractCookieFromHeader(cookieHeader, QStringLiteral("oauth_token"));
-	if (oauth.isEmpty()) {
-		res->error = QStringLiteral("В куках не найден oauth_token SoundCloud (войди на soundcloud.com в браузере).");
-		onDone(std::move(*res));
-		return;
-	}
-	auto makeScReq = [&](const QUrl &u) {
-		QNetworkRequest req = MakeAuthedRequest(u, cookieHeader);
-		req.setRawHeader("Authorization", ("OAuth " + oauth).toUtf8());
-		req.setRawHeader("Origin", "https://soundcloud.com");
-		req.setRawHeader("Referer", "https://soundcloud.com/");
-		return req;
+	const QString rawOauth = ExtractCookieFromHeader(cookieHeader, QStringLiteral("oauth_token"));
+	const QString oauth = QUrl::fromPercentEncoding(rawOauth.toUtf8()).trimmed();
+	const QString cookieUid = ExtractSoundCloudUidFromCookies(cookieHeader);
+
+	auto fallbackPublicByUid = [=](const QString &fallbackErr) {
+		if (cookieUid.isEmpty() || clientId.isEmpty()) {
+			res->error = fallbackErr;
+			onDone(std::move(*res));
+			return;
+		}
+		// Short-lived JWT oauth_token expired in browser cookies, but we have the user's exact UID:
+		// fetch full public likes + owned playlists + liked playlists + stub track hydration via client_id!
+		QUrl userUrl(QStringLiteral("https://api-v2.soundcloud.com/users/%1").arg(cookieUid));
+		QUrlQuery uq;
+		uq.addQueryItem(QStringLiteral("client_id"), clientId);
+		userUrl.setQuery(uq);
+		QNetworkRequest uReq(userUrl);
+		uReq.setTransferTimeout(12000);
+		uReq.setRawHeader("User-Agent", kDesktopUserAgent);
+		uReq.setRawHeader("Origin", "https://soundcloud.com");
+		uReq.setRawHeader("Referer", "https://soundcloud.com/");
+		auto *uRep = net->get(uReq);
+		QObject::connect(uRep, &QNetworkReply::finished, net, [=] {
+			uRep->deleteLater();
+			if (uRep->error() != QNetworkReply::NoError) {
+				res->error = fallbackErr;
+				onDone(std::move(*res));
+				return;
+			}
+			const auto uObj = QJsonDocument::fromJson(uRep->readAll()).object();
+			const QString uname = uObj[QStringLiteral("username")].toString(QStringLiteral("SoundCloud"));
+			SyncSoundCloudByUserIdInternal(net, cookieUid, uname, clientId, QString(), QString(), res, onDone);
+		});
 	};
 
-	QUrl meUrl(QStringLiteral("https://api-v2.soundcloud.com/me"));
-	if (!clientId.isEmpty()) {
-		QUrlQuery q;
-		q.addQueryItem(QStringLiteral("client_id"), clientId);
-		meUrl.setQuery(q);
+	if (oauth.isEmpty()) {
+		fallbackPublicByUid(QStringLiteral("В куках не найден oauth_token SoundCloud (войди на soundcloud.com в браузере)."));
+		return;
 	}
-	auto *meRep = net->get(makeScReq(meUrl));
+
+	QNetworkRequest meReq = MakeAuthedRequest(
+		AppendSoundCloudClientId(QStringLiteral("https://api-v2.soundcloud.com/me"), clientId),
+		cookieHeader);
+	meReq.setRawHeader("Authorization", ("OAuth " + oauth).toUtf8());
+	meReq.setRawHeader("Origin", "https://soundcloud.com");
+	meReq.setRawHeader("Referer", "https://soundcloud.com/");
+
+	auto *meRep = net->get(meReq);
 	QObject::connect(meRep, &QNetworkReply::finished, net, [=] {
 		meRep->deleteLater();
 		if (meRep->error() != QNetworkReply::NoError) {
-			res->error = QStringLiteral("SoundCloud отклонил сессию (HTTP %1).")
-				.arg(meRep->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt());
-			onDone(std::move(*res));
+			const int httpCode = meRep->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+			fallbackPublicByUid(QStringLiteral("SoundCloud отклонил сессию (HTTP %1). Обнови страницу soundcloud.com в браузере или нажми «Войти и перенести».").arg(httpCode));
 			return;
 		}
 		const auto meObj = QJsonDocument::fromJson(meRep->readAll()).object();
 		const QString uid = QString::number(meObj[QStringLiteral("id")].toVariant().toLongLong());
 		const QString uname = meObj[QStringLiteral("username")].toString(QStringLiteral("SoundCloud"));
-		res->accountName = uname;
 		if (uid.isEmpty() || uid == QStringLiteral("0")) {
-			res->error = QStringLiteral("Не удалось определить профиль SoundCloud.");
-			onDone(std::move(*res));
+			fallbackPublicByUid(QStringLiteral("Не удалось определить профиль SoundCloud."));
 			return;
 		}
-
-		QUrl lkUrl(QStringLiteral("https://api-v2.soundcloud.com/users/%1/track_likes").arg(uid));
-		QUrlQuery lq;
-		lq.addQueryItem(QStringLiteral("limit"), QStringLiteral("200"));
-		if (!clientId.isEmpty()) lq.addQueryItem(QStringLiteral("client_id"), clientId);
-		lkUrl.setQuery(lq);
-
-		auto *lkRep = net->get(makeScReq(lkUrl));
-		QObject::connect(lkRep, &QNetworkReply::finished, net, [=] {
-			lkRep->deleteLater();
-			if (lkRep->error() == QNetworkReply::NoError) {
-				ParseSoundCloudTracksJson(lkRep->readAll(), QStringLiteral("♥ SoundCloud · ") + uname, true, *res);
-			}
-			QUrl plUrl(QStringLiteral("https://api-v2.soundcloud.com/users/%1/playlists").arg(uid));
-			QUrlQuery pq;
-			pq.addQueryItem(QStringLiteral("limit"), QStringLiteral("20"));
-			if (!clientId.isEmpty()) pq.addQueryItem(QStringLiteral("client_id"), clientId);
-			plUrl.setQuery(pq);
-			auto *plRep = net->get(makeScReq(plUrl));
-			QObject::connect(plRep, &QNetworkReply::finished, net, [=] {
-				plRep->deleteLater();
-				if (plRep->error() == QNetworkReply::NoError) {
-					const auto col = QJsonDocument::fromJson(plRep->readAll()).object()[QStringLiteral("collection")].toArray();
-					for (const auto &pv : col) {
-						const auto po = pv.toObject();
-						const QString plTitle = po[QStringLiteral("title")].toString(QStringLiteral("SC Playlist"));
-						const QByteArray subBytes = QJsonDocument(QJsonObject{
-							{ QStringLiteral("collection"), po[QStringLiteral("tracks")].toArray() }
-						}).toJson(QJsonDocument::Compact);
-						ParseSoundCloudTracksJson(subBytes, QStringLiteral("SC · ") + plTitle, false, *res);
-					}
-				}
-				res->ok = (res->totalTracks() > 0);
-				if (!res->ok) res->error = QStringLiteral("В аккаунте SoundCloud не найдено лайков или плейлистов.");
-				onDone(std::move(*res));
-			});
-		});
+		SyncSoundCloudByUserIdInternal(net, uid, uname, clientId, oauth, cookieHeader, res, onDone);
 	});
 }
 
@@ -920,48 +1494,164 @@ void SyncSpotifyInternal(
 			onDone(std::move(*res));
 			return;
 		}
-		auto makeSpReq = [&](const QUrl &u) {
+		res->accountName = QStringLiteral("Spotify");
+
+		auto makeSpReq = [=](const QUrl &u) {
 			QNetworkRequest req(u);
 			req.setTransferTimeout(12000);
 			req.setRawHeader("Authorization", ("Bearer " + accessToken).toUtf8());
 			req.setRawHeader("User-Agent", kDesktopUserAgent);
 			return req;
 		};
-		auto *lkRep = net->get(makeSpReq(QUrl(QStringLiteral("https://api.spotify.com/v1/me/tracks?limit=50"))));
-		QObject::connect(lkRep, &QNetworkReply::finished, net, [=] {
-			lkRep->deleteLater();
-			if (lkRep->error() == QNetworkReply::NoError) {
-				const auto items = QJsonDocument::fromJson(lkRep->readAll()).object()[QStringLiteral("items")].toArray();
-				auto &col = EnsureCollection(*res, QStringLiteral("sp_likes"), QStringLiteral("♥ Spotify · Любимые"), true, TrackSource::Spotify);
-				QSet<QString> seen;
-				for (const auto &iv : items) {
-					const auto tr = iv.toObject()[QStringLiteral("track")].toObject();
-					const QString title = tr[QStringLiteral("name")].toString().trimmed();
-					if (title.isEmpty()) continue;
-					QStringList arts;
-					for (const auto &av : tr[QStringLiteral("artists")].toArray()) {
-						arts << av.toObject()[QStringLiteral("name")].toString();
-					}
-					MusicTrack mt;
-					mt.id = tr[QStringLiteral("id")].toString();
-					mt.providerTrackId = mt.id;
-					mt.title = title;
-					mt.artist = arts.join(QStringLiteral(", "));
-					mt.album = tr[QStringLiteral("album")].toObject()[QStringLiteral("name")].toString();
-					mt.durationSec = int(tr[QStringLiteral("duration_ms")].toVariant().toLongLong() / 1000);
-					const auto imgs = tr[QStringLiteral("album")].toObject()[QStringLiteral("images")].toArray();
-					if (!imgs.isEmpty()) mt.coverUrl = imgs.first().toObject()[QStringLiteral("url")].toString();
-					mt.source = TrackSource::Spotify;
-					AppendUniqueTrack(col, seen, std::move(mt));
+
+		auto appendSpotifyTracks = [](const QJsonArray &items, SyncedCollection &col, QSet<QString> &seen) {
+			for (const auto &iv : items) {
+				const auto tr = iv.toObject()[QStringLiteral("track")].toObject();
+				const QString title = tr[QStringLiteral("name")].toString().trimmed();
+				if (title.isEmpty()) continue;
+				QStringList arts;
+				for (const auto &av : tr[QStringLiteral("artists")].toArray()) {
+					arts << av.toObject()[QStringLiteral("name")].toString();
 				}
+				MusicTrack mt;
+				mt.id = tr[QStringLiteral("id")].toString();
+				mt.providerTrackId = mt.id;
+				mt.title = title;
+				mt.artist = arts.join(QStringLiteral(", "));
+				mt.album = tr[QStringLiteral("album")].toObject()[QStringLiteral("name")].toString();
+				mt.durationSec = int(tr[QStringLiteral("duration_ms")].toVariant().toLongLong() / 1000);
+				const auto imgs = tr[QStringLiteral("album")].toObject()[QStringLiteral("images")].toArray();
+				if (!imgs.isEmpty()) mt.coverUrl = imgs.first().toObject()[QStringLiteral("url")].toString();
+				mt.source = TrackSource::Spotify;
+				AppendUniqueTrack(col, seen, std::move(mt));
 			}
-			res->accountName = QStringLiteral("Spotify");
-			res->ok = (res->totalTracks() > 0);
-			if (!res->ok) {
-				res->error = QStringLiteral("Spotify не отдал треки по кукам — нажми «Войти и перенести» для захвата из веб-плеера.");
+		};
+
+		// Stage 2: Paginate ALL user playlists (/v1/me/playlists) and ALL tracks in each playlist!
+		auto fetchPlaylistsStage = [=]() {
+			auto pls = std::make_shared<QVector<QPair<QString, QString>>>(); // (id, name)
+			auto plPage = std::make_shared<int>(0);
+			auto plListStep = std::make_shared<std::function<void(QUrl)>>();
+			*plListStep = [=](QUrl url) {
+				if (*plPage >= 4 || pls->size() >= 100) {
+					auto keep = std::move(*plListStep);
+					if (pls->isEmpty()) {
+						res->ok = (res->totalTracks() > 0);
+						if (!res->ok) res->error = QStringLiteral("Spotify не отдал треки по кукам — нажми «Войти и перенести» для захвата из веб-плеера.");
+						onDone(std::move(*res));
+						return;
+					}
+					auto idx = std::make_shared<int>(0);
+					auto fetchOnePl = std::make_shared<std::function<void()>>();
+					*fetchOnePl = [=] {
+						if (*idx >= pls->size()) {
+							res->ok = (res->totalTracks() > 0);
+							if (!res->ok) res->error = QStringLiteral("Spotify не отдал треки по кукам — нажми «Войти и перенести» для захвата из веб-плеера.");
+							auto keep2 = std::move(*fetchOnePl);
+							onDone(std::move(*res));
+							return;
+						}
+						const auto [pid, pname] = (*pls)[(*idx)++];
+						const QString colId = QStringLiteral("sp_pl_") + pid;
+						auto trPage = std::make_shared<int>(0);
+						auto trStep = std::make_shared<std::function<void(QUrl)>>();
+						*trStep = [=](QUrl trUrl) {
+							if (*trPage >= 20) {
+								auto keep3 = std::move(*trStep);
+								if (*fetchOnePl) (*fetchOnePl)();
+								return;
+							}
+							(*trPage)++;
+							auto *trRep = net->get(makeSpReq(trUrl));
+							QObject::connect(trRep, &QNetworkReply::finished, net, [=] {
+								trRep->deleteLater();
+								QString nextUrl;
+								if (trRep->error() == QNetworkReply::NoError) {
+									const auto root = QJsonDocument::fromJson(trRep->readAll()).object();
+									const auto items = root[QStringLiteral("items")].toArray();
+									if (!items.isEmpty()) {
+										auto &col = EnsureCollection(*res, colId, QStringLiteral("Spotify · ") + pname, false, TrackSource::Spotify);
+										QSet<QString> seen;
+										for (const auto &t : col.tracks) seen.insert(DedupKey(t.artist, t.title));
+										appendSpotifyTracks(items, col, seen);
+									}
+									nextUrl = root[QStringLiteral("next")].toString().trimmed();
+								}
+								if (!nextUrl.isEmpty() && *trPage < 20 && *trStep) {
+									(*trStep)(QUrl(nextUrl));
+								} else {
+									auto keep3 = std::move(*trStep);
+									if (*fetchOnePl) (*fetchOnePl)();
+								}
+							});
+						};
+						(*trStep)(QUrl(QStringLiteral("https://api.spotify.com/v1/playlists/%1/tracks?limit=100").arg(pid)));
+					};
+					(*fetchOnePl)();
+					return;
+				}
+				(*plPage)++;
+				auto *r = net->get(makeSpReq(url));
+				QObject::connect(r, &QNetworkReply::finished, net, [=] {
+					r->deleteLater();
+					QString nextUrl;
+					if (r->error() == QNetworkReply::NoError) {
+						const auto root = QJsonDocument::fromJson(r->readAll()).object();
+						for (const auto &pv : root[QStringLiteral("items")].toArray()) {
+							const auto po = pv.toObject();
+							const QString pid = po[QStringLiteral("id")].toString();
+							const QString pname = po[QStringLiteral("name")].toString(QStringLiteral("Playlist")).trimmed();
+							if (!pid.isEmpty() && pls->size() < 100) {
+								pls->push_back({ pid, pname.isEmpty() ? QStringLiteral("Playlist") : pname });
+							}
+						}
+						nextUrl = root[QStringLiteral("next")].toString().trimmed();
+					}
+					if (!nextUrl.isEmpty() && *plPage < 4 && pls->size() < 100 && *plListStep) {
+						(*plListStep)(QUrl(nextUrl));
+					} else {
+						*plPage = 999;
+						if (*plListStep) (*plListStep)(QUrl());
+					}
+				});
+			};
+			(*plListStep)(QUrl(QStringLiteral("https://api.spotify.com/v1/me/playlists?limit=50")));
+		};
+
+		// Stage 1: Paginate ALL liked tracks (/v1/me/tracks?limit=50, up to 100 pages = 5,000 tracks!)
+		auto likesPage = std::make_shared<int>(0);
+		auto likesStep = std::make_shared<std::function<void(QUrl)>>();
+		*likesStep = [=](QUrl url) {
+			if (*likesPage >= 100) {
+				auto keep = std::move(*likesStep);
+				fetchPlaylistsStage();
+				return;
 			}
-			onDone(std::move(*res));
-		});
+			(*likesPage)++;
+			auto *lkRep = net->get(makeSpReq(url));
+			QObject::connect(lkRep, &QNetworkReply::finished, net, [=] {
+				lkRep->deleteLater();
+				QString nextUrl;
+				if (lkRep->error() == QNetworkReply::NoError) {
+					const auto root = QJsonDocument::fromJson(lkRep->readAll()).object();
+					const auto items = root[QStringLiteral("items")].toArray();
+					if (!items.isEmpty()) {
+						auto &col = EnsureCollection(*res, QStringLiteral("sp_likes"), QStringLiteral("♥ Spotify · Любимые"), true, TrackSource::Spotify);
+						QSet<QString> seen;
+						for (const auto &t : col.tracks) seen.insert(DedupKey(t.artist, t.title));
+						appendSpotifyTracks(items, col, seen);
+					}
+					nextUrl = root[QStringLiteral("next")].toString().trimmed();
+				}
+				if (!nextUrl.isEmpty() && *likesPage < 100 && *likesStep) {
+					(*likesStep)(QUrl(nextUrl));
+				} else {
+					auto keep = std::move(*likesStep);
+					fetchPlaylistsStage();
+				}
+			});
+		};
+		(*likesStep)(QUrl(QStringLiteral("https://api.spotify.com/v1/me/tracks?limit=50")));
 	});
 }
 
@@ -1402,16 +2092,24 @@ void ParseYoutubeBrowseJson(
 		? QStringLiteral("ytm_likes")
 		: (QStringLiteral("ytm_pl_") + QString::fromLatin1(
 			QCryptographicHash::hash(collectionName.toUtf8(), QCryptographicHash::Sha1).toHex().left(10)));
+	const QString resolvedName = collectionName.isEmpty() ? QStringLiteral("YouTube Music") : collectionName;
 	SyncedCollection tempCol;
 	tempCol.id = colId;
-	tempCol.name = collectionName.isEmpty() ? QStringLiteral("YouTube Music") : collectionName;
+	tempCol.name = resolvedName;
 	tempCol.isLikes = isLikes;
 	tempCol.source = TrackSource::YouTube;
 	QSet<QString> seen;
+	for (const auto &existing : out.collections) {
+		if (existing.id == colId) {
+			for (const auto &t : existing.tracks) seen.insert(DedupKey(t.artist, t.title));
+			break;
+		}
+	}
 	WalkYoutubeJsonValue(doc.isObject() ? QJsonValue(doc.object()) : QJsonValue(doc.array()),
 		tempCol, seen, discoveredPlaylistBrowseIds, 0);
 	if (!tempCol.tracks.empty()) {
-		out.collections.push_back(std::move(tempCol));
+		auto &dst = EnsureCollection(out, colId, resolvedName, isLikes, TrackSource::YouTube);
+		for (auto &t : tempCol.tracks) dst.tracks.push_back(std::move(t));
 	}
 }
 
@@ -1428,35 +2126,31 @@ void ParseSoundCloudTracksJson(
 		? QStringLiteral("sc_likes")
 		: (QStringLiteral("sc_pl_") + QString::fromLatin1(
 			QCryptographicHash::hash(collectionName.toUtf8(), QCryptographicHash::Sha1).toHex().left(10)));
-	SyncedCollection col;
-	col.id = colId;
-	col.name = collectionName.isEmpty() ? QStringLiteral("SoundCloud") : collectionName;
-	col.isLikes = isLikes;
-	col.source = TrackSource::SoundCloud;
+	const QString resolvedName = collectionName.isEmpty() ? QStringLiteral("SoundCloud") : collectionName;
+	SyncedCollection tempCol;
+	tempCol.id = colId;
+	tempCol.name = resolvedName;
+	tempCol.isLikes = isLikes;
+	tempCol.source = TrackSource::SoundCloud;
 	QSet<QString> seen;
+	for (const auto &existing : out.collections) {
+		if (existing.id == colId) {
+			for (const auto &t : existing.tracks) seen.insert(DedupKey(t.artist, t.title));
+			break;
+		}
+	}
 
 	for (const auto &v : arr) {
 		const auto raw = v.toObject();
 		const auto to = raw[QStringLiteral("track")].isObject() ? raw[QStringLiteral("track")].toObject() : raw;
-		const QString title = to[QStringLiteral("title")].toString().trimmed();
-		if (title.isEmpty()) continue;
-		const auto user = to[QStringLiteral("user")].toObject();
-		MusicTrack mt;
-		mt.id = QString::number(to[QStringLiteral("id")].toVariant().toLongLong());
-		mt.providerTrackId = mt.id;
-		mt.title = title;
-		mt.artist = user[QStringLiteral("username")].toString(QStringLiteral("SoundCloud")).trimmed();
-		mt.durationSec = int(to[QStringLiteral("duration")].toVariant().toLongLong() / 1000);
-		QString art = to[QStringLiteral("artwork_url")].toString();
-		if (art.isEmpty()) art = user[QStringLiteral("avatar_url")].toString();
-		if (!art.isEmpty()) art.replace(QStringLiteral("-large."), QStringLiteral("-t300x300."));
-		mt.coverUrl = art;
-		mt.externalUrl = to[QStringLiteral("permalink_url")].toString();
-		mt.source = TrackSource::SoundCloud;
-		AppendUniqueTrack(col, seen, std::move(mt));
+		auto mt = ParseSoundCloudTrackObject(to);
+		if (!mt.id.isEmpty()) {
+			AppendUniqueTrack(tempCol, seen, std::move(mt));
+		}
 	}
-	if (!col.tracks.empty()) {
-		out.collections.push_back(std::move(col));
+	if (!tempCol.tracks.empty()) {
+		auto &dst = EnsureCollection(out, colId, resolvedName, isLikes, TrackSource::SoundCloud);
+		for (auto &t : tempCol.tracks) dst.tracks.push_back(std::move(t));
 	}
 }
 
@@ -1503,6 +2197,54 @@ void ParseYtDlpFlatPlaylistJson(
 	if (!col.tracks.empty()) {
 		out.collections.push_back(std::move(col));
 	}
+}
+
+void SyncSoundCloudPublicProfile(
+		QNetworkAccessManager *net,
+		const QString &profileUrlOrName,
+		const QString &soundCloudClientId,
+		std::function<void(SyncResult)> onDone) {
+	const auto res = std::make_shared<SyncResult>();
+	res->platformId = QStringLiteral("soundcloud");
+	if (!net || soundCloudClientId.trimmed().isEmpty()) {
+		res->error = QStringLiteral("Не удалось получить SoundCloud client_id.");
+		if (onDone) onDone(std::move(*res));
+		return;
+	}
+	QString urlStr = profileUrlOrName.trimmed();
+	if (!urlStr.startsWith(QStringLiteral("http://")) && !urlStr.startsWith(QStringLiteral("https://"))) {
+		urlStr = QStringLiteral("https://soundcloud.com/") + urlStr.remove(QRegularExpression(QStringLiteral("^[@/]+")));
+	}
+	QUrl resUrl(QStringLiteral("https://api-v2.soundcloud.com/resolve"));
+	QUrlQuery rq;
+	rq.addQueryItem(QStringLiteral("url"), urlStr);
+	rq.addQueryItem(QStringLiteral("client_id"), soundCloudClientId);
+	resUrl.setQuery(rq);
+	QNetworkRequest req(resUrl);
+	req.setTransferTimeout(12000);
+	req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+	req.setRawHeader("User-Agent", kDesktopUserAgent);
+	req.setRawHeader("Origin", "https://soundcloud.com");
+	req.setRawHeader("Referer", "https://soundcloud.com/");
+	auto *rep = net->get(req);
+	QObject::connect(rep, &QNetworkReply::finished, net, [=] {
+		rep->deleteLater();
+		if (rep->error() != QNetworkReply::NoError) {
+			res->error = QStringLiteral("Не удалось найти профиль SoundCloud (HTTP %1).")
+				.arg(rep->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt());
+			if (onDone) onDone(std::move(*res));
+			return;
+		}
+		const auto userObj = QJsonDocument::fromJson(rep->readAll()).object();
+		const QString uid = QString::number(userObj[QStringLiteral("id")].toVariant().toLongLong());
+		const QString uname = userObj[QStringLiteral("username")].toString(QStringLiteral("SoundCloud"));
+		if (uid.isEmpty() || uid == QStringLiteral("0")) {
+			res->error = QStringLiteral("Профиль SoundCloud не распознан.");
+			if (onDone) onDone(std::move(*res));
+			return;
+		}
+		SyncSoundCloudByUserIdInternal(net, uid, uname, soundCloudClientId, QString(), QString(), res, std::move(onDone));
+	});
 }
 
 void SyncPlatformWithCookieHeader(
