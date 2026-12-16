@@ -3179,6 +3179,7 @@ private:
 // Bidirectional Bridge State (Telegram Top Bar <-> xogram Music Hub)
 // ============================================================================
 ExternalPlaybackState gExternalPlayback;
+bool gShuttingDown = false;
 rpl::event_stream<> gExternalUpdates;
 rpl::event_stream<> gThemeUpdates;
 
@@ -3581,11 +3582,14 @@ public:
 		_localAudio.reset();
 		if (gExternalPlayback.active) {
 			gExternalPlayback = ExternalPlaybackState{};
-			gExternalUpdates.fire({});
+			if (!gShuttingDown) {
+				gExternalUpdates.fire({});
+			}
 		}
 		if (_ytDlpProc) {
 			_ytDlpProc->kill();
-			_ytDlpProc->deleteLater();
+			_ytDlpProc->waitForFinished(250);
+			delete _ytDlpProc;
 			_ytDlpProc = nullptr;
 		}
 		_accountWebview.reset();
@@ -11093,13 +11097,11 @@ public:
 
 		int targetTab = initialTab;
 		if (!gPersistentHub) {
+			gShuttingDown = false;
 			gPersistentHub = new MusicHubWidget(nullptr, initialTab, importXgplPath);
 			if (auto *app = QCoreApplication::instance()) {
 				QObject::connect(app, &QCoreApplication::aboutToQuit, [] {
-					if (gPersistentHub) {
-						delete gPersistentHub.data();
-						gPersistentHub = nullptr;
-					}
+					Shutdown();
 				});
 			}
 		} else {
@@ -11235,6 +11237,23 @@ void ControlExternalStopAndClose() {
 		gExternalPlayback = ExternalPlaybackState{};
 		gExternalUpdates.fire({});
 	}
+}
+
+void Shutdown() {
+	gShuttingDown = true;
+	if (gPersistentHub) {
+		gPersistentHub->setCloseCallback(nullptr);
+		if (auto *p = gPersistentHub->parentWidget()) {
+			if (auto *lay = p->layout()) {
+				lay->removeWidget(gPersistentHub);
+			}
+		}
+		gPersistentHub->hide();
+		gPersistentHub->setParent(nullptr);
+		delete gPersistentHub.data();
+		gPersistentHub = nullptr;
+	}
+	gExternalPlayback = ExternalPlaybackState{};
 }
 
 void OpenStoryTrackPicker(

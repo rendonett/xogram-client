@@ -124,6 +124,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "xogram/plugins/xogram_plugins.h"
 #include "xogram/appearance/appearance_background.h"
 #include "xogram/appearance/appearance_settings.h"
+#include "xogram/music/music_window.h"
 #include "xogram/net/ws_bridge.h"
 #include "xogram/ui/command_palette.h"
 
@@ -286,6 +287,10 @@ Application::~Application() {
 		Local::writeSettings();
 	}
 
+	// Tear down persistent MusicHubWidget (holds Media::Audio::Track / OpenAL)
+	// and embedded Python plugins BEFORE windows, sessions, and _audio are destroyed.
+	Xogram::Music::Shutdown();
+	Xogram::Plugins::Shutdown();
 	Xogram::Appearance::ClearBackgroundCache();
 	_windowStack.clear();
 	setLastActiveWindow(nullptr);

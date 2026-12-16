@@ -83,6 +83,9 @@ void ControlExternalPrevious();
 void ControlExternalSeek(double progress01);
 void ControlExternalStopAndClose();
 
+// Tears down the persistent MusicHubWidget while Media::Audio / OpenAL is still alive.
+void Shutdown();
+
 // Renders the theme-styled live audio visualization inside Telegram's top player bar
 // (and inside the live preview strip in xogram Music's Appearance tab).
 void PaintTopBarVisualization(
