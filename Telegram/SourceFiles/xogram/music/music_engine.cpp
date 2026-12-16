@@ -17,6 +17,7 @@ extern "C" {
 
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
+#include <QtCore/QDirIterator>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
@@ -250,6 +251,17 @@ void EnsureLoaded() {
 		const auto ch = cv.toString().trimmed();
 		if (!ch.isEmpty()) st.settings.tgMusicChannels << ch;
 	}
+	if (o.contains(u"cachePolicy"_q)) {
+		const auto co = o[u"cachePolicy"_q].toObject();
+		auto &cp = st.settings.cachePolicy;
+		cp.autoCleanEnabled = co[u"autoCleanEnabled"_q].toBool(true);
+		cp.maxAudioCacheMb = std::clamp(co[u"maxAudioCacheMb"_q].toInt(512), 0, 16384);
+		cp.maxAgeDays = std::clamp(co[u"maxAgeDays"_q].toInt(14), 0, 365);
+		cp.maxCoversCacheMb = std::clamp(co[u"maxCoversCacheMb"_q].toInt(64), 0, 2048);
+		cp.cleanOnExit = co[u"cleanOnExit"_q].toBool(false);
+		cp.protectLikedTracks = co[u"protectLikedTracks"_q].toBool(true);
+		cp.lastAutoCleanUtc = co[u"lastAutoCleanUtc"_q].toVariant().toLongLong();
+	}
 }
 
 // ============================================================================
@@ -339,6 +351,12 @@ QString MusicCacheDir() {
 	return dir;
 }
 
+QString MusicCoversCacheDir() {
+	const auto dir = MusicCacheDir() + u"/covers"_q;
+	QDir().mkpath(dir);
+	return dir;
+}
+
 QString MusicOfflineLikesDir() {
 	const auto dir = MusicDir() + u"/offline_likes"_q;
 	QDir().mkpath(dir);
@@ -347,6 +365,214 @@ QString MusicOfflineLikesDir() {
 
 QString MusicStateDbPath() {
 	return MusicDir() + u"/music_state.db"_q;
+}
+
+QString FormatCacheBytes(qint64 bytes) {
+	if (bytes <= 0) return u"0 Б"_q;
+	const double b = double(bytes);
+	if (bytes < 1024) return u"%1 Б"_q.arg(bytes);
+	if (bytes < 1024 * 1024) return u"%1 КБ"_q.arg(QString::number(b / 1024.0, 'f', 1));
+	if (bytes < 1024LL * 1024 * 1024) return u"%1 МБ"_q.arg(QString::number(b / (1024.0 * 1024.0), 'f', 1));
+	return u"%1 ГБ"_q.arg(QString::number(b / (1024.0 * 1024.0 * 1024.0), 'f', 2));
+}
+
+CacheStats ComputeCacheStats() {
+	CacheStats st;
+	const QString cacheDir = MusicCacheDir();
+	const QString coversDir = MusicCoversCacheDir();
+	const QString likesDir = MusicOfflineLikesDir();
+
+	// 1. Streaming audio cache (top-level files in MusicCacheDir, excluding covers/)
+	{
+		QDir d(cacheDir);
+		for (const auto &fi : d.entryInfoList(QDir::Files | QDir::NoDotAndDotDot)) {
+			st.audioBytes += fi.size();
+			st.audioFiles++;
+		}
+	}
+	// 2. Covers disk cache (cache/covers/)
+	{
+		QDirIterator it(coversDir, QDir::Files, QDirIterator::Subdirectories);
+		while (it.hasNext()) {
+			it.next();
+			st.coversBytes += it.fileInfo().size();
+			st.coversFiles++;
+		}
+	}
+	// 3. Offline liked tracks (offline_likes/)
+	{
+		QDirIterator it(likesDir, QDir::Files, QDirIterator::Subdirectories);
+		while (it.hasNext()) {
+			it.next();
+			st.offlineLikesBytes += it.fileInfo().size();
+			st.offlineLikesFiles++;
+		}
+	}
+	// 4. Metadata & state DB
+	for (const auto &p : { ConfigPath(), MusicStateDbPath(), MusicStateDbPath() + u"-wal"_q, MusicStateDbPath() + u"-shm"_q }) {
+		if (QFileInfo::exists(p)) {
+			st.dbBytes += QFileInfo(p).size();
+		}
+	}
+	return st;
+}
+
+qint64 ClearAudioCache(const QString &excludeActivePath) {
+	const QString canonExclude = excludeActivePath.isEmpty() ? QString() : QFileInfo(excludeActivePath).canonicalFilePath();
+	qint64 freed = 0;
+	QDir d(MusicCacheDir());
+	for (const auto &fi : d.entryInfoList(QDir::Files | QDir::NoDotAndDotDot)) {
+		if (!canonExclude.isEmpty() && fi.canonicalFilePath() == canonExclude) {
+			continue;
+		}
+		const qint64 sz = fi.size();
+		if (QFile::remove(fi.absoluteFilePath())) {
+			freed += sz;
+		}
+	}
+	return freed;
+}
+
+qint64 ClearCoversCache() {
+	qint64 freed = 0;
+	QDirIterator it(MusicCoversCacheDir(), QDir::Files, QDirIterator::Subdirectories);
+	while (it.hasNext()) {
+		it.next();
+		const qint64 sz = it.fileInfo().size();
+		if (QFile::remove(it.filePath())) {
+			freed += sz;
+		}
+	}
+	return freed;
+}
+
+qint64 ClearOfflineLikesCache(const QString &excludeActivePath) {
+	const QString canonExclude = excludeActivePath.isEmpty() ? QString() : QFileInfo(excludeActivePath).canonicalFilePath();
+	const QString likesRoot = QDir(MusicOfflineLikesDir()).canonicalPath();
+	qint64 freed = 0;
+	QDirIterator it(MusicOfflineLikesDir(), QDir::Files, QDirIterator::Subdirectories);
+	while (it.hasNext()) {
+		it.next();
+		if (!canonExclude.isEmpty() && it.fileInfo().canonicalFilePath() == canonExclude) {
+			continue;
+		}
+		const qint64 sz = it.fileInfo().size();
+		if (QFile::remove(it.filePath())) {
+			freed += sz;
+		}
+	}
+	// Clear stale localPath references from likedTracks while keeping the likes themselves!
+	bool changed = false;
+	for (auto &lt : Current().likedTracks) {
+		if (!lt.localPath.isEmpty() && !QFileInfo::exists(lt.localPath)) {
+			if (likesRoot.isEmpty() || lt.localPath.startsWith(likesRoot) || lt.localPath.contains(u"/offline_likes/"_q)) {
+				lt.localPath.clear();
+				changed = true;
+			}
+		}
+	}
+	if (changed) Save();
+	return freed;
+}
+
+qint64 RunAutoCacheCleanup(const QString &excludeActivePath, bool isExit) {
+	auto &cp = Current().cachePolicy;
+	if (!cp.autoCleanEnabled && !(isExit && cp.cleanOnExit)) {
+		return 0;
+	}
+	const QString canonExclude = excludeActivePath.isEmpty() ? QString() : QFileInfo(excludeActivePath).canonicalFilePath();
+	qint64 freed = 0;
+
+	// 1. Optional full wipe of temporary streaming audio cache on exit
+	if (isExit && cp.cleanOnExit) {
+		freed += ClearAudioCache(excludeActivePath);
+		if (!cp.protectLikedTracks) {
+			freed += ClearOfflineLikesCache(excludeActivePath);
+		}
+		cp.lastAutoCleanUtc = QDateTime::currentSecsSinceEpoch();
+		Save();
+		return freed;
+	}
+
+	if (!cp.autoCleanEnabled) {
+		return freed;
+	}
+
+	const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+	struct CacheFileEntry {
+		QString path;
+		qint64 size = 0;
+		qint64 touchSec = 0;
+	};
+
+	// 2. Age & LRU size pruning for temporary streaming audio cache
+	{
+		std::vector<CacheFileEntry> entries;
+		qint64 totalBytes = 0;
+		QDir d(MusicCacheDir());
+		for (const auto &fi : d.entryInfoList(QDir::Files | QDir::NoDotAndDotDot)) {
+			if (!canonExclude.isEmpty() && fi.canonicalFilePath() == canonExclude) {
+				continue;
+			}
+			const qint64 mSec = fi.lastModified().toSecsSinceEpoch();
+			const qint64 rSec = fi.lastRead().toSecsSinceEpoch();
+			const qint64 touch = std::max(mSec, rSec);
+			if (cp.maxAgeDays > 0 && (nowSec - touch) > qint64(cp.maxAgeDays) * 86400LL) {
+				if (QFile::remove(fi.absoluteFilePath())) {
+					freed += fi.size();
+					continue;
+				}
+			}
+			entries.push_back({ fi.absoluteFilePath(), fi.size(), touch });
+			totalBytes += fi.size();
+		}
+		if (cp.maxAudioCacheMb > 0) {
+			const qint64 limitBytes = qint64(cp.maxAudioCacheMb) * 1024LL * 1024LL;
+			if (totalBytes > limitBytes) {
+				std::sort(entries.begin(), entries.end(), [](const CacheFileEntry &a, const CacheFileEntry &b) {
+					return a.touchSec < b.touchSec; // oldest first (LRU)
+				});
+				for (const auto &e : entries) {
+					if (totalBytes <= limitBytes) break;
+					if (QFile::remove(e.path)) {
+						totalBytes -= e.size;
+						freed += e.size;
+					}
+				}
+			}
+		}
+	}
+
+	// 3. LRU size pruning for covers disk cache
+	if (cp.maxCoversCacheMb > 0) {
+		std::vector<CacheFileEntry> entries;
+		qint64 totalBytes = 0;
+		QDirIterator it(MusicCoversCacheDir(), QDir::Files, QDirIterator::Subdirectories);
+		while (it.hasNext()) {
+			it.next();
+			const auto fi = it.fileInfo();
+			const qint64 touch = std::max(fi.lastModified().toSecsSinceEpoch(), fi.lastRead().toSecsSinceEpoch());
+			entries.push_back({ fi.absoluteFilePath(), fi.size(), touch });
+			totalBytes += fi.size();
+		}
+		const qint64 limitBytes = qint64(cp.maxCoversCacheMb) * 1024LL * 1024LL;
+		if (totalBytes > limitBytes) {
+			std::sort(entries.begin(), entries.end(), [](const CacheFileEntry &a, const CacheFileEntry &b) {
+				return a.touchSec < b.touchSec;
+			});
+			for (const auto &e : entries) {
+				if (totalBytes <= limitBytes) break;
+				if (QFile::remove(e.path)) {
+					totalBytes -= e.size;
+					freed += e.size;
+				}
+			}
+		}
+	}
+
+	cp.lastAutoCleanUtc = nowSec;
+	if (freed > 0) Save();
+	return freed;
 }
 
 QString ServiceToken(const QString &serviceId) {
@@ -508,6 +734,16 @@ void Save() {
 	QJsonArray chArr;
 	for (const auto &ch : s.tgMusicChannels) chArr.push_back(ch);
 	root[u"tgMusicChannels"_q] = chArr;
+
+	QJsonObject cpObj;
+	cpObj[u"autoCleanEnabled"_q] = s.cachePolicy.autoCleanEnabled;
+	cpObj[u"maxAudioCacheMb"_q] = s.cachePolicy.maxAudioCacheMb;
+	cpObj[u"maxAgeDays"_q] = s.cachePolicy.maxAgeDays;
+	cpObj[u"maxCoversCacheMb"_q] = s.cachePolicy.maxCoversCacheMb;
+	cpObj[u"cleanOnExit"_q] = s.cachePolicy.cleanOnExit;
+	cpObj[u"protectLikedTracks"_q] = s.cachePolicy.protectLikedTracks;
+	cpObj[u"lastAutoCleanUtc"_q] = s.cachePolicy.lastAutoCleanUtc;
+	root[u"cachePolicy"_q] = cpObj;
 
 	QSaveFile f(ConfigPath());
 	if (f.open(QIODevice::WriteOnly)) {

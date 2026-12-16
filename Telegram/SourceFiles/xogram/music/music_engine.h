@@ -112,6 +112,33 @@ struct MusicThemeConfig {
 	QString animSpeed = u"normal"_q;        // off | calm | normal | energetic
 };
 
+struct CachePolicyConfig {
+	bool autoCleanEnabled = true;    // Automatic LRU & age-based cache pruning
+	int maxAudioCacheMb = 512;       // 0 = unlimited; otherwise 128..4096 MB
+	int maxAgeDays = 14;             // 0 = disabled; otherwise delete cached audio older than N days
+	int maxCoversCacheMb = 64;       // 0 = unlimited; otherwise 16..256 MB
+	bool cleanOnExit = false;        // Clear temporary streaming audio cache on app exit
+	bool protectLikedTracks = true;  // Never auto-prune offline_likes/ tracks
+	qint64 lastAutoCleanUtc = 0;     // Unix seconds of last automatic prune
+};
+
+struct CacheStats {
+	qint64 audioBytes = 0;
+	int audioFiles = 0;
+	qint64 coversBytes = 0;
+	int coversFiles = 0;
+	qint64 offlineLikesBytes = 0;
+	int offlineLikesFiles = 0;
+	qint64 dbBytes = 0;
+
+	[[nodiscard]] qint64 totalCacheBytes() const {
+		return audioBytes + coversBytes + offlineLikesBytes;
+	}
+	[[nodiscard]] int totalCacheFiles() const {
+		return audioFiles + coversFiles + offlineLikesFiles;
+	}
+};
+
 struct MusicSettings {
 	std::vector<MusicTrack> library;
 	std::vector<MusicTrack> vkLibrary;   // Synced VK Music library tracks (searchable in main search!)
@@ -133,15 +160,25 @@ struct MusicSettings {
 	bool ytDlpEnabled = true;    // Optional fast yt-dlp resolver (auto-used if yt-dlp binary is installed)
 	QString audioQuality = u"high"_q; // high (FLAC/Opus/320k/48kHz) | standard
 	QString preferredBrowserId;  // Last selected browser profile ID for 1-click account sync
+	CachePolicyConfig cachePolicy;
 };
 
 void Init();
 [[nodiscard]] MusicSettings &Current();
 void Save();
 [[nodiscard]] QString MusicCacheDir();
+[[nodiscard]] QString MusicCoversCacheDir();
 [[nodiscard]] QString MusicOfflineLikesDir();
 [[nodiscard]] QString MusicStateDbPath();
 [[nodiscard]] QString ServiceToken(const QString &serviceId);
+
+// Cache inspection, manual clearing, and automatic LRU/age pruning
+[[nodiscard]] QString FormatCacheBytes(qint64 bytes);
+[[nodiscard]] CacheStats ComputeCacheStats();
+[[nodiscard]] qint64 ClearAudioCache(const QString &excludeActivePath = QString());
+[[nodiscard]] qint64 ClearCoversCache();
+[[nodiscard]] qint64 ClearOfflineLikesCache(const QString &excludeActivePath = QString());
+[[nodiscard]] qint64 RunAutoCacheCleanup(const QString &excludeActivePath = QString(), bool isExit = false);
 
 // Likes & optional offline cache helpers
 [[nodiscard]] QString TrackLikeKey(const QString &artist, const QString &title);

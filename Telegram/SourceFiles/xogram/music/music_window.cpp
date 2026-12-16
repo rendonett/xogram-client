@@ -725,7 +725,7 @@ struct SkinColors {
 // Crisp Antialiased Vector Glyphs (zero ugly system emojis!)
 // ============================================================================
 enum class Glyph {
-	Logo, Home, Search, Artist, Library, Theme, Eq, Settings,
+	Logo, Home, Search, Artist, Library, Theme, Eq, Settings, Gear,
 	Play, Pause, Prev, Next, Lyrics, Dislike, Radio, Download, Pin, Tune, Close,
 	Heart, HeartFilled, Volume, VolumeMute, ForwardSaved,
 };
@@ -827,6 +827,20 @@ void DrawGlyph(QPainter &p, Glyph g, const QRectF &box, const QColor &col, doubl
 	case Glyph::Settings: {
 		p.drawEllipse(QPointF(cx, cy), s * 0.36, s * 0.36);
 		p.drawEllipse(QPointF(cx, cy), s * 0.82, s * 0.82);
+		break;
+	}
+	case Glyph::Gear: {
+		// Crisp 8-tooth geometric gear icon for Music Settings & Cache
+		p.drawEllipse(QPointF(cx, cy), s * 0.30, s * 0.30);
+		p.drawEllipse(QPointF(cx, cy), s * 0.62, s * 0.62);
+		for (int i = 0; i < 8; ++i) {
+			const double a = i * (3.14159265358979323846 / 4.0);
+			const double c = std::cos(a);
+			const double sn = std::sin(a);
+			p.drawLine(
+				QPointF(cx + c * s * 0.64, cy + sn * s * 0.64),
+				QPointF(cx + c * s * 0.90, cy + sn * s * 0.90));
+		}
 		break;
 	}
 	case Glyph::Play: {
@@ -3113,6 +3127,70 @@ private:
 	std::array<float, 24> _demoSpec{};
 };
 
+// ============================================================================
+// Segmented Spotify/macOS-style Storage Bar for Music Cache & Offline Likes
+// ============================================================================
+class CacheStorageBar final : public QWidget {
+public:
+	explicit CacheStorageBar(QWidget *parent = nullptr) : QWidget(parent) {
+		setFixedHeight(14);
+	}
+
+	void setStats(const CacheStats &st, int maxAudioMb, bool isLight) {
+		_stats = st;
+		_maxAudioMb = maxAudioMb;
+		_isLight = isLight;
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		const QRectF r = QRectF(rect()).adjusted(0.5, 2.0, -0.5, -2.0);
+		const double rad = r.height() * 0.5;
+
+		QPainterPath clip;
+		clip.addRoundedRect(r, rad, rad);
+		p.setClipPath(clip);
+		p.fillRect(r, _isLight ? QColor(0, 0, 0, 22) : QColor(255, 255, 255, 22));
+
+		const qint64 limitBytes = (_maxAudioMb > 0) ? (qint64(_maxAudioMb) * 1024LL * 1024LL) : 0;
+		const qint64 total = _stats.totalCacheBytes();
+		const qint64 denom = std::max<qint64>({
+			limitBytes,
+			qint64(double(total) * 1.12),
+			64LL * 1024LL * 1024LL
+		});
+
+		auto drawSeg = [&](double &x, qint64 bytes, const QColor &col) {
+			if (bytes <= 0 || denom <= 0) return;
+			const double w = std::max(4.0, r.width() * (double(bytes) / double(denom)));
+			const double clamped = std::min(w, r.right() - x);
+			if (clamped <= 0.5) return;
+			p.fillRect(QRectF(x, r.top(), clamped, r.height()), col);
+			x += clamped + 1.5;
+		};
+
+		double x = r.left();
+		drawSeg(x, _stats.audioBytes, QColor(0x38, 0xbd, 0xf8));        // Cyan-blue: streaming audio
+		drawSeg(x, _stats.coversBytes, QColor(0xa7, 0x8b, 0xfa));       // Violet: covers
+		drawSeg(x, _stats.offlineLikesBytes, QColor(0x4a, 0xde, 0x80)); // Green: offline likes
+
+		// Subtle vertical marker for audio cache limit if configured
+		if (limitBytes > 0 && limitBytes < denom) {
+			const double lx = r.left() + r.width() * (double(limitBytes) / double(denom));
+			p.setPen(QPen(_isLight ? QColor(0, 0, 0, 120) : QColor(255, 255, 255, 160), 1.5));
+			p.drawLine(QPointF(lx, r.top()), QPointF(lx, r.bottom()));
+		}
+	}
+
+private:
+	CacheStats _stats;
+	int _maxAudioMb = 512;
+	bool _isLight = false;
+};
+
 struct TelegramTrackRef {
 	DocumentData *doc = nullptr;
 	FullMsgId fullId;
@@ -3259,6 +3337,7 @@ public:
 			{ Glyph::Theme, u"Внешний вид · Темы, Шрифты и Макет"_q, 3 },
 			{ Glyph::Eq, u"Эквалайзер и эффекты"_q, 4 },
 			{ Glyph::Settings, u"Источники, прокси и аккаунты"_q, 5 },
+			{ Glyph::Gear, u"Настройки · Хранилище и автоочистка кэша"_q, 6 },
 		};
 		for (int i = 0; i < int(railItems.size()); ++i) {
 			if (i == 3) _railLayout->addStretch(1);
@@ -3335,6 +3414,7 @@ public:
 		_stack->addWidget(buildAppearanceTab());
 		_stack->addWidget(buildEqTab());
 		_stack->addWidget(buildServicesTab());
+		_stack->addWidget(buildSettingsTab());
 		_stageWrap->addWidget(_stack, 1);
 
 		// --- STATIC FLOATING FROSTED-GLASS DOCK (Locked pixel center regardless of title length!) ---
@@ -3560,6 +3640,18 @@ public:
 		connect(&_tickTimer, &QTimer::timeout, this, [=] { onTick(); });
 		_tickTimer.start();
 
+		// Background automatic cache pruning (once shortly after startup, then every 15 minutes)
+		QTimer::singleShot(1800, this, [=] {
+			(void)RunAutoCacheCleanup(_currentLocalTrack.localPath, false);
+			if (_stack && _stack->currentIndex() == 6) refreshSettingsTab();
+		});
+		_cacheAutoCleanTimer.setInterval(15 * 60 * 1000);
+		connect(&_cacheAutoCleanTimer, &QTimer::timeout, this, [=] {
+			(void)RunAutoCacheCleanup(_currentLocalTrack.localPath, false);
+			if (_stack && _stack->currentIndex() == 6) refreshSettingsTab();
+		});
+		_cacheAutoCleanTimer.start();
+
 		if (!importXgplPath.isEmpty()) {
 			importXgplAndOpen(importXgplPath, initialTab);
 		}
@@ -3579,6 +3671,7 @@ public:
 
 	~MusicHubWidget() override {
 		_tickTimer.stop();
+		_cacheAutoCleanTimer.stop();
 		_localAudio.reset();
 		if (gExternalPlayback.active) {
 			gExternalPlayback = ExternalPlaybackState{};
@@ -4778,6 +4871,9 @@ private:
 		for (int i = 0; i < int(_navBtns.size()); ++i) {
 			_navBtns[i]->setChecked(i == pageIdx);
 		}
+		if (pageIdx == 6) {
+			refreshSettingsTab();
+		}
 	}
 
 	QWidget *buildMainTab() {
@@ -5865,6 +5961,388 @@ private:
 		_servicesLay->setSpacing(7);
 		sc->setWidget(_servicesHost);
 		return sc;
+	}
+
+	QWidget *buildSettingsTab() {
+		auto *sc = new QScrollArea(this);
+		sc->setWidgetResizable(true);
+		_settingsHost = new QWidget(sc);
+		auto *lay = new QVBoxLayout(_settingsHost);
+		lay->setContentsMargins(0, 0, 6, 8);
+		lay->setSpacing(10);
+
+		// --- CARD 1: Storage & Cache Overview (Spotify / macOS style) ---
+		{
+			auto *card = new QFrame(_settingsHost);
+			card->setObjectName(u"Card"_q);
+			auto *cl = new QVBoxLayout(card);
+			cl->setContentsMargins(16, 14, 16, 14);
+			cl->setSpacing(10);
+
+			auto *hdrRow = new QHBoxLayout();
+			auto *hdrText = new QVBoxLayout();
+			hdrText->setSpacing(2);
+			auto *title = new QLabel(u"Хранилище и кэш"_q, card);
+			title->setStyleSheet(u"font-size: 15px; font-weight: 800;"_q);
+			_cacheSummaryLbl = new QLabel(u"Подсчитываем размер кэша…"_q, card);
+			_cacheSummaryLbl->setObjectName(u"Muted"_q);
+			hdrText->addWidget(title);
+			hdrText->addWidget(_cacheSummaryLbl);
+			hdrRow->addLayout(hdrText, 1);
+
+			_cacheTotalBigLbl = new QLabel(u"0 Б"_q, card);
+			_cacheTotalBigLbl->setStyleSheet(u"font-size: 22px; font-weight: 800; color: #38bdf8;"_q);
+			hdrRow->addWidget(_cacheTotalBigLbl);
+
+			auto *openDirBtn = new QPushButton(u"Папка кэша"_q, card);
+			openDirBtn->setToolTip(MusicCacheDir());
+			connect(openDirBtn, &QPushButton::clicked, this, [=] {
+				QDesktopServices::openUrl(QUrl::fromLocalFile(MusicCacheDir()));
+			});
+			hdrRow->addWidget(openDirBtn);
+
+			auto *refBtn = new QPushButton(u"↻"_q, card);
+			refBtn->setFixedWidth(34);
+			refBtn->setToolTip(u"Пересчитать размер кэша"_q);
+			connect(refBtn, &QPushButton::clicked, this, [=] { refreshSettingsTab(); });
+			hdrRow->addWidget(refBtn);
+			cl->addLayout(hdrRow);
+
+			_cacheStorageBar = new CacheStorageBar(card);
+			cl->addWidget(_cacheStorageBar);
+
+			auto makeRow = [&](const QString &dotHex, const QString &name, const QString &desc, QLabel *&sizeLblOut, const QString &btnLabel, Fn<void()> onClear) {
+				auto *row = new QHBoxLayout();
+				row->setSpacing(10);
+				auto *dot = new QLabel(u"●"_q, card);
+				dot->setStyleSheet(u"font-size: 13px; color: %1;"_q.arg(dotHex));
+				dot->setFixedWidth(14);
+				row->addWidget(dot);
+
+				auto *info = new QVBoxLayout();
+				info->setSpacing(1);
+				auto *nm = new QLabel(name, card);
+				nm->setStyleSheet(u"font-size: 12.5px; font-weight: 700;"_q);
+				auto *ds = new QLabel(desc, card);
+				ds->setObjectName(u"Muted"_q);
+				ds->setStyleSheet(u"font-size: 11px;"_q);
+				info->addWidget(nm);
+				info->addWidget(ds);
+				row->addLayout(info, 1);
+
+				sizeLblOut = new QLabel(u"0 Б"_q, card);
+				sizeLblOut->setStyleSheet(u"font-size: 12.5px; font-weight: 700; min-width: 110px;"_q);
+				sizeLblOut->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+				row->addWidget(sizeLblOut);
+
+				auto *btn = new QPushButton(btnLabel, card);
+				btn->setFixedWidth(96);
+				connect(btn, &QPushButton::clicked, this, [=] {
+					if (onClear) onClear();
+				});
+				row->addWidget(btn);
+				cl->addLayout(row);
+			};
+
+			makeRow(u"#38bdf8"_q,
+				u"Потоковый аудио-кэш"_q,
+				u"Временные файлы прослушанных треков SoundCloud / VK / YT / Яндекс"_q,
+				_cacheAudioLbl, u"Очистить"_q, [this] {
+					const qint64 freed = ClearAudioCache(_currentLocalTrack.localPath);
+					refreshSettingsTab();
+					ShowToast(freed > 0
+						? u"✓ Аудио-кэш очищен: освобождено %1"_q.arg(FormatCacheBytes(freed))
+						: u"Аудио-кэш уже пуст."_q);
+				});
+
+			makeRow(u"#a78bfa"_q,
+				u"Кэш обложек"_q,
+				u"Сохранённые миниатюры обложек для мгновенной прокрутки списков"_q,
+				_cacheCoversLbl, u"Очистить"_q, [this] {
+					const qint64 freed = ClearCoversCache();
+					_coverPixmaps.clear();
+					_coverLruOrder.clear();
+					_coverFailed.clear();
+					if (_trackList) _trackList->viewport()->update();
+					if (_plTracksList) _plTracksList->viewport()->update();
+					if (_artistTracksList) _artistTracksList->viewport()->update();
+					refreshSettingsTab();
+					ShowToast(freed > 0
+						? u"✓ Кэш обложек очищен: освобождено %1"_q.arg(FormatCacheBytes(freed))
+						: u"Кэш обложек уже пуст."_q);
+				});
+
+			makeRow(u"#4ade80"_q,
+				u"Офлайн-кэш ♥ Любимых"_q,
+				u"Скачанные треки для прослушивания без интернета (сами лайки сохраняются)"_q,
+				_cacheLikesLbl, u"Очистить"_q, [this] {
+					const auto st = ComputeCacheStats();
+					if (st.offlineLikesBytes <= 0) {
+						ShowToast(u"Офлайн-кэш Любимых уже пуст."_q);
+						return;
+					}
+					const auto ans = QMessageBox::question(
+						this,
+						u"Очистить офлайн-кэш Любимых?"_q,
+						u"Будут удалены скачанные файлы (%1, %2 шт.). Сами лайки и плейлисты останутся на месте."_q
+							.arg(FormatCacheBytes(st.offlineLikesBytes)).arg(st.offlineLikesFiles));
+					if (ans != QMessageBox::Yes) return;
+					const qint64 freed = ClearOfflineLikesCache(_currentLocalTrack.localPath);
+					refreshHomeLikedShelf();
+					refreshSettingsTab();
+					ShowToast(u"✓ Офлайн-кэш очищен: освобождено %1"_q.arg(FormatCacheBytes(freed)));
+				});
+
+			auto *footRow = new QHBoxLayout();
+			_cacheDbLbl = new QLabel(u"База и библиотека: 0 Б"_q, card);
+			_cacheDbLbl->setObjectName(u"Muted"_q);
+			footRow->addWidget(_cacheDbLbl, 1);
+
+			auto *clearTempBtn = new QPushButton(u"Очистить весь временный кэш"_q, card);
+			clearTempBtn->setObjectName(u"AccentBtn"_q);
+			connect(clearTempBtn, &QPushButton::clicked, this, [this] {
+				const qint64 freed = ClearAudioCache(_currentLocalTrack.localPath) + ClearCoversCache();
+				_coverPixmaps.clear();
+				_coverLruOrder.clear();
+				_coverFailed.clear();
+				if (_trackList) _trackList->viewport()->update();
+				if (_plTracksList) _plTracksList->viewport()->update();
+				refreshSettingsTab();
+				ShowToast(freed > 0
+					? u"✓ Временный кэш очищен: освобождено %1 (офлайн-лайки сохранены)"_q.arg(FormatCacheBytes(freed))
+					: u"Временный кэш уже пуст."_q);
+			});
+			footRow->addWidget(clearTempBtn);
+			cl->addLayout(footRow);
+			lay->addWidget(card);
+		}
+
+		// --- CARD 2: Flexible Automatic Cache Cleanup Rules ---
+		{
+			auto *card = new QFrame(_settingsHost);
+			card->setObjectName(u"Card"_q);
+			auto *cl = new QVBoxLayout(card);
+			cl->setContentsMargins(16, 14, 16, 14);
+			cl->setSpacing(9);
+
+			auto *hdrRow = new QHBoxLayout();
+			auto *title = new QLabel(u"Автоочистка кэша"_q, card);
+			title->setStyleSheet(u"font-size: 14.5px; font-weight: 800;"_q);
+			hdrRow->addWidget(title, 1);
+
+			_cacheLastRunLbl = new QLabel(QString(), card);
+			_cacheLastRunLbl->setObjectName(u"Muted"_q);
+			hdrRow->addWidget(_cacheLastRunLbl);
+			cl->addLayout(hdrRow);
+
+			_chkAutoClean = new QCheckBox(u"Включить автоматическую очистку (старые треки удаляются по LRU)"_q, card);
+			connect(_chkAutoClean, &QCheckBox::toggled, this, [this](bool on) {
+				if (_updatingSettings) return;
+				Current().cachePolicy.autoCleanEnabled = on;
+				Save();
+				refreshSettingsTab();
+			});
+			cl->addWidget(_chkAutoClean);
+
+			auto addPolicyRow = [&](const QString &label, QComboBox *&comboOut, const std::vector<QPair<QString, int>> &opts, Fn<void(int)> onVal) {
+				auto *r = new QHBoxLayout();
+				auto *l = new QLabel(label, card);
+				l->setStyleSheet(u"font-size: 12.5px;"_q);
+				r->addWidget(l, 1);
+				comboOut = new QComboBox(card);
+				comboOut->setMinimumWidth(210);
+				for (const auto &[txt, val] : opts) {
+					comboOut->addItem(txt, val);
+				}
+				connect(comboOut, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=](int idx) {
+					if (_updatingSettings || idx < 0) return;
+					onVal(comboOut->itemData(idx).toInt());
+					Save();
+					refreshSettingsTab();
+				});
+				r->addWidget(comboOut);
+				cl->addLayout(r);
+			};
+
+			addPolicyRow(u"Максимальный размер аудио-кэша:"_q, _cmbMaxAudioMb, {
+				{ u"128 МБ (экономный)"_q, 128 },
+				{ u"256 МБ"_q, 256 },
+				{ u"512 МБ (рекомендуется)"_q, 512 },
+				{ u"1 ГБ"_q, 1024 },
+				{ u"2 ГБ"_q, 2048 },
+				{ u"4 ГБ"_q, 4096 },
+				{ u"Без лимита"_q, 0 },
+			}, [](int mb) { Current().cachePolicy.maxAudioCacheMb = mb; });
+
+			addPolicyRow(u"Удалять треки из кэша старше:"_q, _cmbMaxAgeDays, {
+				{ u"1 дня"_q, 1 },
+				{ u"3 дней"_q, 3 },
+				{ u"7 дней"_q, 7 },
+				{ u"14 дней (рекомендуется)"_q, 14 },
+				{ u"30 дней"_q, 30 },
+				{ u"Не удалять по возрасту"_q, 0 },
+			}, [](int days) { Current().cachePolicy.maxAgeDays = days; });
+
+			addPolicyRow(u"Максимальный размер кэша обложек:"_q, _cmbMaxCoversMb, {
+				{ u"16 МБ"_q, 16 },
+				{ u"32 МБ"_q, 32 },
+				{ u"64 МБ (рекомендуется)"_q, 64 },
+				{ u"128 МБ"_q, 128 },
+				{ u"256 МБ"_q, 256 },
+				{ u"Без лимита"_q, 0 },
+			}, [](int mb) { Current().cachePolicy.maxCoversCacheMb = mb; });
+
+			_chkCleanOnExit = new QCheckBox(u"Очищать временный аудио-кэш при каждом выходе из xogram"_q, card);
+			connect(_chkCleanOnExit, &QCheckBox::toggled, this, [this](bool on) {
+				if (_updatingSettings) return;
+				Current().cachePolicy.cleanOnExit = on;
+				Save();
+			});
+			cl->addWidget(_chkCleanOnExit);
+
+			_chkProtectLikes = new QCheckBox(u"Защищать офлайн-кэш ♥ Любимых от автоочистки"_q, card);
+			connect(_chkProtectLikes, &QCheckBox::toggled, this, [this](bool on) {
+				if (_updatingSettings) return;
+				Current().cachePolicy.protectLikedTracks = on;
+				Save();
+			});
+			cl->addWidget(_chkProtectLikes);
+
+			auto *runRow = new QHBoxLayout();
+			auto *hint = new QLabel(u"Автоочистка запускается при старте, каждые 15 минут и при выходе. Сейчас играющий трек не удаляется."_q, card);
+			hint->setObjectName(u"Muted"_q);
+			hint->setWordWrap(true);
+			runRow->addWidget(hint, 1);
+
+			auto *applyNowBtn = new QPushButton(u"Применить правила сейчас"_q, card);
+			connect(applyNowBtn, &QPushButton::clicked, this, [this] {
+				const qint64 freed = RunAutoCacheCleanup(_currentLocalTrack.localPath, false);
+				refreshSettingsTab();
+				ShowToast(freed > 0
+					? u"✓ Автоочистка освободила %1"_q.arg(FormatCacheBytes(freed))
+					: u"Кэш уже в пределах лимитов — удалять нечего."_q);
+			});
+			runRow->addWidget(applyNowBtn);
+			cl->addLayout(runRow);
+			lay->addWidget(card);
+		}
+
+		// --- CARD 3: Playback & Caching Behavior ---
+		{
+			auto *card = new QFrame(_settingsHost);
+			card->setObjectName(u"Card"_q);
+			auto *cl = new QVBoxLayout(card);
+			cl->setContentsMargins(16, 14, 16, 14);
+			cl->setSpacing(9);
+
+			auto *title = new QLabel(u"Воспроизведение и кэширование"_q, card);
+			title->setStyleSheet(u"font-size: 14.5px; font-weight: 800;"_q);
+			cl->addWidget(title);
+
+			auto *qRow = new QHBoxLayout();
+			auto *ql = new QLabel(u"Качество потокового аудио:"_q, card);
+			ql->setStyleSheet(u"font-size: 12.5px;"_q);
+			qRow->addWidget(ql, 1);
+			_cmbAudioQuality = new QComboBox(card);
+			_cmbAudioQuality->setMinimumWidth(240);
+			_cmbAudioQuality->addItem(u"Максимум (FLAC / Opus / 320k / 48 kHz)"_q, u"high"_q);
+			_cmbAudioQuality->addItem(u"Стандарт (меньше трафика и кэша)"_q, u"standard"_q);
+			connect(_cmbAudioQuality, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+				if (_updatingSettings || idx < 0) return;
+				Current().audioQuality = _cmbAudioQuality->itemData(idx).toString();
+				Save();
+			});
+			qRow->addWidget(_cmbAudioQuality);
+			cl->addLayout(qRow);
+
+			_chkCacheLikesSetting = new QCheckBox(u"Автоматически сохранять ♥ Любимые треки в офлайн-кэш"_q, card);
+			connect(_chkCacheLikesSetting, &QCheckBox::toggled, this, [this](bool on) {
+				if (_updatingSettings) return;
+				Current().cacheLikedTracksOffline = on;
+				Save();
+				rebuildServicesUi();
+			});
+			cl->addWidget(_chkCacheLikesSetting);
+
+			_chkYtDlpSetting = new QCheckBox(u"Использовать yt-dlp для полного разрешения треков (VK / YT / SC)"_q, card);
+			connect(_chkYtDlpSetting, &QCheckBox::toggled, this, [this](bool on) {
+				if (_updatingSettings) return;
+				Current().ytDlpEnabled = on;
+				Save();
+				rebuildServicesUi();
+			});
+			cl->addWidget(_chkYtDlpSetting);
+			lay->addWidget(card);
+		}
+
+		lay->addStretch(1);
+		sc->setWidget(_settingsHost);
+		return sc;
+	}
+
+	void refreshSettingsTab() {
+		if (!_settingsHost) return;
+		_updatingSettings = true;
+		const auto st = ComputeCacheStats();
+		const auto &cp = Current().cachePolicy;
+		const auto skin = ResolveSkinColors(Current().theme, _hero ? _hero->ambientColor() : QColor());
+
+		if (_cacheTotalBigLbl) {
+			_cacheTotalBigLbl->setText(FormatCacheBytes(st.totalCacheBytes()));
+			_cacheTotalBigLbl->setStyleSheet(u"font-size: 22px; font-weight: 800; color: %1;"_q.arg(skin.accent.name()));
+		}
+		if (_cacheSummaryLbl) {
+			const QString limStr = (cp.maxAudioCacheMb > 0)
+				? u"Лимит аудио: %1"_q.arg(FormatCacheBytes(qint64(cp.maxAudioCacheMb) * 1024LL * 1024LL))
+				: u"Без лимита"_q;
+			_cacheSummaryLbl->setText(u"%1 файлов на диске · %2"_q.arg(st.totalCacheFiles()).arg(limStr));
+		}
+		if (_cacheStorageBar) {
+			_cacheStorageBar->setStats(st, cp.maxAudioCacheMb, skin.isLight);
+		}
+		if (_cacheAudioLbl) {
+			_cacheAudioLbl->setText(u"%1 · %2 шт."_q.arg(FormatCacheBytes(st.audioBytes)).arg(st.audioFiles));
+		}
+		if (_cacheCoversLbl) {
+			_cacheCoversLbl->setText(u"%1 · %2 шт."_q.arg(FormatCacheBytes(st.coversBytes)).arg(st.coversFiles));
+		}
+		if (_cacheLikesLbl) {
+			_cacheLikesLbl->setText(u"%1 · %2 шт."_q.arg(FormatCacheBytes(st.offlineLikesBytes)).arg(st.offlineLikesFiles));
+		}
+		if (_cacheDbLbl) {
+			_cacheDbLbl->setText(u"База и библиотека: %1 · плейлистов: %2 · ♥ %3"_q
+				.arg(FormatCacheBytes(st.dbBytes))
+				.arg(Current().playlists.size())
+				.arg(Current().likedTracks.size()));
+		}
+		if (_cacheLastRunLbl) {
+			if (cp.lastAutoCleanUtc > 0) {
+				const auto dt = QDateTime::fromSecsSinceEpoch(cp.lastAutoCleanUtc);
+				_cacheLastRunLbl->setText(u"Последняя проверка: %1"_q.arg(dt.toString(u"dd.MM HH:mm"_q)));
+			} else {
+				_cacheLastRunLbl->setText(u"Ещё не запускалась"_q);
+			}
+		}
+
+		if (_chkAutoClean) _chkAutoClean->setChecked(cp.autoCleanEnabled);
+		auto selectComboVal = [](QComboBox *cb, const QVariant &v) {
+			if (!cb) return;
+			const int i = cb->findData(v);
+			if (i >= 0) cb->setCurrentIndex(i);
+		};
+		selectComboVal(_cmbMaxAudioMb, cp.maxAudioCacheMb);
+		selectComboVal(_cmbMaxAgeDays, cp.maxAgeDays);
+		selectComboVal(_cmbMaxCoversMb, cp.maxCoversCacheMb);
+		if (_cmbMaxAudioMb) _cmbMaxAudioMb->setEnabled(cp.autoCleanEnabled);
+		if (_cmbMaxAgeDays) _cmbMaxAgeDays->setEnabled(cp.autoCleanEnabled);
+		if (_cmbMaxCoversMb) _cmbMaxCoversMb->setEnabled(cp.autoCleanEnabled);
+		if (_chkCleanOnExit) _chkCleanOnExit->setChecked(cp.cleanOnExit);
+		if (_chkProtectLikes) _chkProtectLikes->setChecked(cp.protectLikedTracks);
+
+		selectComboVal(_cmbAudioQuality, Current().audioQuality);
+		if (_chkCacheLikesSetting) _chkCacheLikesSetting->setChecked(Current().cacheLikedTracksOffline);
+		if (_chkYtDlpSetting) _chkYtDlpSetting->setChecked(Current().ytDlpEnabled);
+		_updatingSettings = false;
 	}
 
 	void rebuildServicesUi() {
@@ -11047,6 +11525,28 @@ private:
 	QWidget *_servicesHost = nullptr;
 	QVBoxLayout *_servicesLay = nullptr;
 	QLabel *_proxyStatusLbl = nullptr;
+
+	// Settings & Cache Management tab (page 6, gear icon)
+	QWidget *_settingsHost = nullptr;
+	bool _updatingSettings = false;
+	QTimer _cacheAutoCleanTimer;
+	QLabel *_cacheTotalBigLbl = nullptr;
+	QLabel *_cacheSummaryLbl = nullptr;
+	CacheStorageBar *_cacheStorageBar = nullptr;
+	QLabel *_cacheAudioLbl = nullptr;
+	QLabel *_cacheCoversLbl = nullptr;
+	QLabel *_cacheLikesLbl = nullptr;
+	QLabel *_cacheDbLbl = nullptr;
+	QLabel *_cacheLastRunLbl = nullptr;
+	QCheckBox *_chkAutoClean = nullptr;
+	QComboBox *_cmbMaxAudioMb = nullptr;
+	QComboBox *_cmbMaxAgeDays = nullptr;
+	QComboBox *_cmbMaxCoversMb = nullptr;
+	QCheckBox *_chkCleanOnExit = nullptr;
+	QCheckBox *_chkProtectLikes = nullptr;
+	QComboBox *_cmbAudioQuality = nullptr;
+	QCheckBox *_chkCacheLikesSetting = nullptr;
+	QCheckBox *_chkYtDlpSetting = nullptr;
 	QComboBox *_browserCombo = nullptr;
 	std::vector<BrowserProfileInfo> _detectedBrowsers;
 	QNetworkAccessManager *_net = nullptr;
@@ -11254,6 +11754,8 @@ void Shutdown() {
 		gPersistentHub = nullptr;
 	}
 	gExternalPlayback = ExternalPlaybackState{};
+	// Honor "Clear temporary streaming audio cache on exit" if enabled by the user!
+	(void)RunAutoCacheCleanup(QString(), true);
 }
 
 void OpenStoryTrackPicker(
