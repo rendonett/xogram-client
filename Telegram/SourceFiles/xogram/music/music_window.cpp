@@ -1468,7 +1468,87 @@ void SendFileWithCaptionToFriend(const QString &filePath, const QString &caption
 	});
 }
 
-void SendAudioToTelegramSaved(const QString &filePath) {
+struct SavedAudioMeta {
+	QString title;
+	QString artist;
+	QString coverUrl;
+	QString coverPath;
+	QImage coverImage;
+	int durationSec = 0;
+};
+
+[[nodiscard]] QImage NormalizeAudioCover(const QImage &src) {
+	if (src.isNull() || src.width() < 8 || src.height() < 8) {
+		return QImage();
+	}
+	QImage img = src.convertToFormat(QImage::Format_RGB32);
+	// Center-crop wide thumbnails (e.g. YouTube 16:9) into a clean square cover.
+	if (img.width() != img.height()) {
+		const int side = std::min(img.width(), img.height());
+		img = img.copy((img.width() - side) / 2, (img.height() - side) / 2, side, side);
+	}
+	if (img.width() > 320 || img.height() > 320) {
+		img = img.scaled(320, 320, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+	}
+	return img;
+}
+
+[[nodiscard]] QString UpgradeAudioCoverUrl(QString url) {
+	url = url.trimmed();
+	if (url.isEmpty()) return url;
+	// SoundCloud artwork: prefer crisp 500x500 over 100x100/large.
+	if (url.contains(u"sndcdn.com"_q, Qt::CaseInsensitive)) {
+		url.replace(u"-large."_q, u"-t500x500."_q);
+		url.replace(u"-t120x120."_q, u"-t500x500."_q);
+		url.replace(u"-t200x200."_q, u"-t500x500."_q);
+	} else if (url.contains(u"mzstatic.com"_q, Qt::CaseInsensitive)) {
+		url.replace(u"100x100"_q, u"400x400"_q);
+	} else if (url.contains(u"yandex.net"_q, Qt::CaseInsensitive)) {
+		url.replace(u"%%"_q, u"400x400"_q);
+		url.replace(u"/100x100"_q, u"/400x400"_q);
+		url.replace(u"/200x200"_q, u"/400x400"_q);
+	}
+	return url;
+}
+
+[[nodiscard]] QString MakeAudioDisplayName(const QString &artist, const QString &title, const QString &filePath) {
+	QString ext = QFileInfo(filePath).suffix().toLower();
+	if (ext.isEmpty() || ext == u"audio"_q || ext == u"tmp"_q) {
+		ext = u"m4a"_q;
+	}
+	const QString a = artist.trimmed();
+	const QString t = title.trimmed();
+	QString base;
+	if (!a.isEmpty() && !t.isEmpty()) {
+		const bool alreadyHasArtist = t.startsWith(a + u" - "_q, Qt::CaseInsensitive)
+			|| t.startsWith(a + u" — "_q, Qt::CaseInsensitive)
+			|| t.startsWith(a + u" – "_q, Qt::CaseInsensitive);
+		base = alreadyHasArtist ? t : (a + u" - "_q + t);
+	} else if (!t.isEmpty()) {
+		base = t;
+	} else {
+		base = QFileInfo(filePath).completeBaseName();
+	}
+	base = SanitizeFileName(base).trimmed();
+	if (base.size() > 120) {
+		base = base.left(120).trimmed();
+	}
+	if (base.isEmpty()) {
+		base = u"audio"_q;
+	}
+	return base + u"."_q + ext;
+}
+
+[[nodiscard]] QString AudioMimeForExt(const QString &ext) {
+	if (ext == u"mp3"_q) return u"audio/mpeg"_q;
+	if (ext == u"m4a"_q || ext == u"mp4"_q || ext == u"aac"_q) return u"audio/mp4"_q;
+	if (ext == u"ogg"_q || ext == u"opus"_q) return u"audio/ogg"_q;
+	if (ext == u"flac"_q) return u"audio/flac"_q;
+	if (ext == u"wav"_q) return u"audio/wav"_q;
+	return u"audio/mp4"_q;
+}
+
+void DispatchAudioToTelegramSaved(const QString &filePath, const SavedAudioMeta &meta, const QImage &fetchedCover) {
 	const auto window = Core::App().activePrimaryWindow();
 	const auto controller = window ? window->sessionController() : nullptr;
 	if (!controller || filePath.isEmpty() || !QFileInfo::exists(filePath)) return;
@@ -1480,8 +1560,163 @@ void SendAudioToTelegramSaved(const QString &filePath) {
 		controller->showToast(u"Не удалось подготовить аудиофайл."_q);
 		return;
 	}
-	controller->showToast(u"★ Пересылаем трек в Избранное…"_q);
+
+	auto &file = list.files.front();
+	const QString cleanTitle = meta.title.trimmed();
+	const QString cleanArtist = meta.artist.trimmed();
+	if (!cleanTitle.isEmpty() || !cleanArtist.isEmpty()) {
+		file.displayName = MakeAudioDisplayName(cleanArtist, cleanTitle, filePath);
+	}
+	if (!file.information) {
+		file.information = std::make_unique<Ui::PreparedFileInformation>();
+	}
+	const QString ext = QFileInfo(filePath).suffix().toLower();
+	if (file.information->filemime.isEmpty() || !file.information->filemime.startsWith(u"audio/"_q)) {
+		file.information->filemime = AudioMimeForExt(ext);
+	}
+
+	QImage cover = NormalizeAudioCover(fetchedCover);
+	if (cover.isNull() && !meta.coverImage.isNull()) {
+		cover = NormalizeAudioCover(meta.coverImage);
+	}
+	if (cover.isNull() && !meta.coverPath.isEmpty() && QFileInfo::exists(meta.coverPath)) {
+		cover = NormalizeAudioCover(QImage(meta.coverPath));
+	}
+
+	if (auto *song = std::get_if<Ui::PreparedFileInformation::Song>(&file.information->media)) {
+		if (!cleanTitle.isEmpty()) song->title = cleanTitle;
+		if (!cleanArtist.isEmpty()) song->performer = cleanArtist;
+		if (song->duration <= 0 && meta.durationSec > 0) {
+			song->duration = crl::time(meta.durationSec) * 1000;
+		}
+		if (!cover.isNull()) {
+			song->cover = std::move(cover);
+		}
+	} else {
+		Ui::PreparedFileInformation::Song newSong;
+		newSong.title = cleanTitle;
+		newSong.performer = cleanArtist;
+		newSong.duration = (meta.durationSec > 0) ? (crl::time(meta.durationSec) * 1000) : 0;
+		newSong.cover = std::move(cover);
+		newSong.isOggOpus = (ext == u"ogg"_q || ext == u"opus"_q);
+		file.information->media = std::move(newSong);
+	}
+
+	const QString label = (!cleanArtist.isEmpty() && !cleanTitle.isEmpty())
+		? (cleanArtist + u" — "_q + cleanTitle)
+		: (!cleanTitle.isEmpty() ? cleanTitle : file.displayName);
+	controller->showToast(u"★ Пересылаем «%1» в Избранное…"_q.arg(label));
 	session->api().sendFiles(std::move(list), SendMediaType::File, nullptr, Api::SendAction(selfHistory, Api::SendOptions()));
+}
+
+void SendAudioToTelegramSaved(
+		const QString &filePath,
+		SavedAudioMeta meta = {},
+		QNetworkAccessManager *net = nullptr) {
+	if (filePath.isEmpty() || !QFileInfo::exists(filePath)) return;
+
+	// Fast path: already have a cover image in memory or on disk.
+	QImage readyCover = NormalizeAudioCover(meta.coverImage);
+	if (readyCover.isNull() && !meta.coverPath.isEmpty() && QFileInfo::exists(meta.coverPath)) {
+		readyCover = NormalizeAudioCover(QImage(meta.coverPath));
+	}
+	if (!readyCover.isNull()) {
+		DispatchAudioToTelegramSaved(filePath, meta, readyCover);
+		return;
+	}
+
+	auto fetchCoverUrl = [=](const QString &primaryUrl, const QString &fallbackUrl) {
+		const QPointer<QNetworkAccessManager> safeNet(net);
+		auto *mgr = safeNet ? safeNet.data() : new QNetworkAccessManager(qApp);
+		const bool ownedMgr = !safeNet;
+		const QPointer<QNetworkAccessManager> safeMgr(mgr);
+		auto runFetch = std::make_shared<Fn<void(QString, QString)>>();
+		*runFetch = [=](QString url, QString fallback) {
+			if (!safeMgr) {
+				DispatchAudioToTelegramSaved(filePath, meta, QImage());
+				return;
+			}
+			QNetworkRequest req{ QUrl(url) };
+			req.setTransferTimeout(4000);
+			req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+			req.setRawHeader("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36");
+			auto *rep = safeMgr->get(req);
+			QObject::connect(rep, &QNetworkReply::finished, qApp, [=] {
+				rep->deleteLater();
+				QImage img;
+				if (rep->error() == QNetworkReply::NoError) {
+					img.loadFromData(rep->readAll());
+				}
+				if (img.isNull() && !fallback.isEmpty() && fallback != url && safeMgr) {
+					(*runFetch)(fallback, QString());
+					return;
+				}
+				if (ownedMgr && safeMgr) safeMgr->deleteLater();
+				DispatchAudioToTelegramSaved(filePath, meta, img);
+			});
+		};
+		(*runFetch)(primaryUrl, fallbackUrl);
+	};
+
+	const QString rawCover = meta.coverUrl.trimmed();
+	if (!rawCover.isEmpty()) {
+		const QString hiRes = UpgradeAudioCoverUrl(rawCover);
+		fetchCoverUrl(hiRes, (hiRes != rawCover) ? rawCover : QString());
+		return;
+	}
+
+	// If no cover URL is known and the track has metadata, try a quick iTunes cover lookup
+	// unless the audio file already contains an embedded cover.
+	if (!meta.title.trimmed().isEmpty()) {
+		bool hasEmbedded = false;
+		if (const auto w = Core::App().activePrimaryWindow()) {
+			if (const auto c = w->sessionController()) {
+				auto probe = Storage::PrepareMediaList(QStringList{ filePath }, st::sendMediaPreviewSize, c->session().premium());
+				if (probe.error == Ui::PreparedList::Error::None && !probe.files.empty() && probe.files.front().information) {
+					if (const auto *s = std::get_if<Ui::PreparedFileInformation::Song>(&probe.files.front().information->media)) {
+						hasEmbedded = !s->cover.isNull();
+					}
+				}
+			}
+		}
+		if (!hasEmbedded) {
+			auto *mgr = net ? net : new QNetworkAccessManager(qApp);
+			const bool ownedMgr = (net == nullptr);
+			QUrl url(u"https://itunes.apple.com/search"_q);
+			QUrlQuery q;
+			const QString term = meta.artist.trimmed().isEmpty()
+				? meta.title.trimmed()
+				: (meta.artist.trimmed() + u" "_q + meta.title.trimmed());
+			q.addQueryItem(u"term"_q, term);
+			q.addQueryItem(u"media"_q, u"music"_q);
+			q.addQueryItem(u"entity"_q, u"song"_q);
+			q.addQueryItem(u"limit"_q, u"1"_q);
+			url.setQuery(q);
+			QNetworkRequest req(url);
+			req.setTransferTimeout(3000);
+			auto *rep = mgr->get(req);
+			QObject::connect(rep, &QNetworkReply::finished, qApp, [=] {
+				rep->deleteLater();
+				QString art;
+				if (rep->error() == QNetworkReply::NoError) {
+					const auto arr = QJsonDocument::fromJson(rep->readAll()).object()[u"results"_q].toArray();
+					if (!arr.isEmpty()) {
+						art = arr.first().toObject()[u"artworkUrl100"_q].toString();
+						if (!art.isEmpty()) art.replace(u"100x100"_q, u"400x400"_q);
+					}
+				}
+				if (ownedMgr) mgr->deleteLater();
+				if (!art.isEmpty()) {
+					fetchCoverUrl(art, QString());
+				} else {
+					DispatchAudioToTelegramSaved(filePath, meta, QImage());
+				}
+			});
+			return;
+		}
+	}
+
+	DispatchAudioToTelegramSaved(filePath, meta, QImage());
 }
 
 void ForwardTelegramTrackToSaved(const FullMsgId &fullId, DocumentData *doc) {
@@ -1502,7 +1737,13 @@ void ForwardTelegramTrackToSaved(const FullMsgId &fullId, DocumentData *doc) {
 	}
 	const auto path = doc->filepath(true);
 	if (!path.isEmpty() && QFileInfo::exists(path)) {
-		SendAudioToTelegramSaved(path);
+		SavedAudioMeta meta;
+		if (const auto song = doc->song()) {
+			meta.title = song->title;
+			meta.artist = song->performer;
+		}
+		meta.durationSec = int(doc->duration() / 1000);
+		SendAudioToTelegramSaved(path, std::move(meta));
 	} else {
 		controller->showToast(u"Трек ещё не загружен на диск."_q);
 	}
@@ -1836,6 +2077,7 @@ public:
 			: ExtractDominantColor(img, QColor(0x9a, 0xa8, 0xff));
 		update();
 	}
+	[[nodiscard]] const QImage &cover() const { return _cover; }
 
 	void setTrackMeta(const QString &title, const QString &artist, const QString &badge, const QColor &badgeCol) {
 		if (_title == title && _artist == artist && _badge == badge && _badgeColor == badgeCol) return;
@@ -10266,6 +10508,43 @@ private:
 		if (stepPlaylist(-1)) return;
 	}
 
+	[[nodiscard]] QNetworkAccessManager *coverNetForUrl(const QString &url) {
+		if (_proxyMgr && _proxyMgr->hasWorkingProxy()) {
+			const auto m = _proxyMgr->mode();
+			const bool maybeBlocked = url.contains(u"sndcdn.com"_q, Qt::CaseInsensitive)
+				|| url.contains(u"ytimg.com"_q, Qt::CaseInsensitive)
+				|| url.contains(u"googleusercontent.com"_q, Qt::CaseInsensitive)
+				|| url.contains(u"scdn.co"_q, Qt::CaseInsensitive);
+			if (m == u"always"_q || (m == u"custom"_q && maybeBlocked)) {
+				_proxyMgr->applyTo(_proxyNet);
+				return _proxyNet;
+			}
+		}
+		return _net;
+	}
+
+	[[nodiscard]] SavedAudioMeta makeSavedMeta(const MusicTrack &t, bool useHeroCover) const {
+		SavedAudioMeta m;
+		m.title = t.title;
+		m.artist = t.artist;
+		m.coverUrl = t.coverUrl;
+		m.coverPath = t.coverPath;
+		m.durationSec = t.durationSec;
+		if (useHeroCover && _hero && !_hero->cover().isNull()) {
+			m.coverImage = _hero->cover();
+		}
+		return m;
+	}
+
+	[[nodiscard]] SavedAudioMeta makeSavedMeta(const CatalogTrackRef &ct) const {
+		SavedAudioMeta m;
+		m.title = ct.title;
+		m.artist = ct.artist;
+		m.coverUrl = ct.coverUrl;
+		m.durationSec = ct.durationSec;
+		return m;
+	}
+
 	void sendActiveTrackToSaved() {
 		if (_mode == Mode::TelegramLive) {
 			const auto cur = ::Media::Player::instance()->current(AudioMsgId::Type::Song);
@@ -10275,7 +10554,9 @@ private:
 			}
 		}
 		if (!_currentLocalTrack.localPath.isEmpty() && QFileInfo::exists(_currentLocalTrack.localPath)) {
-			SendAudioToTelegramSaved(_currentLocalTrack.localPath);
+			auto meta = makeSavedMeta(_currentLocalTrack, true);
+			auto *mgr = coverNetForUrl(meta.coverUrl);
+			SendAudioToTelegramSaved(_currentLocalTrack.localPath, std::move(meta), mgr);
 			return;
 		}
 		sendSelectedRowToSaved();
@@ -10291,25 +10572,42 @@ private:
 		} else if (row.kind == UnifiedRow::Kind::Liked && row.index >= 0 && row.index < int(Current().likedTracks.size())) {
 			const auto &t = Current().likedTracks[row.index];
 			if (!t.localPath.isEmpty() && QFileInfo::exists(t.localPath)) {
-				SendAudioToTelegramSaved(t.localPath);
+				const bool isPlayingThis = (_currentLocalTrack.localPath == t.localPath);
+				auto meta = makeSavedMeta(t, isPlayingThis);
+				auto *mgr = coverNetForUrl(meta.coverUrl);
+				SendAudioToTelegramSaved(t.localPath, std::move(meta), mgr);
 			} else {
 				ShowToast(u"Сначала включи трек или скачай его, чтобы переслать в Избранное."_q);
 			}
 		} else if (row.kind == UnifiedRow::Kind::SoundCloud && row.index < int(_scTracks.size())) {
-			resolveAndCacheSoundCloud(_scTracks[row.index], 0, [](const QString &cachedPath) {
-				SendAudioToTelegramSaved(cachedPath);
+			const auto meta = makeSavedMeta(_scTracks[row.index]);
+			const auto weak = QPointer<MusicHubWidget>(this);
+			resolveAndCacheSoundCloud(_scTracks[row.index], 0, [weak, meta](const QString &cachedPath) {
+				auto *mgr = weak ? weak->coverNetForUrl(meta.coverUrl) : nullptr;
+				SendAudioToTelegramSaved(cachedPath, meta, mgr);
 			});
 		} else if (row.kind == UnifiedRow::Kind::Yandex && row.index < int(_ymTracks.size())) {
-			resolveAndCacheYandex(_ymTracks[row.index], 0, [](const QString &cachedPath) {
-				SendAudioToTelegramSaved(cachedPath);
+			const auto meta = makeSavedMeta(_ymTracks[row.index]);
+			const auto weak = QPointer<MusicHubWidget>(this);
+			resolveAndCacheYandex(_ymTracks[row.index], 0, [weak, meta](const QString &cachedPath) {
+				auto *mgr = weak ? weak->coverNetForUrl(meta.coverUrl) : nullptr;
+				SendAudioToTelegramSaved(cachedPath, meta, mgr);
 			});
 		} else if (row.kind == UnifiedRow::Kind::Audius && row.index < int(_audiusTracks.size())) {
-			resolveAndCacheAudius(_audiusTracks[row.index], 0, [](const QString &cachedPath) {
-				SendAudioToTelegramSaved(cachedPath);
+			const auto meta = makeSavedMeta(_audiusTracks[row.index]);
+			const auto weak = QPointer<MusicHubWidget>(this);
+			resolveAndCacheAudius(_audiusTracks[row.index], 0, [weak, meta](const QString &cachedPath) {
+				auto *mgr = weak ? weak->coverNetForUrl(meta.coverUrl) : nullptr;
+				SendAudioToTelegramSaved(cachedPath, meta, mgr);
 			});
 		} else if (row.kind == UnifiedRow::Kind::Local && row.index < int(Current().library.size())) {
 			const auto &t = Current().library[row.index];
-			if (!t.localPath.isEmpty() && QFileInfo::exists(t.localPath)) SendAudioToTelegramSaved(t.localPath);
+			if (!t.localPath.isEmpty() && QFileInfo::exists(t.localPath)) {
+				const bool isPlayingThis = (_currentLocalTrack.localPath == t.localPath);
+				auto meta = makeSavedMeta(t, isPlayingThis);
+				auto *mgr = coverNetForUrl(meta.coverUrl);
+				SendAudioToTelegramSaved(t.localPath, std::move(meta), mgr);
+			}
 		}
 	}
 
