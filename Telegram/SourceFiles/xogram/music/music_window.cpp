@@ -8132,7 +8132,7 @@ private:
 				hUrl.setQuery(hq);
 				auto *hRep = weak->_net->get(makeSoundCloudRequest(hUrl));
 				auto sharedPl = std::make_shared<MusicPlaylist>(std::move(pl));
-				connect(hRep, &QNetworkReply::finished, weak, [=] {
+				QObject::connect(hRep, &QNetworkReply::finished, weak, [=] {
 					hRep->deleteLater();
 					if (!weak) return;
 					if (hRep->error() == QNetworkReply::NoError) {
@@ -9482,7 +9482,7 @@ private:
 					}
 					if (weak->_statusLbl) weak->_statusLbl->setText(u"⚡ Загрузка SoundCloud…"_q);
 					auto *dlRep = weak->_net->get(makeMediaDownloadRequest(QUrl(streamUrlStr)));
-					connect(dlRep, &QNetworkReply::finished, weak, [=] {
+					QObject::connect(dlRep, &QNetworkReply::finished, weak, [=] {
 						dlRep->deleteLater();
 						if (!weak || (sGen != 0 && weak->_streamGen != sGen)) {
 							auto keepAlive = std::move(chain->tryNext);
@@ -10764,7 +10764,7 @@ private:
 		for (int i = 0; i < int(Current().library.size()); ++i) {
 			pushMatches(Current().library[i].artist, Current().library[i].title, u"local"_q, { UnifiedRow::Kind::Local, i });
 		}
-		std::mt19937 rng(uint32_t(QDateTime::currentMSecsSinceEpoch()));
+		std::mt19937 rng{ uint32_t(QDateTime::currentMSecsSinceEpoch()) };
 		std::shuffle(matched.begin(), matched.end(), rng);
 		std::shuffle(fallback.begin(), fallback.end(), rng);
 		_waveQueue = std::move(matched);

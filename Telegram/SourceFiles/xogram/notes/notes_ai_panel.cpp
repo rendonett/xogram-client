@@ -473,10 +473,10 @@ AiPanel::AiPanel(QWidget *parent, AiContext context)
 , _clear(Ui::CreateChild<IconButton>(this, st::notesIconAiClear))
 , _close(Ui::CreateChild<IconButton>(this, st::notesCloseIcon))
 , _chat(Ui::CreateChild<QTextBrowser>(this))
+, _mode(Ui::CreateChild<Chip>(this, u"Plugins"_q))
 , _input(Ui::CreateChild<Input>(this))
 , _send(Ui::CreateChild<IconButton>(this, st::notesSendIcon))
-, _stop(Ui::CreateChild<IconButton>(this, st::notesIconAiStop))
-, _mode(Ui::CreateChild<Chip>(this, u"Plugins"_q)) {
+, _stop(Ui::CreateChild<IconButton>(this, st::notesIconAiStop)) {
 	_pluginEngine = std::make_unique<Ai::Engine>(PluginTools(), Ai::Engine::Callbacks{
 		.updated = [=] { renderDelayed(); },
 		.runTool = [=](const Ai::ToolCall &call) {

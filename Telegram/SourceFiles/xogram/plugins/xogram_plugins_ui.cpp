@@ -1266,7 +1266,7 @@ void BundledLibraryBox(
 			if (!installedIds.contains(item.id)) {
 				if (InstallPlugin(item.path)[u"ok"_q].toBool()) {
 					if (kDefaultOff.contains(item.id)) {
-						SetEnabled(item.id, false);
+						(void)SetEnabled(item.id, false);
 					}
 					++count;
 				}

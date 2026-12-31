@@ -149,10 +149,10 @@ protected:
 			return;
 		}
 		const auto x = e->pos().x();
-		const auto near = std::min(
+		const auto dist = std::min(
 			std::abs(x - xFor(_from)),
 			std::abs(x - xFor(_till)));
-		setCursor((_dragging != Handle::None || near < st::xoWaveHandle)
+		setCursor((_dragging != Handle::None || dist < st::xoWaveHandle)
 			? style::cur_sizehor
 			: style::cur_default);
 		if (_dragging == Handle::None) {

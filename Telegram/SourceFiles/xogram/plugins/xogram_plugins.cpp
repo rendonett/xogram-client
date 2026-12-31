@@ -244,7 +244,7 @@ void LogError(const char *where, const std::exception &e) {
 
 // Calls xogram_runtime.host.<name>(...) with the GIL held.
 template <typename ...Args>
-[[nodiscard]] py::object CallHost(const char *name, Args &&...args) {
+py::object CallHost(const char *name, Args &&...args) {
 	return S().host->attr(name)(std::forward<Args>(args)...);
 }
 

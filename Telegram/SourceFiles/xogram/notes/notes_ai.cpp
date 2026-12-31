@@ -835,7 +835,7 @@ void Engine::handleAnthropic(
 	if (type == u"content_block_start"_q) {
 		_blocks[index] = object.value(u"content_block"_q).toObject();
 		_blockJson[index] = QString();
-		current();
+		(void)current();
 	} else if (type == u"content_block_delta"_q) {
 		const auto delta = object.value(u"delta"_q).toObject();
 		const auto kind = delta.value(u"type"_q).toString();

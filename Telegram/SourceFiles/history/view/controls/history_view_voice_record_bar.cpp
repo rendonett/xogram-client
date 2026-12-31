@@ -2922,7 +2922,7 @@ void VoiceRecordBar::setTranscribeButtonVisible(bool visible) {
 		auto btn = std::make_unique<TranscribePillButton>(_outerContainer);
 		btn->setClickedCallback([=] {
 			if (_listen && !_data.content.isEmpty()) {
-				_listen->applyTrimBeforeSend();
+				(void)_listen->applyTrimBeforeSend();
 				auto bytes = _data.content;
 				clearListenState();
 				hideFast();

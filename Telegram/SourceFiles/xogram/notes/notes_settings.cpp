@@ -160,17 +160,17 @@ QString Folder() {
 }
 
 bool Shown() {
-	Current();
+	(void)Current();
 	return S().shown.current();
 }
 
 rpl::producer<bool> ShownValue() {
-	Current();
+	(void)Current();
 	return S().shown.value();
 }
 
 void SetShown(bool shown) {
-	Current();
+	(void)Current();
 	if (S().shown.current() != shown) {
 		S().shown = shown;
 		SaveDelayed();

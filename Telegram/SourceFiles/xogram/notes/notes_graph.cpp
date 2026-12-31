@@ -507,9 +507,9 @@ void GraphView::paintEvent(QPaintEvent *e) {
 		if (!node.visible) {
 			continue;
 		}
-		const auto near = hovering && highlighted(i);
+		const auto isNear = hovering && highlighted(i);
 		const auto current = (node.id == _current);
-		auto alpha = near ? 1. : hovering ? zoomAlpha * dim : zoomAlpha;
+		auto alpha = isNear ? 1. : hovering ? zoomAlpha * dim : zoomAlpha;
 		if (current) {
 			alpha = std::max(alpha, 0.85);
 		}

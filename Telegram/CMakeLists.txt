@@ -339,6 +339,7 @@ target_link_libraries(Telegram PRIVATE pybind11::embed)
 target_compile_definitions(Telegram
 PRIVATE
     XOGRAM_PYTHON_SOURCE_DIR="${src_loc}/xogram/python"
+    $<$<BOOL:${WIN32}>:_SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING>
 )
 
 set(ayugram_files
