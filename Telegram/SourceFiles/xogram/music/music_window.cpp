@@ -8086,7 +8086,7 @@ private:
 			url.setQuery(q);
 			ShowToast(u"Загружаем плейлист SoundCloud…"_q);
 			auto *reply = weak->_net->get(makeSoundCloudRequest(url));
-			connect(reply, &QNetworkReply::finished, weak, [=] {
+			QObject::connect(reply, &QNetworkReply::finished, weak, [weak, reply, cid] {
 				reply->deleteLater();
 				if (!weak || reply->error() != QNetworkReply::NoError) {
 					ShowToast(u"Не удалось загрузить плейлист SoundCloud."_q);
@@ -8102,7 +8102,7 @@ private:
 				for (const auto &v : root[u"tracks"_q].toArray()) {
 					const auto o = v.toObject();
 					if (o.contains(u"title"_q) && !o[u"title"_q].toString().isEmpty()) {
-						pl.tracks.push_back(catalogToMusicTrack(parseSoundCloudTrackObj(o)));
+						pl.tracks.push_back(MusicHubWidget::catalogToMusicTrack(MusicHubWidget::parseSoundCloudTrackObj(o)));
 					} else if (o.contains(u"id"_q) && missingIds.size() < 50) {
 						missingIds << QString::number(o[u"id"_q].toVariant().toLongLong());
 					}
@@ -8130,16 +8130,16 @@ private:
 				hq.addQueryItem(u"ids"_q, missingIds.join(u","_q));
 				hq.addQueryItem(u"client_id"_q, cid);
 				hUrl.setQuery(hq);
-				auto *hRep = weak->_net->get(makeSoundCloudRequest(hUrl));
+				auto *hRep = weak->_net->get(MusicHubWidget::makeSoundCloudRequest(hUrl));
 				auto sharedPl = std::make_shared<MusicPlaylist>(std::move(pl));
-				QObject::connect(hRep, &QNetworkReply::finished, weak, [=] {
+				QObject::connect(hRep, &QNetworkReply::finished, weak, [weak, hRep, sharedPl, finishSave] {
 					hRep->deleteLater();
 					if (!weak) return;
 					if (hRep->error() == QNetworkReply::NoError) {
 						for (const auto &v : QJsonDocument::fromJson(hRep->readAll()).array()) {
-							auto ct = parseSoundCloudTrackObj(v.toObject());
+							auto ct = MusicHubWidget::parseSoundCloudTrackObj(v.toObject());
 							if (!ct.id.isEmpty() && !ct.title.isEmpty()) {
-								sharedPl->tracks.push_back(catalogToMusicTrack(ct));
+								sharedPl->tracks.push_back(MusicHubWidget::catalogToMusicTrack(ct));
 							}
 						}
 					}
@@ -9447,7 +9447,7 @@ private:
 
 				auto *resMgr = forceProxy ? weak->_proxyNet : weak->_net;
 				auto *resRep = resMgr->get(makeSoundCloudRequest(resolveUrl));
-				connect(resRep, &QNetworkReply::finished, weak, [=] {
+				QObject::connect(resRep, &QNetworkReply::finished, weak, [weak, resRep, chain, cacheDir, safeId, cand, sGen] {
 					resRep->deleteLater();
 					if (!weak || (sGen != 0 && weak->_streamGen != sGen)) {
 						auto keepAlive = std::move(chain->tryNext);
@@ -9481,8 +9481,8 @@ private:
 						return;
 					}
 					if (weak->_statusLbl) weak->_statusLbl->setText(u"⚡ Загрузка SoundCloud…"_q);
-					auto *dlRep = weak->_net->get(makeMediaDownloadRequest(QUrl(streamUrlStr)));
-					QObject::connect(dlRep, &QNetworkReply::finished, weak, [=] {
+					auto *dlRep = weak->_net->get(MusicHubWidget::makeMediaDownloadRequest(QUrl(streamUrlStr)));
+					QObject::connect(dlRep, &QNetworkReply::finished, weak, [weak, dlRep, chain, destPath, sGen] {
 						dlRep->deleteLater();
 						if (!weak || (sGen != 0 && weak->_streamGen != sGen)) {
 							auto keepAlive = std::move(chain->tryNext);
