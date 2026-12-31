@@ -335,7 +335,10 @@ list(APPEND xogram_files
         xogram/plugins/xogram_plugins_workshop.cpp
         xogram/plugins/xogram_plugins_workshop.h
 )
-target_link_libraries(Telegram PRIVATE pybind11::embed)
+target_link_libraries(Telegram PRIVATE
+    pybind11::embed
+    $<$<BOOL:${WIN32}>:dnsapi>
+)
 target_compile_definitions(Telegram
 PRIVATE
     XOGRAM_PYTHON_SOURCE_DIR="${src_loc}/xogram/python"
