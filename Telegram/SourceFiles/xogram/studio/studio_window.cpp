@@ -22,6 +22,7 @@
 #include "storage/localimageloader.h"
 #include "storage/storage_media_prepare.h"
 #include "ui/chat/attach/attach_prepare.h"
+#include "ui/delayed_activation.h"
 #include "ui/painter.h"
 #include "ui/widgets/popup_menu.h"
 #include "window/window_controller.h"
@@ -55,9 +56,11 @@
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QSaveFile>
+#include <QtCore/QTimer>
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QScreen>
+#include <QtWidgets/QApplication>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QGridLayout>
@@ -1259,9 +1262,25 @@ Window::Window(OpenArgs args)
 	setGeometry(QRect(
 		available.center() - QPoint(size.width() / 2, size.height() / 2),
 		size));
+	Ui::PreventDelayedActivation();
 	show();
-	activateWindow();
+	raise();
+	Ui::ActivateWindow(this);
 	_canvas->setFocus();
+#ifdef Q_OS_WIN
+	QTimer::singleShot(220, this, [this] {
+		if (!isVisible() || isMinimized() || isActiveWindow()) {
+			return;
+		}
+		if (const auto active = QApplication::activeWindow(); active && active != this) {
+			raise();
+			activateWindow();
+			if (_canvas) {
+				_canvas->setFocus();
+			}
+		}
+	});
+#endif
 	if (ask) {
 		crl::on_main(this, [=] {
 			if (const auto chosen = AskNewCanvas(this, _args.newSize, _settings.secondary)) {
@@ -3624,7 +3643,12 @@ void Window::closeEvent(QCloseEvent *e) {
 } // namespace
 
 void OpenStudio(OpenArgs args) {
-	new Window(std::move(args));
+	Ui::PreventDelayedActivation();
+	auto shared = std::make_shared<OpenArgs>(std::move(args));
+	crl::on_main([shared = std::move(shared)] {
+		Ui::PreventDelayedActivation();
+		new Window(std::move(*shared));
+	});
 }
 
 } // namespace Xogram::Studio

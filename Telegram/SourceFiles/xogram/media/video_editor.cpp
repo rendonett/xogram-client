@@ -15,6 +15,7 @@
 #include "storage/localimageloader.h"
 #include "storage/storage_media_prepare.h"
 #include "ui/chat/attach/attach_prepare.h"
+#include "ui/delayed_activation.h"
 #include "ui/layers/show.h"
 #include "window/window_controller.h"
 #include "window/window_peer_menu.h"
@@ -62,6 +63,7 @@ extern "C" {
 #include <QtGui/QPainterPath>
 #include <QtGui/QScreen>
 #include <QtGui/QWheelEvent>
+#include <QtWidgets/QApplication>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QColorDialog>
 #include <QtWidgets/QComboBox>
@@ -4480,8 +4482,21 @@ public:
 		const auto avail = screen ? screen->availableGeometry() : QRect(0, 0, 1440, 900);
 		const QSize sz(std::min(1400, avail.width() - 44), std::min(860, avail.height() - 44));
 		setGeometry(QRect(avail.center() - QPoint(sz.width() / 2, sz.height() / 2), sz));
+		Ui::PreventDelayedActivation();
 		QWidget::show();
-		activateWindow();
+		raise();
+		Ui::ActivateWindow(this);
+#ifdef Q_OS_WIN
+		QTimer::singleShot(220, this, [this] {
+			if (!isVisible() || isMinimized() || isActiveWindow()) {
+				return;
+			}
+			if (const auto active = QApplication::activeWindow(); active && active != this) {
+				raise();
+				activateWindow();
+			}
+		});
+#endif
 	}
 
 protected:
@@ -7395,7 +7410,12 @@ void OpenEditor(
 		std::shared_ptr<Ui::Show> show,
 		QString initialPath,
 		Fn<void(QString exportedPath, bool asRound, bool asSticker)> onExport) {
-	new MotionWindow(std::move(show), initialPath, std::move(onExport));
+	Ui::PreventDelayedActivation();
+	auto sharedOnExport = std::make_shared<Fn<void(QString, bool, bool)>>(std::move(onExport));
+	crl::on_main([show = std::move(show), initialPath = std::move(initialPath), sharedOnExport = std::move(sharedOnExport)] {
+		Ui::PreventDelayedActivation();
+		new MotionWindow(show, initialPath, std::move(*sharedOnExport));
+	});
 }
 
 } // namespace Xogram::VideoEditor

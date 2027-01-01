@@ -11,11 +11,14 @@
 #include "data/data_photo_media.h"
 #include "history/history.h"
 #include "history/history_item.h"
+#include "ui/delayed_activation.h"
 #include "ui/image/image.h"
 #include "ui/widgets/popup_menu.h"
 #include "window/window_controller.h"
 #include "xogram/studio/studio_window.h"
 #include "styles/style_menu_icons.h"
+
+#include <QtCore/QPointer>
 
 namespace Xogram::Studio {
 
@@ -28,6 +31,7 @@ void FillMessageMenu(
 		return;
 	}
 	const auto origin = Data::FileOriginMessage(item->fullId());
+	const auto weakMenu = QPointer<Ui::PopupMenu>(menu.get());
 	menu->addAction(u"Open in xogram Canvas"_q, [=] {
 		const auto view = photo->createMediaView();
 		const auto image = view->image(Data::PhotoSize::Large);
@@ -37,6 +41,13 @@ void FillMessageMenu(
 				window->showToast(u"The photo is loading, try again in a moment."_q);
 			}
 			return;
+		}
+		// Prevent PopupMenu's fade-out hide & destructor from reactivating
+		// the main Telegram window on top of xogram Canvas (especially on Windows).
+		Ui::PreventDelayedActivation();
+		if (const auto m = weakMenu.data()) {
+			m->discardParentReActivate();
+			m->hideMenu(true);
 		}
 		OpenStudio({
 			.image = image->original(),
