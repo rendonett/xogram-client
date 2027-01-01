@@ -6,6 +6,7 @@
 
 #include "xogram/plugins/xogram_plugins_internal.h"
 
+#include <QtCore/QLibrary>
 #include <QtCore/QStandardPaths>
 #include <pybind11/embed.h>
 #include <pybind11/functional.h>
@@ -1259,8 +1260,47 @@ void Start() {
 				qputenv("PYTHONHOME", appImgRoot.toUtf8());
 			}
 		}
+#ifdef Q_OS_WIN
+		// tdesktop's InitDynamicLibraries() locks DLL search to System32 only; allow bundled
+		// python_home/ and python_home/DLLs/ (while still blocking CWD hijack) so .pyd extensions
+		// (_ssl, cryptography, lxml, PIL) can load libssl-3.dll / libcrypto-3.dll / libffi-8.dll.
+		{
+			using SetDefDirsFn = int (__stdcall *)(unsigned long);
+			using AddDllDirFn = void * (__stdcall *)(const wchar_t *);
+			if (const auto setDef = reinterpret_cast<SetDefDirsFn>(
+					QLibrary::resolve(u"kernel32"_q, "SetDefaultDllDirectories"))) {
+				// LOAD_LIBRARY_SEARCH_DEFAULT_DIRS (0x1000) = AppDir | System32 | UserDirs
+				(void)setDef(0x00001000UL);
+			}
+			if (const auto addDir = reinterpret_cast<AddDllDirFn>(
+					QLibrary::resolve(u"kernel32"_q, "AddDllDirectory"))) {
+				for (const auto &rel : { u""_q, u"python_home"_q, u"python_home/DLLs"_q }) {
+					const auto dirPath = QDir::cleanPath(cExeDir() + rel);
+					if (QDir(dirPath).exists()) {
+						const auto native = QDir::toNativeSeparators(dirPath).toStdWString();
+						(void)addDir(native.c_str());
+					}
+				}
+			}
+		}
+#endif // Q_OS_WIN
 		py::initialize_interpreter(false);
 		{
+#ifdef Q_OS_WIN
+			try {
+				auto osMod = py::module_::import("os");
+				if (py::hasattr(osMod, "add_dll_directory")) {
+					for (const auto &rel : { u""_q, u"python_home"_q, u"python_home/DLLs"_q }) {
+						const auto dirPath = QDir::cleanPath(cExeDir() + rel);
+						if (QDir(dirPath).exists()) {
+							(void)osMod.attr("add_dll_directory")(
+								QDir::toNativeSeparators(dirPath).toStdString());
+						}
+					}
+				}
+			} catch (...) {
+			}
+#endif // Q_OS_WIN
 			auto sys = py::module_::import("sys");
 			auto argv = py::list();
 			argv.append("xogram");
