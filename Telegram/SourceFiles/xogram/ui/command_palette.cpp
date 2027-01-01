@@ -26,6 +26,7 @@
 #include "xogram/plugins/xogram_plugins_internal.h"
 #include "xogram/music/music_window.h"
 #include "xogram/studio/studio_window.h"
+#include "xogram/updater/xogram_updater.h"
 #include "xogram/voicemod/voicemod_studio.h"
 #include "xogram/tour.h"
 #include "styles/style_boxes.h"
@@ -312,6 +313,12 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 			u"Remove background, white outline, shadow, 512px pack & @Stickers"_q,
 			colTool, u"sticker pack webp webm cutout background"_q,
 			[=] { if (const auto c = weak.get()) Xogram::MediaTools::ShowStickerPackBox(c); },
+		});
+		commands->push_back({
+			u"UPDATE"_q, u"Updates & Backup — Check / Rollback"_q,
+			u"Check GitHub Releases, auto-update with backup & 1-click rollback"_q,
+			colTool, u"update upgrade rollback backup version github release"_q,
+			[=] { if (const auto c = weak.get()) Xogram::Updater::ShowBox(c->uiShow()); },
 		});
 		commands->push_back({
 			u"CONVERT"_q, u"Universal File Converter…"_q,

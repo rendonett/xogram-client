@@ -98,6 +98,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_main_menu.h"
 #include "window/window_session_controller.h"
 #include "window/window_slide_animation.h"
+#include "xogram/updater/xogram_updater.h"
 
 #include "styles/style_chat.h"
 #include "styles/style_chat_helpers.h"
@@ -568,6 +569,12 @@ Widget::Widget(
 			checker.ready()
 		) | rpl::on_next([=] {
 			checkUpdateStatus();
+		}, lifetime());
+	} else {
+		rpl::single(rpl::empty) | rpl::then(
+			Xogram::Updater::Changes()
+		) | rpl::on_next([=] {
+			checkXogramUpdateStatus();
 		}, lifetime());
 	}
 
@@ -2717,6 +2724,38 @@ void Widget::checkUpdateStatus() {
 		_updateTelegram.destroy();
 	}
 	updateControlsGeometry();
+}
+
+void Widget::checkXogramUpdateStatus() {
+	if (_layout == Layout::Child) {
+		return;
+	}
+	const auto snap = Xogram::Updater::Current();
+	if (snap.shouldShowBanner()) {
+		const auto text = snap.bannerText();
+		if (!_updateTelegram) {
+			_updateTelegram.create(
+				this,
+				text,
+				st::dialogsUpdateButton,
+				st::dialogsInstallUpdate,
+				st::dialogsInstallUpdateOver,
+				true);
+			_updateTelegram->show();
+			_updateTelegram->setClickedCallback([=] {
+				Xogram::Updater::ShowBox(controller()->uiShow());
+			});
+			if (_connecting) {
+				_connecting->raise();
+			}
+			updateControlsGeometry();
+		} else {
+			_updateTelegram->setText(text);
+		}
+	} else if (_updateTelegram) {
+		_updateTelegram.destroy();
+		updateControlsGeometry();
+	}
 }
 
 void Widget::setInnerFocus(bool unfocusSearch) {

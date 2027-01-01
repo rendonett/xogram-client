@@ -32,6 +32,7 @@
 #include "xogram/appearance/appearance_settings.h"
 #include "xogram/music/music_window.h"
 #include "xogram/plugins/xogram_plugins.h"
+#include "xogram/updater/xogram_updater.h"
 #include "xogram/voicemod/voicemod_studio.h"
 
 #include <QDesktopServices>
@@ -75,7 +76,7 @@ void BuildVersionInfo(SectionBuilder &builder) {
 				ctx.container,
 				rpl::single(
 					QString("xogram v")
-					+ QString::fromLatin1(AppVersionStr)),
+					+ Xogram::Updater::CurrentVersion()),
 				st::boxTitle),
 			.align = style::al_top,
 		};
@@ -152,6 +153,25 @@ void BuildCategories(SectionBuilder &builder) {
 		.title = rpl::single(u"xogram Music & Player"_q),
 		.icon = { &st::menuIconSoundOn },
 		.onClick = [=] { Xogram::Music::OpenPlayer(controller->uiShow(), 0); },
+	});
+	builder.addButton({
+		.id = u"xogram/updater"_q,
+		.title = rpl::single(u"Updates & Backup"_q),
+		.icon = { &st::menuIconInfo },
+		.label = rpl::single(rpl::empty)
+			| rpl::then(Xogram::Updater::Changes())
+			| rpl::map([] {
+				const auto snap = Xogram::Updater::Current();
+				if (snap.state == Xogram::Updater::State::Available
+					&& !snap.release.version.isEmpty()) {
+					return u"v%1 available"_q.arg(snap.release.version);
+				}
+				if (snap.backup.exists) {
+					return u"v%1 · backup"_q.arg(snap.currentVersion);
+				}
+				return u"v%1"_q.arg(snap.currentVersion);
+			}),
+		.onClick = [=] { Xogram::Updater::ShowBox(controller->uiShow()); },
 	});
 	if (const auto cpBtn = builder.addButton({
 		.id = u"xogram/command_palette"_q,

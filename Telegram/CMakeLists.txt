@@ -184,9 +184,28 @@ if (EXISTS "${_xogram_whisper_lib}")
     )
 endif()
 
+set(XOGRAM_RELEASE_VERSION "" CACHE STRING "xogram release version for in-app GitHub updater")
+if (NOT XOGRAM_RELEASE_VERSION STREQUAL "")
+    set(_xogram_ver_header "${CMAKE_CURRENT_BINARY_DIR}/xogram_release_version.h")
+    set(_xogram_ver_content "#pragma once\n#define XOGRAM_RELEASE_VERSION \"${XOGRAM_RELEASE_VERSION}\"\n")
+    set(_xogram_ver_old "")
+    if (EXISTS "${_xogram_ver_header}")
+        file(READ "${_xogram_ver_header}" _xogram_ver_old)
+    endif()
+    if (NOT _xogram_ver_old STREQUAL _xogram_ver_content)
+        file(WRITE "${_xogram_ver_header}" "${_xogram_ver_content}")
+    endif()
+    set_source_files_properties(
+        SourceFiles/xogram/updater/xogram_updater.cpp
+        PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}"
+    )
+endif()
+
 set(xogram_files
         xogram/tour.cpp
         xogram/tour.h
+        xogram/updater/xogram_updater.cpp
+        xogram/updater/xogram_updater.h
         xogram/xogram_branding.cpp
         xogram/xogram_branding.h
         xogram/ai/ai_translator.cpp
