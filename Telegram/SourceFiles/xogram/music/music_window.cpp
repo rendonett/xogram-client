@@ -11,6 +11,7 @@
 #include "data/data_document.h"
 #include "data/data_document_media.h"
 #include "data/data_file_origin.h"
+#include "data/data_forum_topic.h"
 #include "data/data_media_types.h"
 #include "data/data_saved_music.h"
 #include "data/data_session.h"
@@ -66,16 +67,21 @@
 #include <QtCore/QJsonObject>
 #include <QtCore/QPointer>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QSaveFile>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTimer>
 #include <QtCore/QUrl>
 #include <QtCore/QUrlQuery>
+#include <QtGui/QClipboard>
 #include <QtGui/QDesktopServices>
+#include <QtGui/QGuiApplication>
+#include <QtGui/QKeySequence>
 #include <QtGui/QLinearGradient>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtGui/QRadialGradient>
+#include <QtGui/QShortcut>
 #include <QtNetwork/QHostAddress>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
@@ -100,6 +106,7 @@
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QScrollArea>
+#include <QtWidgets/QScrollBar>
 #include <QtWidgets/QSlider>
 #include <QtWidgets/QStackedWidget>
 #include <QtWidgets/QStyledItemDelegate>
@@ -549,6 +556,215 @@ void DownloadYtDlpExactUrlAsync(
 		if (onFail) onFail();
 	});
 	proc->start(ytDlpPath, args);
+}
+
+// ============================================================================
+// Synced Karaoke LRC Parser + Delegate (Click any line to seek!)
+// ============================================================================
+struct SyncedLyricLine {
+	double timeSec = -1.0; // < 0 for unsynced plain lyrics
+	QString text;
+};
+
+[[nodiscard]] std::vector<SyncedLyricLine> ParseSyncedLrc(const QString &raw, bool *isSyncedOut = nullptr) {
+	std::vector<SyncedLyricLine> out;
+	bool hasTimestamps = false;
+	static const QRegularExpression tagRe(u"\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?\\]"_q);
+	const auto lines = raw.split(u'\n');
+	for (const auto &rawLine : lines) {
+		const QString trimmed = rawLine.trimmed();
+		if (trimmed.isEmpty()) continue;
+		auto it = tagRe.globalMatch(trimmed);
+		std::vector<double> times;
+		int lastEnd = 0;
+		while (it.hasNext()) {
+			const auto m = it.next();
+			const int mins = m.captured(1).toInt();
+			const int secs = m.captured(2).toInt();
+			const QString fracStr = m.captured(3);
+			double frac = 0.0;
+			if (fracStr.size() == 1) frac = fracStr.toDouble() / 10.0;
+			else if (fracStr.size() == 2) frac = fracStr.toDouble() / 100.0;
+			else if (fracStr.size() >= 3) frac = fracStr.left(3).toDouble() / 1000.0;
+			times.push_back(mins * 60.0 + secs + frac);
+			lastEnd = int(m.capturedEnd());
+		}
+		if (!times.empty()) {
+			hasTimestamps = true;
+			const QString lyricText = trimmed.mid(lastEnd).trimmed();
+			for (double t : times) {
+				out.push_back({ t, lyricText.isEmpty() ? u"♪  ♪  ♪"_q : lyricText });
+			}
+		} else {
+			// Skip LRC metadata tags like [ar:Artist], [ti:Title], [al:Album]
+			static const QRegularExpression metaRe(u"^\\[[a-zA-Z]+:.*\\]$"_q);
+			if (metaRe.match(trimmed).hasMatch()) continue;
+			out.push_back({ -1.0, trimmed });
+		}
+	}
+	if (hasTimestamps) {
+		out.erase(
+			std::remove_if(out.begin(), out.end(), [](const SyncedLyricLine &l) { return l.timeSec < 0.0; }),
+			out.end());
+		std::stable_sort(out.begin(), out.end(), [](const SyncedLyricLine &a, const SyncedLyricLine &b) {
+			return a.timeSec < b.timeSec;
+		});
+	}
+	if (isSyncedOut) *isSyncedOut = hasTimestamps;
+	return out;
+}
+
+class KaraokeLyricDelegate final : public QStyledItemDelegate {
+public:
+	explicit KaraokeLyricDelegate(QObject *parent = nullptr) : QStyledItemDelegate(parent) {}
+
+	void setActiveRow(int row) { _activeRow = row; }
+	void setAccentColor(const QColor &c) { _accent = c; }
+	void setLightMode(bool light) { _isLight = light; }
+
+	QSize sizeHint(const QStyleOptionViewItem &opt, const QModelIndex &idx) const override {
+		const bool active = (idx.row() == _activeRow);
+		const int w = std::max(320, opt.rect.width() - 32);
+		QFont f = opt.font;
+		f.setPixelSize(active ? 21 : 15);
+		f.setWeight(active ? QFont::ExtraBold : QFont::DemiBold);
+		const QFontMetrics fm(f);
+		const QRect br = fm.boundingRect(QRect(0, 0, w, 400), Qt::AlignHCenter | Qt::TextWordWrap, idx.data(Qt::DisplayRole).toString());
+		return QSize(opt.rect.width(), std::max(active ? 44 : 32, br.height() + (active ? 18 : 12)));
+	}
+
+	void paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &idx) const override {
+		p->save();
+		p->setRenderHint(QPainter::Antialiasing, true);
+		const QString text = idx.data(Qt::DisplayRole).toString();
+		const bool active = (idx.row() == _activeRow);
+		const bool past = (_activeRow >= 0 && idx.row() < _activeRow);
+		const bool hovered = (opt.state & QStyle::State_MouseOver);
+
+		QRectF r = opt.rect.adjusted(16, 2, -16, -2);
+		if (active) {
+			QColor glow = _accent;
+			glow.setAlpha(_isLight ? 30 : 48);
+			p->setPen(Qt::NoPen);
+			p->setBrush(glow);
+			p->drawRoundedRect(r, 12, 12);
+		} else if (hovered) {
+			p->setPen(Qt::NoPen);
+			p->setBrush(_isLight ? QColor(0, 0, 0, 14) : QColor(255, 255, 255, 16));
+			p->drawRoundedRect(r, 10, 10);
+		}
+
+		QFont f = opt.font;
+		f.setPixelSize(active ? 21 : 15);
+		f.setWeight(active ? QFont::ExtraBold : QFont::DemiBold);
+		p->setFont(f);
+
+		QColor fg;
+		if (active) {
+			fg = _isLight ? _accent.darker(130) : QColor(0xff, 0xff, 0xff);
+		} else if (past) {
+			fg = _isLight ? QColor(0x18, 0x1a, 0x22, 95) : QColor(0xff, 0xff, 0xff, 88);
+		} else {
+			fg = _isLight ? QColor(0x18, 0x1a, 0x22, 165) : QColor(0xff, 0xff, 0xff, 160);
+		}
+		p->setPen(fg);
+		p->drawText(r.adjusted(12, 4, -12, -4), Qt::AlignCenter | Qt::TextWordWrap, text);
+		p->restore();
+	}
+
+private:
+	int _activeRow = -1;
+	QColor _accent = QColor(0x63, 0x66, 0xf1);
+	bool _isLight = false;
+};
+
+// ============================================================================
+// Serverless Listening Party (#xgparty) Card Codec (Works in any Telegram chat!)
+// ============================================================================
+struct ListeningPartyPayload {
+	MusicTrack current;
+	double posSec = 0.0;
+	qint64 sentAtMs = 0;
+	bool playing = true;
+	std::vector<MusicTrack> queue;
+};
+
+[[nodiscard]] QString EncodeListeningPartyCard(const ListeningPartyPayload &party) {
+	auto serTrack = [](const MusicTrack &t) {
+		QJsonObject o;
+		o[u"t"_q] = t.title;
+		o[u"a"_q] = t.artist;
+		o[u"s"_q] = int(t.source);
+		if (!t.providerTrackId.isEmpty()) o[u"p"_q] = t.providerTrackId;
+		else if (!t.id.isEmpty()) o[u"p"_q] = t.id;
+		if (!t.coverUrl.isEmpty()) o[u"c"_q] = t.coverUrl;
+		if (t.durationSec > 0) o[u"d"_q] = t.durationSec;
+		return o;
+	};
+	QJsonObject root;
+	root[u"v"_q] = 1;
+	root[u"cur"_q] = serTrack(party.current);
+	root[u"pos"_q] = int(std::llround(std::max(0.0, party.posSec)));
+	root[u"ts"_q] = party.sentAtMs > 0 ? party.sentAtMs : QDateTime::currentMSecsSinceEpoch();
+	root[u"play"_q] = party.playing;
+	QJsonArray qArr;
+	for (size_t i = 0; i < party.queue.size() && i < 12; ++i) {
+		qArr.push_back(serTrack(party.queue[i]));
+	}
+	if (!qArr.isEmpty()) root[u"q"_q] = qArr;
+
+	const QByteArray b64 = QJsonDocument(root).toJson(QJsonDocument::Compact)
+		.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+	const QString label = party.current.artist.isEmpty()
+		? party.current.title
+		: (party.current.artist + u" — "_q + party.current.title);
+	const int pSec = int(std::floor(std::max(0.0, party.posSec)));
+	const QString timeStr = u"%1:%2"_q.arg(pSec / 60).arg(pSec % 60, 2, 10, QLatin1Char('0'));
+	QString msg = u"🎧 xogram Listening Party · Комната прослушивания\n"
+		"▶ %1\n"
+		"⏱ %2 · %3"_q
+			.arg(label, timeStr, party.playing ? u"Играет"_q : u"Пауза"_q);
+	if (!party.queue.empty()) {
+		msg += u" · Очередь: %1"_q.arg(party.queue.size());
+	}
+	msg += u"\n\nПКМ по сообщению в xogram → «Присоединиться к комнате»\n#xgparty v1|"_q
+		+ QString::fromLatin1(b64);
+	return msg;
+}
+
+[[nodiscard]] bool TryParseListeningPartyMessage(const QString &text, ListeningPartyPayload *out) {
+	const int idx = text.indexOf(u"#xgparty v1|"_q);
+	if (idx < 0) return false;
+	QString b64 = text.mid(idx + 12).trimmed();
+	const int sp = b64.indexOf(QRegularExpression(u"\\s"_q));
+	if (sp > 0) b64 = b64.left(sp);
+	const QByteArray raw = QByteArray::fromBase64(b64.toLatin1(), QByteArray::Base64UrlEncoding);
+	const auto doc = QJsonDocument::fromJson(raw);
+	if (!doc.isObject()) return false;
+	const auto root = doc.object();
+	auto parseTrack = [](const QJsonObject &o) {
+		MusicTrack t;
+		t.title = o[u"t"_q].toString().trimmed();
+		t.artist = o[u"a"_q].toString().trimmed();
+		t.source = TrackSource(o[u"s"_q].toInt(int(TrackSource::WebLink)));
+		t.providerTrackId = o[u"p"_q].toString().trimmed();
+		t.id = t.providerTrackId;
+		t.coverUrl = o[u"c"_q].toString().trimmed();
+		t.durationSec = o[u"d"_q].toInt(0);
+		return t;
+	};
+	ListeningPartyPayload p;
+	p.current = parseTrack(root[u"cur"_q].toObject());
+	if (p.current.title.isEmpty()) return false;
+	p.posSec = root[u"pos"_q].toDouble(0.0);
+	p.sentAtMs = root[u"ts"_q].toVariant().toLongLong();
+	p.playing = root[u"play"_q].toBool(true);
+	for (const auto &qv : root[u"q"_q].toArray()) {
+		const auto qt = parseTrack(qv.toObject());
+		if (!qt.title.isEmpty()) p.queue.push_back(qt);
+	}
+	if (out) *out = std::move(p);
+	return true;
 }
 
 struct SkinColors {
@@ -3775,7 +3991,25 @@ public:
 		_searchEdit->setObjectName(u"SearchBar"_q);
 		_searchEdit->setFixedHeight(38);
 		_searchEdit->setClearButtonEnabled(true);
-		_searchEdit->setPlaceholderText(u"Поиск треков, артистов, альбомов или по тексту (Яндекс · VK · SC · iTunes · TG)…"_q);
+		_searchEdit->setPlaceholderText(u"Поиск треков, артистов, альбомов или по тексту (Ctrl+K)…"_q);
+		auto *scCtrlK = new QShortcut(QKeySequence(u"Ctrl+K"_q), this);
+		scCtrlK->setContext(Qt::WidgetWithChildrenShortcut);
+		connect(scCtrlK, &QShortcut::activated, this, [=] {
+			if (_stack && _stack->currentIndex() != 0) switchTab(0);
+			if (_searchEdit) {
+				_searchEdit->setFocus();
+				_searchEdit->selectAll();
+			}
+		});
+		auto *scCtrlF = new QShortcut(QKeySequence(u"Ctrl+F"_q), this);
+		scCtrlF->setContext(Qt::WidgetWithChildrenShortcut);
+		connect(scCtrlF, &QShortcut::activated, this, [=] {
+			if (_stack && _stack->currentIndex() != 0) switchTab(0);
+			if (_searchEdit) {
+				_searchEdit->setFocus();
+				_searchEdit->selectAll();
+			}
+		});
 		connect(_searchEdit, &QLineEdit::textChanged, this, [=](const QString &txt) {
 			const bool hasQuery = !txt.trimmed().isEmpty();
 			if (hasQuery && _stack && _stack->currentIndex() != 0) {
@@ -3796,6 +4030,25 @@ public:
 			runUnifiedSearch(_searchEdit->text().trimmed());
 		});
 		topBar->addWidget(_searchEdit, 1);
+
+		_partyBanner = new QFrame(topBarWidget);
+		_partyBanner->setStyleSheet(u"QFrame { background: rgba(16,185,129,0.18); border: 1px solid rgba(16,185,129,0.38); border-radius: 12px; } QPushButton { background: transparent; border: none; color: #a7f3d0; font-weight: 700; padding: 2px 6px; font-size: 11px; } QPushButton:hover { color: #ffffff; }"_q);
+		auto *pbl = new QHBoxLayout(_partyBanner);
+		pbl->setContentsMargins(8, 2, 6, 2);
+		pbl->setSpacing(4);
+		_partyLabel = new QLabel(u"🎧 Комната"_q, _partyBanner);
+		_partyLabel->setStyleSheet(u"font-size: 11px; font-weight: 700; color: #6ee7b7;"_q);
+		auto *pSyncBtn = new QPushButton(u"🔄 Синк"_q, _partyBanner);
+		pSyncBtn->setToolTip(u"Отправить текущий трек и позицию в чат комнаты"_q);
+		connect(pSyncBtn, &QPushButton::clicked, this, [=] { broadcastListeningPartyState(true); });
+		auto *pLeaveBtn = new QPushButton(u"✕"_q, _partyBanner);
+		pLeaveBtn->setToolTip(u"Выйти из комнаты прослушивания"_q);
+		connect(pLeaveBtn, &QPushButton::clicked, this, [=] { leaveListeningParty(); });
+		pbl->addWidget(_partyLabel);
+		pbl->addWidget(pSyncBtn);
+		pbl->addWidget(pLeaveBtn);
+		_partyBanner->setVisible(false);
+		topBar->addWidget(_partyBanner);
 
 		_bgStatusLbl = new QLabel(u"● В фоне"_q, topBarWidget);
 		_bgStatusLbl->setStyleSheet(u"font-size: 11px; color: #8a8f9e; padding: 4px 10px; background: rgba(255,255,255,0.05); border-radius: 11px;"_q);
@@ -3819,6 +4072,7 @@ public:
 		_stack->addWidget(buildEqTab());
 		_stack->addWidget(buildServicesTab());
 		_stack->addWidget(buildSettingsTab());
+		_stack->addWidget(buildLyricsTab());
 		_stageWrap->addWidget(_stack, 1);
 
 		// --- STATIC FLOATING FROSTED-GLASS DOCK (Locked pixel center regardless of title length!) ---
@@ -3963,8 +4217,14 @@ public:
 		rwl->addWidget(_volSlider, 0, Qt::AlignVCenter);
 
 		auto *dockLyrBtn = new VectorIconButton(Glyph::Lyrics, 26, false, rightWing);
-		dockLyrBtn->setToolTip(u"Текст песни (LRCLIB)"_q);
-		connect(dockLyrBtn, &QPushButton::clicked, this, [=] { openLyricsForSelectedOrCurrent(); });
+		dockLyrBtn->setToolTip(u"Караоке · Синхротекст песни (LRCLIB)"_q);
+		connect(dockLyrBtn, &QPushButton::clicked, this, [=] {
+			if (_stack && _stack->currentIndex() == 7) {
+				switchTab(_tabBeforeLyrics);
+			} else {
+				openLyricsForSelectedOrCurrent();
+			}
+		});
 		rwl->addWidget(dockLyrBtn);
 		_animButtons.push_back(dockLyrBtn);
 
@@ -4199,6 +4459,17 @@ public:
 		}
 	}
 
+	void joinListeningPartyExternal(
+			const ListeningPartyPayload &party,
+			base::weak_ptr<Data::Thread> roomThread,
+			const QString &roomName) {
+		joinListeningParty(party, roomThread, roomName);
+	}
+
+	void applyMusicSyncFileExternal(const QString &path) {
+		applyMusicSyncFile(path);
+	}
+
 private:
 	enum class Mode { TelegramLive, LocalEq };
 	enum class PlaybackOrigin { MainList, Playlist, Artist, Wave };
@@ -4326,6 +4597,11 @@ private:
 		if (_dockBar) _dockBar->setSkin(colors);
 		if (_seekBar) _seekBar->setSkin(colors);
 		if (_trackDelegate) _trackDelegate->setSkin(colors);
+		if (_karaokeDelegate) {
+			_karaokeDelegate->setAccentColor(colors.accent);
+			_karaokeDelegate->setLightMode(colors.isLight);
+		}
+		if (_lyricsList) _lyricsList->viewport()->update();
 		for (auto *b : _animButtons) b->setSkin(colors);
 		for (auto *c : _vibeCards) c->setSkin(colors);
 		if (_dockCoverLbl) {
@@ -4931,6 +5207,15 @@ private:
 		if (_mode == Mode::LocalEq) {
 			publishExternalPlayback(true);
 		}
+		if (_lyricsCoverLbl) {
+			if (img.isNull()) {
+				_lyricsCoverLbl->setPixmap(QPixmap());
+				_lyricsCoverLbl->setText(u"♫"_q);
+			} else {
+				_lyricsCoverLbl->setText(QString());
+				_lyricsCoverLbl->setPixmap(MakeRoundedCoverPixmap(img, 52, 12));
+			}
+		}
 		if (!_dockCoverLbl) return;
 		if (img.isNull()) {
 			_dockCoverLbl->setPixmap(QPixmap());
@@ -5163,6 +5448,21 @@ private:
 					: u"Площадки радио: "_q + Current().wavePlatforms.join(u", "_q).toUpper());
 			});
 		}
+		menu.addAction(u"🎯  Волна по конкретному артисту…"_q, this, [=] {
+			bool ok = false;
+			const QString artistName = QInputDialog::getText(
+				this,
+				u"Волна по артисту"_q,
+				u"Введите имя артиста (Deezer / SoundCloud /related):"_q,
+				QLineEdit::Normal,
+				_currentLocalTrack.artist,
+				&ok);
+			if (!ok || artistName.trimmed().isEmpty()) return;
+			CanonicalTrackMeta seed;
+			seed.artists = { artistName.trimmed() };
+			seed.title = artistName.trimmed();
+			startRelatedLocalWave(u"Волна · "_q + artistName.trimmed(), seed, false);
+		});
 		menu.addSeparator();
 		auto *skinMenu = menu.addMenu(u"Тема плеера (10 стилей)"_q);
 		struct ThemeEntry { QString id; QString label; };
@@ -5225,6 +5525,9 @@ private:
 		menu.addAction(u"⬇  Сохранить на диск"_q, this, [=] { downloadSelectedRow(); });
 		menu.addAction(u"★  Переслать в Избранное"_q, this, [=] { sendSelectedRowToSaved(); });
 		menu.addAction(u"✈  Отправить трек в чат…"_q, this, [=] { sendSelectedRowToChat(); });
+		menu.addAction(u"🎧  Комната с друзьями…"_q, this, [=] {
+			if (!mt.title.isEmpty()) startListeningPartyFromTrack(mt);
+		});
 		menu.addAction(u"🖼  Сохранить обложку (HD)…"_q, this, [=] { saveHdCoverForRow(r); });
 		if (_rows[r].kind != UnifiedRow::Kind::Telegram && _rows[r].kind != UnifiedRow::Kind::Local) {
 			menu.addAction(u"🔄  Другой вариант (yt-dlp)…"_q, this, [=] {
@@ -5300,6 +5603,9 @@ private:
 
 	void switchTab(int pageIdx) {
 		pageIdx = std::clamp(pageIdx, 0, _stack->count() - 1);
+		if (pageIdx == 7 && _stack->currentIndex() != 7) {
+			_tabBeforeLyrics = _stack->currentIndex();
+		}
 		_stack->setCurrentIndex(pageIdx);
 		for (int i = 0; i < int(_navBtns.size()); ++i) {
 			_navBtns[i]->setChecked(i == pageIdx);
@@ -5307,6 +5613,152 @@ private:
 		if (pageIdx == 6) {
 			refreshSettingsTab();
 		}
+	}
+
+	QWidget *buildLyricsTab() {
+		auto *page = new QFrame(this);
+		page->setObjectName(u"Card"_q);
+		auto *lay = new QVBoxLayout(page);
+		lay->setContentsMargins(18, 14, 18, 14);
+		lay->setSpacing(10);
+
+		auto *hdr = new QHBoxLayout();
+		hdr->setSpacing(12);
+		_lyricsCoverLbl = new QLabel(u"♫"_q, page);
+		_lyricsCoverLbl->setFixedSize(52, 52);
+		_lyricsCoverLbl->setAlignment(Qt::AlignCenter);
+		_lyricsCoverLbl->setStyleSheet(u"font-size: 20px; font-weight: 800; background: rgba(255,255,255,0.08); border-radius: 12px;"_q);
+		hdr->addWidget(_lyricsCoverLbl);
+
+		auto *metaCol = new QVBoxLayout();
+		metaCol->setSpacing(2);
+		_lyricsTitleLbl = new QLabel(u"Караоке и текст песни"_q, page);
+		_lyricsTitleLbl->setStyleSheet(u"font-size: 16px; font-weight: 800;"_q);
+		_lyricsArtistLbl = new QLabel(u"Включите трек, чтобы увидеть синхротекст"_q, page);
+		_lyricsArtistLbl->setObjectName(u"Muted"_q);
+		metaCol->addWidget(_lyricsTitleLbl);
+		metaCol->addWidget(_lyricsArtistLbl);
+		hdr->addLayout(metaCol, 1);
+
+		_lyricsModeLbl = new QLabel(u"LRCLIB"_q, page);
+		_lyricsModeLbl->setStyleSheet(u"font-size: 11px; font-weight: 700; padding: 4px 9px; border-radius: 10px; background: rgba(99,102,241,0.22); color: #c7d2fe;"_q);
+		hdr->addWidget(_lyricsModeLbl);
+
+		auto *reSearchBtn = new QPushButton(u"↻ Уточнить"_q, page);
+		reSearchBtn->setToolTip(u"Поиск текста песни вручную в LRCLIB"_q);
+		connect(reSearchBtn, &QPushButton::clicked, this, [=] {
+			bool ok = false;
+			const QString cur = _lyricsArtistLbl->text() + u" "_q + _lyricsTitleLbl->text();
+			const QString q = QInputDialog::getText(this, u"Поиск текста (LRCLIB)"_q, u"Запрос (Исполнитель Название):"_q, QLineEdit::Normal, cur.trimmed(), &ok);
+			if (ok && !q.trimmed().isEmpty()) {
+				fetchLyricsInline(QString(), q.trimmed(), QString(), 0, true);
+			}
+		});
+		hdr->addWidget(reSearchBtn);
+
+		auto *copyBtn = new QPushButton(u"📋 Копировать"_q, page);
+		connect(copyBtn, &QPushButton::clicked, this, [=] {
+			if (!_lyricsRawText.isEmpty()) {
+				QGuiApplication::clipboard()->setText(_lyricsRawText);
+				ShowToast(u"Текст песни скопирован в буфер."_q);
+			}
+		});
+		hdr->addWidget(copyBtn);
+
+		auto *backBtn = new QPushButton(u"← Назад"_q, page);
+		connect(backBtn, &QPushButton::clicked, this, [=] { switchTab(_tabBeforeLyrics); });
+		hdr->addWidget(backBtn);
+		lay->addLayout(hdr);
+
+		_lyricsList = new QListWidget(page);
+		_karaokeDelegate = new KaraokeLyricDelegate(_lyricsList);
+		_lyricsList->setItemDelegate(_karaokeDelegate);
+		_lyricsList->setMouseTracking(true);
+		_lyricsList->setSelectionMode(QAbstractItemView::NoSelection);
+		_lyricsList->setFocusPolicy(Qt::NoFocus);
+		_lyricsList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+		_lyricsList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+		_lyricsList->setWordWrap(true);
+		_lyricsList->setSpacing(4);
+		_lyricsList->setStyleSheet(u"QListWidget { background: transparent; border: none; }"_q);
+		connect(_lyricsList, &QListWidget::itemClicked, this, [=](QListWidgetItem *item) {
+			if (!_lyricsIsSynced || !item) return;
+			const int row = _lyricsList->row(item);
+			if (row < 0 || row >= int(_syncedLines.size())) return;
+			const double sec = _syncedLines[row].timeSec;
+			if (sec < 0.0) return;
+			if (_mode == Mode::LocalEq && !_currentLocalTrack.localPath.isEmpty() && _totalDurSec > 0.5) {
+				const double target = std::clamp(sec, 0.0, std::max(0.0, _totalDurSec - 0.5));
+				_currentPosSec = target;
+				startLocalTrack(_currentLocalTrack, target);
+				updateKaraokeHighlight(target);
+			} else if (_mode == Mode::TelegramLive) {
+				const auto st = ::Media::Player::instance()->getState(AudioMsgId::Type::Song);
+				if (st.length > 0 && st.frequency > 0) {
+					const double dur = double(st.length) / double(st.frequency);
+					if (dur > 0.5) {
+						::Media::Player::instance()->finishSeeking(AudioMsgId::Type::Song, std::clamp(sec / dur, 0.0, 0.995));
+					}
+				}
+			}
+		});
+		lay->addWidget(_lyricsList, 1);
+
+		auto *foot = new QLabel(u"Подсказка: кликните по любой строчке синхротекста, чтобы мгновенно перемотать трек на этот момент."_q, page);
+		foot->setObjectName(u"Muted"_q);
+		foot->setAlignment(Qt::AlignCenter);
+		lay->addWidget(foot);
+		return page;
+	}
+
+	void setLyricsContent(const QString &artist, const QString &title, const QString &rawText) {
+		_lyricsRawText = rawText;
+		if (_lyricsTitleLbl) _lyricsTitleLbl->setText(title.isEmpty() ? u"Текст песни"_q : title);
+		if (_lyricsArtistLbl) _lyricsArtistLbl->setText(artist.isEmpty() ? u"Неизвестный артист"_q : artist);
+		if (_lyricsCoverLbl && _hero && !_hero->cover().isNull()) {
+			_lyricsCoverLbl->setText(QString());
+			_lyricsCoverLbl->setPixmap(MakeRoundedCoverPixmap(_hero->cover(), 52, 12));
+		}
+		bool synced = false;
+		_syncedLines = ParseSyncedLrc(rawText, &synced);
+		_lyricsIsSynced = synced;
+		_activeLyricRow = -1;
+		if (_karaokeDelegate) _karaokeDelegate->setActiveRow(-1);
+		if (_lyricsModeLbl) {
+			_lyricsModeLbl->setText(synced ? u"✦ КАРАОКЕ (SYNC)"_q : u"ТЕКСТ (PLAIN)"_q);
+		}
+		if (_lyricsList) {
+			_lyricsList->clear();
+			for (const auto &line : _syncedLines) {
+				auto *it = new QListWidgetItem(line.text, _lyricsList);
+				if (synced && line.timeSec >= 0.0) {
+					it->setToolTip(u"Перемотать на %1"_q.arg(FormatSec(int(std::floor(line.timeSec)))));
+				}
+			}
+		}
+		if (synced) {
+			updateKaraokeHighlight(_currentPosSec);
+		}
+	}
+
+	void updateKaraokeHighlight(double posSec) {
+		if (!_lyricsIsSynced || _syncedLines.empty() || !_lyricsList || !_karaokeDelegate) return;
+		int active = -1;
+		for (int i = 0; i < int(_syncedLines.size()); ++i) {
+			if (_syncedLines[i].timeSec <= posSec + 0.15) {
+				active = i;
+			} else {
+				break;
+			}
+		}
+		if (active == _activeLyricRow) return;
+		_activeLyricRow = active;
+		_karaokeDelegate->setActiveRow(active);
+		_lyricsList->doItemsLayout();
+		if (active >= 0 && active < _lyricsList->count()) {
+			_lyricsList->scrollToItem(_lyricsList->item(active), QAbstractItemView::PositionAtCenter);
+		}
+		_lyricsList->viewport()->update();
 	}
 
 	QWidget *buildMainTab() {
@@ -5695,6 +6147,18 @@ private:
 		smartImpBtn->setToolTip(u"Импорт .m3u8/.pls/.json/.txt/.csv или URL через xogram-music-api с проверкой"_q);
 		connect(smartImpBtn, &QPushButton::clicked, this, [=] { startServerImportWizard(); });
 		ll->addWidget(smartImpBtn);
+
+		auto *syncRow = new QHBoxLayout();
+		syncRow->setSpacing(6);
+		auto *tgPushBtn = new QPushButton(u"☁ В Telegram"_q, leftCard);
+		tgPushBtn->setToolTip(u"Сохранить все лайки и плейлисты в Избранное Telegram (без VPS)"_q);
+		connect(tgPushBtn, &QPushButton::clicked, this, [=] { syncLibraryPushToTelegram(); });
+		auto *tgPullBtn = new QPushButton(u"⬇ Из Telegram"_q, leftCard);
+		tgPullBtn->setToolTip(u"Загрузить и объединить лайки и плейлисты из Избранного Telegram"_q);
+		connect(tgPullBtn, &QPushButton::clicked, this, [=] { syncLibraryPullFromTelegram(); });
+		syncRow->addWidget(tgPushBtn, 1);
+		syncRow->addWidget(tgPullBtn, 1);
+		ll->addLayout(syncRow);
 		lay->addWidget(leftCard);
 
 		auto *rightCard = new QFrame(page);
@@ -6752,6 +7216,46 @@ private:
 			lay->addWidget(card);
 		}
 
+		// --- CARD 4: Serverless Cloud Sync via Telegram Saved Messages ---
+		{
+			auto *card = new QFrame(_settingsHost);
+			card->setObjectName(u"Card"_q);
+			auto *cl = new QVBoxLayout(card);
+			cl->setContentsMargins(16, 14, 16, 14);
+			cl->setSpacing(9);
+
+			auto *hdrRow = new QHBoxLayout();
+			auto *title = new QLabel(u"Облачная синхронизация через Избранное Telegram"_q, card);
+			title->setStyleSheet(u"font-size: 14.5px; font-weight: 800;"_q);
+			hdrRow->addWidget(title, 1);
+
+			_tgSyncStatusLbl = new QLabel(QString(), card);
+			_tgSyncStatusLbl->setObjectName(u"Muted"_q);
+			hdrRow->addWidget(_tgSyncStatusLbl);
+			cl->addLayout(hdrRow);
+
+			auto *desc = new QLabel(
+				u"Переносит ♥ Любимые треки и все плейлисты между ПК (Linux и Windows) через ваш чат «Избранное» "
+				"(#xogram_music_sync) — полностью без сторонних серверов и без передачи паролей/куки. "
+				"При загрузке треки аккуратно объединяются без потери локальных."_q,
+				card);
+			desc->setObjectName(u"Muted"_q);
+			desc->setWordWrap(true);
+			cl->addWidget(desc);
+
+			auto *btnRow = new QHBoxLayout();
+			btnRow->setSpacing(8);
+			auto *pushBtn = new QPushButton(u"☁  Сохранить библиотеку в Избранное"_q, card);
+			pushBtn->setObjectName(u"AccentBtn"_q);
+			connect(pushBtn, &QPushButton::clicked, this, [=] { syncLibraryPushToTelegram(); });
+			auto *pullBtn = new QPushButton(u"⬇  Загрузить и объединить из Избранного"_q, card);
+			connect(pullBtn, &QPushButton::clicked, this, [=] { syncLibraryPullFromTelegram(); });
+			btnRow->addWidget(pushBtn, 1);
+			btnRow->addWidget(pullBtn, 1);
+			cl->addLayout(btnRow);
+			lay->addWidget(card);
+		}
+
 		lay->addStretch(1);
 		sc->setWidget(_settingsHost);
 		return sc;
@@ -6822,6 +7326,16 @@ private:
 		if (_chkHdCovers) _chkHdCovers->setChecked(Current().hdHeroCovers);
 		if (_chkCacheLikesSetting) _chkCacheLikesSetting->setChecked(Current().cacheLikedTracksOffline);
 		if (_chkYtDlpSetting) _chkYtDlpSetting->setChecked(Current().ytDlpEnabled);
+		if (_tgSyncStatusLbl) {
+			const auto ts = Current().lastTelegramSyncUtc;
+			const QString when = (ts > 0)
+				? QDateTime::fromSecsSinceEpoch(ts).toString(u"dd.MM HH:mm"_q)
+				: u"ещё не было"_q;
+			_tgSyncStatusLbl->setText(u"♥ %1 · %2 пл. · синк: %3"_q
+				.arg(Current().likedTracks.size())
+				.arg(Current().playlists.size())
+				.arg(when));
+		}
 		_updatingSettings = false;
 	}
 
@@ -10523,10 +11037,9 @@ private:
 	void startPersonalWave(const QString &sourceLabel = u"Моя волна"_q) {
 		setDockLoading(u"Подбираем «%1»…"_q.arg(sourceLabel), u"WAVE"_q);
 		_playbackOrigin = PlaybackOrigin::Wave;
-		// If user restricted Wave/Radio to specific local/direct platforms, or API isn't configured,
-		// prefer local wave when platforms don't overlap server API!
+		// If API isn't configured, use our smart local /related wave (Deezer + SoundCloud + favorites)!
 		if (!_api || !_api->isConfigured()) {
-			startSmartWave(QString());
+			startRelatedLocalWave(sourceLabel, CanonicalTrackMeta{}, false);
 			return;
 		}
 		QJsonObject body;
@@ -10560,7 +11073,7 @@ private:
 				}
 			}
 			if (items.empty()) {
-				weak->startSmartWave(QString());
+				weak->startRelatedLocalWave(sourceLabel, CanonicalTrackMeta{}, false);
 				return;
 			}
 			weak->_waveManager.startRadio(std::move(items));
@@ -10586,7 +11099,7 @@ private:
 		setDockLoading(u"Радио · "_q + seed.title, u"RADIO"_q);
 		_playbackOrigin = PlaybackOrigin::Wave;
 		if (!_api || !_api->isConfigured()) {
-			startSmartWave(u"__SIMILAR__"_q);
+			startRelatedLocalWave(u"Радио · "_q + seed.title, seed, false);
 			return;
 		}
 		QJsonObject body;
@@ -10622,7 +11135,7 @@ private:
 				}
 			}
 			if (items.empty()) {
-				weak->startSmartWave(u"__SIMILAR__"_q);
+				weak->startRelatedLocalWave(u"Радио · "_q + seed.title, seed, false);
 				return;
 			}
 			weak->_waveManager.startRadio(std::move(items));
@@ -10639,8 +11152,333 @@ private:
 		});
 	}
 
+	void startRelatedLocalWave(
+			const QString &sourceLabel,
+			const CanonicalTrackMeta &explicitSeed,
+			bool appendOnly) {
+		if (appendOnly && _waveRefillInFlight) return;
+		if (appendOnly) _waveRefillInFlight = true;
+
+		const auto weightsObj = LocalMusicStateDb::Instance().exportArtistWeightsJson();
+		auto isArtistDisliked = [weightsObj](const QString &artist) {
+			const QString k = NormalizeMusicText(artist);
+			return !k.isEmpty() && weightsObj.value(k).toDouble(0.0) <= -1.5;
+		};
+
+		// Time-of-day vibe automatically influences discovery when mood == "any"
+		const int hour = QTime::currentTime().hour();
+		QString todMood = Current().waveMood;
+		QString todLabel;
+		if (todMood == u"any"_q || todMood.isEmpty()) {
+			if (hour >= 6 && hour < 12) { todMood = u"morning indie pop"_q; todLabel = u"утро"_q; }
+			else if (hour >= 12 && hour < 18) { todMood = u"energetic electronic pop"_q; todLabel = u"день"_q; }
+			else if (hour >= 18 && hour < 23) { todMood = u"atmospheric synth chill"_q; todLabel = u"вечер"_q; }
+			else { todMood = u"night ambient phonk lo-fi"_q; todLabel = u"ночь"_q; }
+		} else {
+			todLabel = todMood;
+		}
+
+		// Pick seed artist & optional SoundCloud track ID
+		QString seedArtist = explicitSeed.artists.isEmpty() ? QString() : explicitSeed.artists.first().trimmed();
+		QString seedScTrackId;
+		if (explicitSeed.provider == u"soundcloud"_q && !explicitSeed.externalId.isEmpty()) {
+			bool okNum = false;
+			explicitSeed.externalId.toLongLong(&okNum);
+			if (okNum) seedScTrackId = explicitSeed.externalId;
+		}
+
+		std::mt19937 rng{ uint32_t(QDateTime::currentMSecsSinceEpoch()) };
+		if (seedArtist.isEmpty()) {
+			// Gather candidate seed artists from likedTracks, vkLibrary, and playlists
+			QStringList pool;
+			QStringList scIds;
+			for (const auto &lt : Current().likedTracks) {
+				if (!lt.artist.trimmed().isEmpty() && !isArtistDisliked(lt.artist)) {
+					pool << lt.artist.trimmed();
+					if (lt.source == TrackSource::SoundCloud && !lt.providerTrackId.isEmpty()) {
+						bool okNum = false;
+						lt.providerTrackId.toLongLong(&okNum);
+						if (okNum) scIds << lt.providerTrackId;
+					}
+				}
+			}
+			for (const auto &vt : Current().vkLibrary) {
+				if (!vt.artist.trimmed().isEmpty() && !isArtistDisliked(vt.artist)) {
+					pool << vt.artist.trimmed();
+				}
+			}
+			if (pool.isEmpty()) {
+				for (const auto &pl : Current().playlists) {
+					for (const auto &pt : pl.tracks) {
+						if (!pt.artist.trimmed().isEmpty() && !isArtistDisliked(pt.artist)) {
+							pool << pt.artist.trimmed();
+						}
+					}
+				}
+			}
+			if (!pool.isEmpty()) {
+				seedArtist = pool[int(rng() % uint32_t(pool.size()))];
+			}
+			if (seedScTrackId.isEmpty() && !scIds.isEmpty()) {
+				seedScTrackId = scIds[int(rng() % uint32_t(scIds.size()))];
+			}
+		}
+
+		if (!appendOnly && _statusLbl) {
+			_statusLbl->setText(u"⚡ Собираем умную волну (/related · %1)…"_q.arg(todLabel));
+		}
+
+		struct WaveGather {
+			int pending = 0;
+			std::vector<CanonicalTrackMeta> discovered;
+			QStringList usedSources;
+		};
+		auto gather = std::make_shared<WaveGather>();
+		const auto weak = QPointer<MusicHubWidget>(this);
+		const auto wPlats = Current().wavePlatforms;
+		const auto scCid = ServiceToken(u"soundcloud"_q);
+		const QString langHint = (Current().waveLanguage == u"ru"_q) ? u" russian"_q : QString();
+
+		auto finalize = [weak, gather, sourceLabel, todLabel, appendOnly, wPlats, isArtistDisliked]() {
+			if (!weak) return;
+			if (appendOnly) weak->_waveRefillInFlight = false;
+
+			QSet<QString> seenKeys;
+			for (const auto &ek : weak->_waveManager.recentExcludeKeys(120)) {
+				seenKeys.insert(ek);
+			}
+			std::vector<CanonicalTrackMeta> clean;
+			clean.reserve(gather->discovered.size() + 8);
+			for (auto &t : gather->discovered) {
+				if (t.title.trimmed().isEmpty()) continue;
+				const QString art = t.artists.join(u", "_q);
+				if (isArtistDisliked(art)) continue;
+				if (!wPlats.isEmpty() && !weak->isPlatformAllowed(wPlats, canonicalProviderToPlatformKey(t.provider))) {
+					continue;
+				}
+				const QString k = CanonicalCacheKey(t);
+				if (seenKeys.contains(k)) continue;
+				seenKeys.insert(k);
+				clean.push_back(std::move(t));
+			}
+
+			// Mix in ~30% familiar liked tracks so the Wave blends discoveries with favorites!
+			if (!Current().likedTracks.empty()) {
+				std::vector<MusicTrack> favs = Current().likedTracks;
+				std::mt19937 frng{ uint32_t(QDateTime::currentMSecsSinceEpoch() ^ 0x9E3779B9u) };
+				std::shuffle(favs.begin(), favs.end(), frng);
+				int addedFavs = 0;
+				const int targetFavs = std::max(3, int(clean.size()) / 3);
+				for (const auto &lt : favs) {
+					if (addedFavs >= targetFavs) break;
+					if (isArtistDisliked(lt.artist)) continue;
+					if (!wPlats.isEmpty() && !weak->isPlatformAllowed(wPlats, platformKeyForSource(lt.source))) continue;
+					auto cm = weak->trackToCanonical(lt);
+					const QString k = CanonicalCacheKey(cm);
+					if (seenKeys.contains(k)) continue;
+					seenKeys.insert(k);
+					clean.push_back(std::move(cm));
+					++addedFavs;
+				}
+			}
+
+			std::mt19937 srng{ uint32_t(QDateTime::currentMSecsSinceEpoch()) };
+			std::shuffle(clean.begin(), clean.end(), srng);
+			if (clean.size() > 28) clean.resize(28);
+
+			if (clean.empty()) {
+				if (!appendOnly) weak->startSmartWave(QString());
+				return;
+			}
+
+			if (appendOnly) {
+				weak->_waveManager.appendGenerated(clean);
+				weak->updateSidebarQueueInfo();
+				return;
+			}
+
+			std::vector<WaveQueueItem> items;
+			items.reserve(clean.size());
+			for (auto &t : clean) {
+				WaveQueueItem it;
+				it.meta = std::move(t);
+				items.push_back(std::move(it));
+			}
+			weak->_waveManager.startRadio(std::move(items));
+			weak->_waveActive = true;
+			weak->_playbackOrigin = PlaybackOrigin::Wave;
+			weak->updateSidebarQueueInfo();
+			const QString srcText = gather->usedSources.isEmpty() ? u"локальная"_q : gather->usedSources.join(u" + "_q);
+			ShowToast(u"🌊 %1 (%2 · %3): %4 треков"_q
+				.arg(sourceLabel, todLabel, srcText)
+				.arg(weak->_waveManager.items().size()));
+			if (const auto *cur = weak->_waveManager.current()) {
+				weak->resolveAndPlayCanonicalTrack(cur->meta, false);
+			} else {
+				weak->clearDockLoading(true);
+			}
+		};
+
+		auto doneOne = [gather, finalize]() {
+			if (--gather->pending <= 0) {
+				finalize();
+			}
+		};
+
+		// Branch 1: Deezer Public Related Artists Graph (100% free, zero auth, zero VPS!)
+		const bool allowDeezer = wPlats.isEmpty() || wPlats.contains(u"yt"_q) || wPlats.contains(u"vk"_q) || wPlats.contains(u"ym"_q);
+		const QString dzQuery = !seedArtist.isEmpty() ? seedArtist : (todMood + langHint);
+		if (allowDeezer && !dzQuery.trimmed().isEmpty()) {
+			++gather->pending;
+			QUrl sUrl(u"https://api.deezer.com/search/artist"_q);
+			QUrlQuery sq;
+			sq.addQueryItem(u"q"_q, dzQuery.trimmed());
+			sq.addQueryItem(u"limit"_q, u"1"_q);
+			sUrl.setQuery(sq);
+			QNetworkRequest req{ sUrl };
+			req.setTransferTimeout(5000);
+			auto *rep = coverNetForUrl(sUrl.toString())->get(req);
+			connect(rep, &QNetworkReply::finished, this, [=] {
+				rep->deleteLater();
+				qint64 artistId = 0;
+				if (weak && rep->error() == QNetworkReply::NoError) {
+					const auto data = QJsonDocument::fromJson(rep->readAll()).object()[u"data"_q].toArray();
+					if (!data.isEmpty()) {
+						artistId = data.first().toObject()[u"id"_q].toVariant().toLongLong();
+					}
+				}
+				if (!weak || artistId <= 0) {
+					doneOne();
+					return;
+				}
+				QUrl relUrl(u"https://api.deezer.com/artist/%1/related?limit=8"_q.arg(artistId));
+				QNetworkRequest rReq{ relUrl };
+				rReq.setTransferTimeout(5000);
+				auto *rRep = weak->coverNetForUrl(relUrl.toString())->get(rReq);
+				connect(rRep, &QNetworkReply::finished, weak, [=] {
+					rRep->deleteLater();
+					std::vector<qint64> relIds;
+					if (weak && rRep->error() == QNetworkReply::NoError) {
+						const auto arr = QJsonDocument::fromJson(rRep->readAll()).object()[u"data"_q].toArray();
+						for (const auto &v : arr) {
+							const qint64 rid = v.toObject()[u"id"_q].toVariant().toLongLong();
+							if (rid > 0) relIds.push_back(rid);
+						}
+					}
+					if (!weak || relIds.empty()) {
+						doneOne();
+						return;
+					}
+					std::mt19937 drng{ uint32_t(QDateTime::currentMSecsSinceEpoch()) };
+					std::shuffle(relIds.begin(), relIds.end(), drng);
+					if (relIds.size() > 3) relIds.resize(3);
+					gather->pending += int(relIds.size()) - 1; // replace this branch slot with N top-track fetches
+					for (qint64 rid : relIds) {
+						QUrl topUrl(u"https://api.deezer.com/artist/%1/top?limit=6"_q.arg(rid));
+						QNetworkRequest tReq{ topUrl };
+						tReq.setTransferTimeout(5000);
+						auto *tRep = weak->coverNetForUrl(topUrl.toString())->get(tReq);
+						connect(tRep, &QNetworkReply::finished, weak, [=] {
+							tRep->deleteLater();
+							if (weak && tRep->error() == QNetworkReply::NoError) {
+								const auto arr = QJsonDocument::fromJson(tRep->readAll()).object()[u"data"_q].toArray();
+								int added = 0;
+								for (const auto &tv : arr) {
+									const auto o = tv.toObject();
+									CanonicalTrackMeta m;
+									m.provider = u"deezer"_q;
+									m.externalId = QString::number(o[u"id"_q].toVariant().toLongLong());
+									m.title = o[u"title"_q].toString().trimmed();
+									const QString an = o[u"artist"_q].toObject()[u"name"_q].toString().trimmed();
+									if (!an.isEmpty()) m.artists = { an };
+									const auto alb = o[u"album"_q].toObject();
+									m.album = alb[u"title"_q].toString().trimmed();
+									m.coverUrl = alb[u"cover_xl"_q].toString();
+									if (m.coverUrl.isEmpty()) m.coverUrl = alb[u"cover_big"_q].toString();
+									m.durationMs = o[u"duration"_q].toInt(0) * 1000;
+									if (!m.title.isEmpty()) {
+										gather->discovered.push_back(std::move(m));
+										++added;
+									}
+								}
+								if (added > 0 && !gather->usedSources.contains(u"Deezer /related"_q)) {
+									gather->usedSources << u"Deezer /related"_q;
+								}
+							}
+							doneOne();
+						});
+					}
+				});
+			});
+		}
+
+		// Branch 2: SoundCloud API v2 /tracks/{id}/related or mood search (zero VPS!)
+		const bool allowSc = (wPlats.isEmpty() || wPlats.contains(u"sc"_q)) && !scCid.isEmpty();
+		if (allowSc) {
+			++gather->pending;
+			QUrl scUrl;
+			if (!seedScTrackId.isEmpty()) {
+				scUrl = QUrl(u"https://api-v2.soundcloud.com/tracks/%1/related"_q.arg(seedScTrackId));
+				QUrlQuery q;
+				q.addQueryItem(u"client_id"_q, scCid);
+				q.addQueryItem(u"limit"_q, u"16"_q);
+				scUrl.setQuery(q);
+			} else {
+				scUrl = QUrl(u"https://api-v2.soundcloud.com/search/tracks"_q);
+				QUrlQuery q;
+				q.addQueryItem(u"q"_q, (!seedArtist.isEmpty() ? seedArtist : (todMood + langHint)).trimmed());
+				q.addQueryItem(u"limit"_q, u"16"_q);
+				q.addQueryItem(u"access"_q, u"playable"_q);
+				q.addQueryItem(u"client_id"_q, scCid);
+				scUrl.setQuery(q);
+			}
+			auto *scMgr = coverNetForUrl(scUrl.toString());
+			auto *scRep = scMgr->get(makeSoundCloudRequest(scUrl));
+			connect(scRep, &QNetworkReply::finished, this, [=] {
+				scRep->deleteLater();
+				if (weak && scRep->error() == QNetworkReply::NoError) {
+					const auto arr = QJsonDocument::fromJson(scRep->readAll()).object()[u"collection"_q].toArray();
+					int added = 0;
+					for (const auto &v : arr) {
+						const auto o = v.toObject();
+						if (o[u"policy"_q].toString() == u"SNIP"_q) continue;
+						const int durMs = o[u"duration"_q].toInt(0);
+						if (durMs < 45000 || durMs > 900000) continue;
+						CanonicalTrackMeta m;
+						m.provider = u"soundcloud"_q;
+						m.externalId = QString::number(o[u"id"_q].toVariant().toLongLong());
+						m.title = o[u"title"_q].toString().trimmed();
+						const QString un = o[u"user"_q].toObject()[u"username"_q].toString().trimmed();
+						if (!un.isEmpty()) m.artists = { un };
+						m.durationMs = durMs;
+						m.coverUrl = o[u"artwork_url"_q].toString();
+						if (m.coverUrl.isEmpty()) m.coverUrl = o[u"user"_q].toObject()[u"avatar_url"_q].toString();
+						if (!m.title.isEmpty()) {
+							gather->discovered.push_back(std::move(m));
+							++added;
+						}
+					}
+					if (added > 0 && !gather->usedSources.contains(u"SoundCloud /related"_q)) {
+						gather->usedSources << u"SoundCloud /related"_q;
+					}
+				}
+				doneOne();
+			});
+		}
+
+		if (gather->pending == 0) {
+			finalize();
+		}
+	}
+
 	void refillWaveQueueIfNeeded() {
-		if (!_api || !_api->isConfigured() || _waveRefillInFlight || !_waveManager.needsAutoRefill()) return;
+		if (_waveRefillInFlight || !_waveManager.needsAutoRefill()) return;
+		if (!_api || !_api->isConfigured()) {
+			CanonicalTrackMeta seed;
+			if (const auto *cur = _waveManager.current()) seed = cur->meta;
+			startRelatedLocalWave(u"Моя волна"_q, seed, /*appendOnly=*/true);
+			return;
+		}
 		_waveRefillInFlight = true;
 		QJsonObject body;
 		body[u"mode"_q] = u"queue"_q;
@@ -10740,68 +11578,88 @@ private:
 		dislikeRowOrCurrent(-1);
 	}
 
-	void showLyricsDialog(const QString &artist, const QString &title, const QString &text) {
-		auto *dlg = new QDialog(this);
-		dlg->setAttribute(Qt::WA_DeleteOnClose);
-		dlg->setWindowTitle(u"%1 — %2"_q.arg(artist, title));
-		dlg->resize(520, 480);
-		dlg->setStyleSheet(u"QDialog { background: #0c0d12; color: #f4f6fc; } QPlainTextEdit { background: #12141c; color: #f4f6fc; border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; padding: 14px; font-size: 13px; }"_q);
-		auto *dl = new QVBoxLayout(dlg);
-		auto *edit = new QPlainTextEdit(dlg);
-		edit->setReadOnly(true);
-		edit->setPlainText(text);
-		dl->addWidget(edit);
-		dlg->show();
-	}
+	void fetchLyricsInline(
+			const QString &artist,
+			const QString &title,
+			const QString &album,
+			int durationSec,
+			bool switchToPage) {
+		const QString cleanTitle = title.trimmed();
+		const QString cleanArtist = artist.trimmed();
+		if (cleanTitle.isEmpty()) return;
 
-	void openLyricsForSelectedOrCurrent() {
-		const auto m = canonicalForSelectedRow();
-		if (m.title.isEmpty()) {
-			ShowToast(u"Выбери или включи трек для поиска текста."_q);
+		const QString key = NormalizeMusicText(cleanArtist) + u"|"_q + NormalizeMusicText(cleanTitle);
+		if (switchToPage && _stack && _stack->currentIndex() != 7) {
+			switchTab(7);
+		}
+		if (key == _lyricsTrackKey && !_lyricsRawText.isEmpty()) {
 			return;
 		}
-		const QString artist = m.artists.isEmpty() ? QString() : m.artists.first();
-		ShowToast(u"Ищем текст в LRCLIB…"_q);
-		const auto weak = QPointer<MusicHubWidget>(this);
+		_lyricsTrackKey = key;
+		if (_lyricsTitleLbl) _lyricsTitleLbl->setText(cleanTitle);
+		if (_lyricsArtistLbl) _lyricsArtistLbl->setText(cleanArtist.isEmpty() ? u"Ищем синхротекст в LRCLIB…"_q : (cleanArtist + u" · ищем текст…"_q));
+		if (_lyricsCoverLbl && _hero && !_hero->cover().isNull()) {
+			_lyricsCoverLbl->setText(QString());
+			_lyricsCoverLbl->setPixmap(MakeRoundedCoverPixmap(_hero->cover(), 52, 12));
+		}
+		if (_lyricsList) _lyricsList->clear();
+		_syncedLines.clear();
+		_lyricsIsSynced = false;
+		_activeLyricRow = -1;
 
-		auto fetchDirectLrclib = [weak, artist, title = m.title]() {
-			if (!weak) return;
+		const auto weak = QPointer<MusicHubWidget>(this);
+		auto fetchDirectLrclib = [weak, cleanArtist, cleanTitle, key]() {
+			if (!weak || weak->_lyricsTrackKey != key) return;
 			QUrl url(u"https://lrclib.net/api/search"_q);
 			QUrlQuery q;
-			q.addQueryItem(u"q"_q, artist.isEmpty() ? title : (artist + u" "_q + title));
+			q.addQueryItem(u"q"_q, cleanArtist.isEmpty() ? cleanTitle : (cleanArtist + u" "_q + cleanTitle));
 			url.setQuery(q);
-			QNetworkRequest req(url);
-			req.setTransferTimeout(5000);
+			QNetworkRequest req{ url };
+			req.setTransferTimeout(6000);
 			req.setRawHeader("User-Agent", "xogram/1.0 (https://t.me/xogramo)");
 			auto *rep = weak->_net->get(req);
 			connect(rep, &QNetworkReply::finished, weak, [=] {
 				rep->deleteLater();
-				if (!weak || rep->error() != QNetworkReply::NoError) {
-					ShowToast(u"Текст песни не найден в LRCLIB."_q);
+				if (!weak || weak->_lyricsTrackKey != key) return;
+				if (rep->error() != QNetworkReply::NoError) {
+					weak->setLyricsContent(cleanArtist, cleanTitle, u"Текст песни не найден в LRCLIB.\nНажмите «↻ Уточнить» выше для ручного поиска."_q);
 					return;
 				}
 				const auto arr = QJsonDocument::fromJson(rep->readAll()).array();
 				if (arr.isEmpty()) {
-					ShowToast(u"Текст песни не найден в LRCLIB."_q);
+					weak->setLyricsContent(cleanArtist, cleanTitle, u"Текст песни не найден в LRCLIB.\nНажмите «↻ Уточнить» выше для ручного поиска."_q);
 					return;
 				}
-				const auto o = arr.first().toObject();
-				const QString synced = o[u"syncedLyrics"_q].toString();
-				const QString plain = o[u"plainLyrics"_q].toString();
+				// Prefer first entry that has syncedLyrics!
+				QJsonObject bestObj = arr.first().toObject();
+				for (const auto &v : arr) {
+					const auto o = v.toObject();
+					if (!o[u"syncedLyrics"_q].toString().trimmed().isEmpty()) {
+						bestObj = o;
+						break;
+					}
+				}
+				const QString synced = bestObj[u"syncedLyrics"_q].toString().trimmed();
+				const QString plain = bestObj[u"plainLyrics"_q].toString().trimmed();
 				const QString body = synced.isEmpty() ? plain : synced;
 				if (body.isEmpty()) {
-					ShowToast(u"Текст песни не найден в LRCLIB."_q);
+					weak->setLyricsContent(cleanArtist, cleanTitle, u"Текст песни пуст в LRCLIB."_q);
 					return;
 				}
-				weak->showLyricsDialog(o[u"artistName"_q].toString(artist), o[u"trackName"_q].toString(title), body);
+				weak->setLyricsContent(
+					bestObj[u"artistName"_q].toString(cleanArtist),
+					bestObj[u"trackName"_q].toString(cleanTitle),
+					body);
 			});
 		};
 
 		if (_api && _api->isConfigured()) {
-			_api->getLyrics(artist, m.title, m.album, m.durationMs / 1000, [=](ApiLyricsResult res) {
-				if (!weak) return;
+			_api->getLyrics(cleanArtist, cleanTitle, album, durationSec, [=](ApiLyricsResult res) {
+				if (!weak || weak->_lyricsTrackKey != key) return;
 				if (res.ok && res.found) {
-					weak->showLyricsDialog(res.artistName, res.trackName,
+					weak->setLyricsContent(
+						res.artistName.isEmpty() ? cleanArtist : res.artistName,
+						res.trackName.isEmpty() ? cleanTitle : res.trackName,
 						res.syncedLyrics.isEmpty() ? res.plainLyrics : res.syncedLyrics);
 					return;
 				}
@@ -10810,6 +11668,289 @@ private:
 		} else {
 			fetchDirectLrclib();
 		}
+	}
+
+	void openLyricsForSelectedOrCurrent() {
+		auto m = canonicalForActiveTrack();
+		if (m.title.isEmpty()) m = canonicalForSelectedRow();
+		if (m.title.isEmpty()) {
+			ShowToast(u"Выбери или включи трек для поиска текста."_q);
+			return;
+		}
+		const QString artist = m.artists.isEmpty() ? QString() : m.artists.first();
+		fetchLyricsInline(artist, m.title, m.album, m.durationMs / 1000, /*switchToPage=*/true);
+	}
+
+	// ============================================================================
+	// Serverless Cloud Sync via Telegram Saved Messages (#xogram_music_sync)
+	// ============================================================================
+	void syncLibraryPushToTelegram() {
+		const auto window = Core::App().activePrimaryWindow();
+		const auto controller = window ? window->sessionController() : nullptr;
+		if (!controller) {
+			ShowToast(u"Нет активной сессии Telegram."_q);
+			return;
+		}
+		const QByteArray payload = ExportLibrarySyncJson();
+		const QString tmpDir = cWorkingDir() + u"xogram/tmp"_q;
+		(void)QDir().mkpath(tmpDir);
+		const auto now = QDateTime::currentDateTime();
+		const QString filePath = QDir(tmpDir).filePath(
+			u"xogram-music-sync-%1.json"_q.arg(now.toString(u"yyyyMMdd-HHmm"_q)));
+		QSaveFile sf(filePath);
+		if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate)
+			|| sf.write(payload) != payload.size()
+			|| !sf.commit()) {
+			ShowToast(u"Не удалось сохранить файл синхронизации."_q);
+			return;
+		}
+		const auto session = &controller->session();
+		auto list = Storage::PrepareMediaList(QStringList{ filePath }, st::sendMediaPreviewSize, session->premium());
+		if (list.error != Ui::PreparedList::Error::None || list.files.empty()) {
+			ShowToast(u"Не удалось подготовить файл для отправки в Избранное."_q);
+			return;
+		}
+		const QString caption = u"🎵 xogram Music Sync · ♥ %1 лайков · %2 плейлистов · %3\n#xogram_music_sync"_q
+			.arg(Current().likedTracks.size())
+			.arg(Current().playlists.size())
+			.arg(now.toString(u"dd.MM.yyyy HH:mm"_q));
+		list.files.front().caption = TextWithTags{ caption };
+		const auto history = session->data().history(session->user());
+		session->api().sendFiles(
+			std::move(list),
+			SendMediaType::File,
+			nullptr,
+			Api::SendAction(history, Api::SendOptions()));
+		Current().lastTelegramSyncUtc = QDateTime::currentSecsSinceEpoch();
+		Save();
+		refreshSettingsTab();
+		ShowToast(u"☁ Библиотека (♥ %1, %2 пл.) отправлена в Избранное Telegram!"_q
+			.arg(Current().likedTracks.size())
+			.arg(Current().playlists.size()));
+	}
+
+	void applyMusicSyncFile(const QString &path) {
+		QFile f(path);
+		if (!f.open(QIODevice::ReadOnly)) {
+			ShowToast(u"Не удалось прочитать файл синхронизации."_q);
+			return;
+		}
+		const QByteArray bytes = f.readAll();
+		f.close();
+		int addLikes = 0, addPls = 0, addPlTracks = 0;
+		QString err;
+		if (!MergeLibrarySyncJson(bytes, &addLikes, &addPls, &addPlTracks, &err)) {
+			ShowToast(err.isEmpty() ? u"Ошибка разбора файла синхронизации."_q : err);
+			return;
+		}
+		refreshPlaylists();
+		refreshPlaylistTracks();
+		refreshCombinedList();
+		refreshSettingsTab();
+		ShowToast(u"☁ Синхронизировано: +%1 лайков, +%2 плейлистов (+%3 треков)!"_q
+			.arg(addLikes).arg(addPls).arg(addPlTracks));
+	}
+
+	void syncLibraryPullFromTelegram() {
+		const auto window = Core::App().activePrimaryWindow();
+		const auto controller = window ? window->sessionController() : nullptr;
+		if (!controller) {
+			ShowToast(u"Нет активной сессии Telegram."_q);
+			return;
+		}
+		const auto session = &controller->session();
+		const auto peer = session->user();
+		ShowToast(u"☁ Ищем последний #xogram_music_sync в Избранном…"_q);
+		const auto weak = QPointer<MusicHubWidget>(this);
+		using Flag = MTPmessages_Search::Flag;
+		session->api().request(MTPmessages_Search(
+			MTP_flags(Flag()),
+			peer->input(),
+			MTP_string(u"#xogram_music_sync"_q),
+			MTP_inputPeerEmpty(),
+			MTP_inputPeerEmpty(),
+			MTPVector<MTPReaction>(),
+			MTP_int(0),
+			MTP_inputMessagesFilterDocument(),
+			MTP_int(0),
+			MTP_int(0),
+			MTP_int(0),
+			MTP_int(0),
+			MTP_int(15),
+			MTP_int(0),
+			MTP_int(0),
+			MTP_long(0)
+		)).done([weak, session](const MTPmessages_Messages &result) {
+			if (!weak) return;
+			FullMsgId bestId;
+			TimeId bestDate = 0;
+			DocumentData *bestDoc = nullptr;
+			auto inspect = [&](const auto &data) {
+				session->data().processUsers(data.vusers());
+				session->data().processChats(data.vchats());
+				for (const auto &message : data.vmessages().v) {
+					const auto item = session->data().addNewMessage(message, MessageFlags(), NewMessageType::Existing);
+					const auto media = item ? item->media() : nullptr;
+					const auto doc = media ? media->document() : nullptr;
+					const auto txt = item ? item->originalText().text : QString();
+					if (!doc) continue;
+					if (!txt.contains(u"#xogram_music_sync"_q)
+						&& !doc->filename().startsWith(u"xogram-music-sync-"_q, Qt::CaseInsensitive)) {
+						continue;
+					}
+					if (item->date() >= bestDate) {
+						bestDate = item->date();
+						bestId = item->fullId();
+						bestDoc = doc;
+					}
+				}
+			};
+			result.match([](const MTPDmessages_messagesNotModified &) {}, [&](const auto &data) { inspect(data); });
+			if (!bestDoc) {
+				ShowToast(u"В Избранном пока нет сохранённых бэкапов #xogram_music_sync."_q);
+				return;
+			}
+			const QString tmpDir = cWorkingDir() + u"xogram/tmp"_q;
+			(void)QDir().mkpath(tmpDir);
+			const QString dst = QDir(tmpDir).filePath(u"pull-music-sync-%1.json"_q.arg(bestDoc->id));
+			(void)QFile::remove(dst);
+			bestDoc->save(Data::FileOriginMessage(bestId), dst);
+			auto timer = new QTimer(weak.data());
+			auto ticks = std::make_shared<int>(0);
+			connect(timer, &QTimer::timeout, weak.data(), [weak, bestDoc, dst, timer, ticks] {
+				if (!weak) { timer->stop(); timer->deleteLater(); return; }
+				++(*ticks);
+				if (!bestDoc->loading() && QFileInfo::exists(dst) && QFileInfo(dst).size() > 16) {
+					timer->stop();
+					timer->deleteLater();
+					weak->applyMusicSyncFile(dst);
+					(void)QFile::remove(dst);
+				} else if (*ticks > 120) {
+					timer->stop();
+					timer->deleteLater();
+					ShowToast(u"Таймаут скачивания #xogram_music_sync из Избранного."_q);
+				}
+			});
+			timer->start(250);
+		}).fail([weak] {
+			if (weak) ShowToast(u"Не удалось запросить Избранное Telegram."_q);
+		}).send();
+	}
+
+	// ============================================================================
+	// Serverless Listening Party (Комната совместного прослушивания в Telegram!)
+	// ============================================================================
+	void startListeningPartyFromTrack(const MusicTrack &t) {
+		const auto weak = QPointer<MusicHubWidget>(this);
+		Xogram::UiTools::PickRecipientInWindow(
+			this,
+			u"Создать комнату прослушивания в чате…"_q,
+			[weak, t](not_null<Data::Thread*> thread) {
+				if (!weak) return;
+				weak->_partyThread = base::make_weak(thread);
+				weak->_partyRoomName = thread->owningHistory()->peer->name();
+				if (weak->_partyLabel) {
+					weak->_partyLabel->setText(u"🎧 %1"_q.arg(weak->_partyRoomName.left(18)));
+				}
+				if (weak->_partyBanner) weak->_partyBanner->setVisible(true);
+				if (weak->_currentLocalTrack.title != t.title || !weak->_localPlaying) {
+					weak->playMusicTrack(t);
+				}
+				weak->broadcastListeningPartyState(true, &t);
+			});
+	}
+
+	void broadcastListeningPartyState(bool showToastMsg, const MusicTrack *overrideTrack = nullptr) {
+		Data::Thread *thread = _partyThread.get();
+		if (!thread) return;
+		const auto window = Core::App().activePrimaryWindow();
+		const auto controller = window ? window->sessionController() : nullptr;
+		if (!controller) return;
+
+		ListeningPartyPayload p;
+		p.current = overrideTrack ? *overrideTrack : _currentLocalTrack;
+		if (p.current.title.isEmpty()) return;
+		p.posSec = overrideTrack ? 0.0 : _currentPosSec;
+		p.sentAtMs = QDateTime::currentMSecsSinceEpoch();
+		p.playing = overrideTrack ? true : _localPlaying;
+
+		// Include next upcoming tracks from queue/playlist so friends share the same queue!
+		if (_waveManager.isRadioActive()) {
+			const auto &items = _waveManager.items();
+			for (int i = _waveManager.currentIndex() + 1; i < int(items.size()) && p.queue.size() < 10; ++i) {
+				MusicTrack qt;
+				qt.title = items[i].meta.title;
+				qt.artist = items[i].meta.artists.join(u", "_q);
+				qt.coverUrl = items[i].meta.coverUrl;
+				qt.durationSec = items[i].meta.durationMs / 1000;
+				qt.providerTrackId = items[i].meta.externalId;
+				qt.source = TrackSource::YouTube;
+				p.queue.push_back(std::move(qt));
+			}
+		} else if (_playbackOrigin == PlaybackOrigin::Playlist
+			&& _selectedPlaylist >= 0 && _selectedPlaylist < int(Current().playlists.size())) {
+			const auto &tracks = Current().playlists[_selectedPlaylist].tracks;
+			const int startIdx = std::max(0, _lastPlRow + 1);
+			for (int i = startIdx; i < int(tracks.size()) && p.queue.size() < 10; ++i) {
+				p.queue.push_back(tracks[i]);
+			}
+		}
+
+		const QString cardText = EncodeListeningPartyCard(p);
+		auto &session = controller->session();
+		auto msg = Api::MessageToSend(Api::SendAction(thread, Api::SendOptions()));
+		msg.textWithTags = TextWithTags{ cardText };
+		msg.webPage.removed = true;
+		session.api().sendMessage(std::move(msg));
+		if (showToastMsg) {
+			ShowToast(u"🎧 Комната синхронизирована с «%1»!"_q.arg(_partyRoomName));
+		}
+	}
+
+	void leaveListeningParty() {
+		_partyThread = nullptr;
+		_partyRoomName.clear();
+		if (_partyBanner) _partyBanner->setVisible(false);
+		ShowToast(u"Вы вышли из комнаты прослушивания."_q);
+	}
+
+	void joinListeningParty(const ListeningPartyPayload &party, base::weak_ptr<Data::Thread> roomThread, const QString &roomName) {
+		_partyThread = roomThread;
+		_partyRoomName = roomName.isEmpty() ? u"Комната"_q : roomName;
+		if (_partyLabel) _partyLabel->setText(u"🎧 %1"_q.arg(_partyRoomName.left(18)));
+		if (_partyBanner) _partyBanner->setVisible(true);
+
+		double livePos = party.posSec;
+		if (party.playing && party.sentAtMs > 0) {
+			const double elapsed = (QDateTime::currentMSecsSinceEpoch() - party.sentAtMs) / 1000.0;
+			if (elapsed > 0.0 && elapsed < 3600.0) {
+				livePos += elapsed;
+			}
+		}
+		if (party.current.durationSec > 5 && livePos >= double(party.current.durationSec - 2)) {
+			livePos = 0.0;
+		}
+		_pendingPartySeekSec = std::max(0.0, livePos);
+
+		if (!party.queue.empty()) {
+			std::vector<WaveQueueItem> qItems;
+			WaveQueueItem head;
+			head.meta = trackToCanonical(party.current);
+			qItems.push_back(std::move(head));
+			for (const auto &qt : party.queue) {
+				WaveQueueItem wi;
+				wi.meta = trackToCanonical(qt);
+				qItems.push_back(std::move(wi));
+			}
+			_waveManager.startRadio(std::move(qItems));
+			_waveActive = true;
+			_playbackOrigin = PlaybackOrigin::Wave;
+			updateSidebarQueueInfo();
+		}
+
+		ShowToast(u"🎧 Подключаемся к комнате «%1» (позиция %2)…"_q
+			.arg(_partyRoomName, FormatSec(int(std::floor(_pendingPartySeekSec)))));
+		playMusicTrack(party.current);
 	}
 
 	void startServerImportWizard() {
@@ -11331,6 +12472,13 @@ private:
 	}
 
 	void startLocalTrack(const MusicTrack &t, double startSec, bool preserveFadeOut = false) {
+		if (startSec <= 0.01 && _pendingPartySeekSec > 0.5) {
+			startSec = _pendingPartySeekSec;
+			_pendingPartySeekSec = 0.0;
+			if (t.durationSec > 5 && startSec >= double(t.durationSec - 2)) {
+				startSec = 0.0;
+			}
+		}
 		// Switch mode BEFORE pausing Telegram player so Telegram's pause update never steals _mode back!
 		_mode = Mode::LocalEq;
 		_tgPlaying = false;
@@ -11349,6 +12497,9 @@ private:
 		if (_hero) _hero->setTrackMeta(t.title, t.artist, SourceBadge(t.source), SourceColor(t.source));
 		if (!t.coverUrl.isEmpty()) fetchHeroCover(t.coverUrl);
 		else autoLookupCoverForPlayingTrack(t.artist, t.title);
+		if (_stack && _stack->currentIndex() == 7) {
+			fetchLyricsInline(t.artist, t.title, t.album, t.durationSec, false);
+		}
 
 		++_playGen;
 		const uint64 gen = _playGen;
@@ -11929,7 +13080,8 @@ private:
 		menu.addSeparator();
 		menu.addAction(u"★  Переслать в Избранное"_q, this, [=] { sendActiveTrackToSaved(); });
 		menu.addAction(u"✈  Отправить трек в чат…"_q, this, [=] { sendActiveTrackToChat(); });
-		menu.addAction(u"📜  Текст песни (LRCLIB)"_q, this, [=] { openLyricsForSelectedOrCurrent(); });
+		menu.addAction(u"🎧  Комната с друзьями…"_q, this, [=] { startListeningPartyFromTrack(active); });
+		menu.addAction(u"📜  Караоке и текст песни"_q, this, [=] { openLyricsForSelectedOrCurrent(); });
 		menu.exec(globalPos);
 	}
 
@@ -11969,6 +13121,9 @@ private:
 			Xogram::UiTools::PickRecipientInWindow(this, u"Отправить трек в чат…"_q, [weak, t](not_null<Data::Thread*> thread) {
 				if (weak) weak->sendMusicTrackToThread(t, base::make_weak(thread));
 			});
+		});
+		menu.addAction(u"🎧  Комната с друзьями…"_q, this, [=] {
+			startListeningPartyFromTrack(t);
 		});
 		menu.addSeparator();
 		menu.addAction(u"🗑  Убрать из плейлиста"_q, this, [=] {
@@ -12354,6 +13509,9 @@ private:
 				const double pos = double(st.position) / double(st.frequency);
 				const double dur = double(st.length) / double(st.frequency);
 				maybePreloadUpcomingTrack(pos, dur);
+				if (uiVisible && _stack && _stack->currentIndex() == 7) {
+					updateKaraokeHighlight(pos);
+				}
 			}
 			return;
 		}
@@ -12440,6 +13598,9 @@ private:
 		}
 		if (!_spectrum.empty() && _hero && _homeSection && _homeSection->isVisible()) {
 			_hero->setSpectrum(curSpec, true);
+		}
+		if (_stack && _stack->currentIndex() == 7) {
+			updateKaraokeHighlight(_currentPosSec);
 		}
 		driveVisualFx(curSpec, true);
 		if (_trackList) _trackList->viewport()->update();
@@ -12726,6 +13887,27 @@ private:
 	std::vector<std::array<float, 24>> _spectrum;
 	std::unique_ptr<Media::Audio::Track> _localAudio;
 	std::unique_ptr<Media::Audio::Track> _fadingOutAudio;
+
+	// Stage 3: Inline Karaoke Lyrics (page 7), Telegram Cloud Sync & Listening Party
+	int _tabBeforeLyrics = 0;
+	QLabel *_lyricsCoverLbl = nullptr;
+	QLabel *_lyricsTitleLbl = nullptr;
+	QLabel *_lyricsArtistLbl = nullptr;
+	QLabel *_lyricsModeLbl = nullptr;
+	QListWidget *_lyricsList = nullptr;
+	KaraokeLyricDelegate *_karaokeDelegate = nullptr;
+	std::vector<SyncedLyricLine> _syncedLines;
+	bool _lyricsIsSynced = false;
+	int _activeLyricRow = -1;
+	QString _lyricsRawText;
+	QString _lyricsTrackKey;
+	QLabel *_tgSyncStatusLbl = nullptr;
+	QFrame *_partyBanner = nullptr;
+	QLabel *_partyLabel = nullptr;
+	base::weak_ptr<Data::Thread> _partyThread;
+	QString _partyRoomName;
+	double _pendingPartySeekSec = 0.0;
+
 	rpl::lifetime _lifetime;
 };
 
@@ -12823,22 +14005,59 @@ void OpenPlayer(std::shared_ptr<Ui::Show> show, int initialTab, const QString &i
 void FillMessageMenu(
 		not_null<Ui::PopupMenu*> menu,
 		not_null<HistoryItem*> item) {
+	const QString rawText = item->originalText().text;
+
+	// 1) Serverless Listening Party card (#xgparty v1|<base64url>)
+	ListeningPartyPayload party;
+	if (TryParseListeningPartyMessage(rawText, &party)) {
+		Data::Thread *thread = item->topic()
+			? static_cast<Data::Thread*>(item->topic())
+			: static_cast<Data::Thread*>(item->history().get());
+		const auto weakThread = base::make_weak(thread);
+		const QString roomName = item->history()->peer->name();
+		menu->addAction(u"🎧 Присоединиться к комнате (xogram Music)"_q, [party, weakThread, roomName] {
+			OpenPlayer(nullptr, 0);
+			if (gPersistentHub) {
+				gPersistentHub->joinListeningPartyExternal(party, weakThread, roomName);
+			}
+		}, &st::menuIconSoundOn);
+	}
+
 	const auto media = item->media();
 	const auto doc = media ? media->document() : nullptr;
 	if (!doc) return;
-	const auto fname = doc->filename().toLower();
-	if (!fname.endsWith(u".xgpl"_q)) return;
 
 	const auto origin = Data::FileOriginMessage(item->fullId());
-	menu->addAction(u"🎵 Open xogram Playlist (.xgpl)"_q, [=] {
-		const auto path = doc->location().name();
-		if (!path.isEmpty() && QFileInfo::exists(path)) {
-			OpenPlayer(nullptr, 2, path);
-			return;
-		}
-		doc->save(origin, QString());
-		ShowToast(u"Downloading .xgpl playlist… click again in a moment."_q);
-	}, &st::menuIconSoundOn);
+	const auto fname = doc->filename().toLower();
+
+	// 2) Serverless Library Cloud Sync JSON (#xogram_music_sync)
+	if (fname.startsWith(u"xogram-music-sync-"_q) || rawText.contains(u"#xogram_music_sync"_q)) {
+		menu->addAction(u"☁ Синхронизировать библиотеку (xogram Music)"_q, [=] {
+			const auto path = doc->location().name();
+			if (!path.isEmpty() && QFileInfo::exists(path)) {
+				OpenPlayer(nullptr, 6);
+				if (gPersistentHub) {
+					gPersistentHub->applyMusicSyncFileExternal(path);
+				}
+				return;
+			}
+			doc->save(origin, QString());
+			ShowToast(u"Скачиваем файл синхронизации… нажмите ещё раз через секунду."_q);
+		}, &st::menuIconSoundOn);
+	}
+
+	// 3) Portable playlist (.xgpl)
+	if (fname.endsWith(u".xgpl"_q)) {
+		menu->addAction(u"🎵 Open xogram Playlist (.xgpl)"_q, [=] {
+			const auto path = doc->location().name();
+			if (!path.isEmpty() && QFileInfo::exists(path)) {
+				OpenPlayer(nullptr, 2, path);
+				return;
+			}
+			doc->save(origin, QString());
+			ShowToast(u"Downloading .xgpl playlist… click again in a moment."_q);
+		}, &st::menuIconSoundOn);
+	}
 }
 
 ExternalPlaybackState CurrentExternalPlayback() {

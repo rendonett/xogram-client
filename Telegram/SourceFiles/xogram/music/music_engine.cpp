@@ -24,6 +24,7 @@ extern "C" {
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QSaveFile>
+#include <QtCore/QSet>
 #include <QtCore/QTextStream>
 
 #include <algorithm>
@@ -249,6 +250,7 @@ void EnsureLoaded() {
 	st.settings.crossfadeSec = std::clamp(o[u"crossfadeSec"_q].toInt(0), 0, 12);
 	st.settings.preloadNextTrack = o[u"preloadNextTrack"_q].toBool(true);
 	st.settings.hdHeroCovers = o[u"hdHeroCovers"_q].toBool(true);
+	st.settings.lastTelegramSyncUtc = o[u"lastTelegramSyncUtc"_q].toVariant().toLongLong();
 	st.settings.preferredBrowserId = o[u"preferredBrowserId"_q].toString().trimmed();
 	for (const auto &cv : o[u"tgMusicChannels"_q].toArray()) {
 		const auto ch = cv.toString().trimmed();
@@ -736,6 +738,7 @@ void Save() {
 	root[u"crossfadeSec"_q] = s.crossfadeSec;
 	root[u"preloadNextTrack"_q] = s.preloadNextTrack;
 	root[u"hdHeroCovers"_q] = s.hdHeroCovers;
+	root[u"lastTelegramSyncUtc"_q] = s.lastTelegramSyncUtc;
 	if (!s.preferredBrowserId.isEmpty()) root[u"preferredBrowserId"_q] = s.preferredBrowserId;
 	QJsonArray chArr;
 	for (const auto &ch : s.tgMusicChannels) chArr.push_back(ch);
@@ -1436,6 +1439,164 @@ bool ImportPortablePlaylistFile(const QString &path, MusicPlaylist *out, QString
 	Current().playlists.push_back(pl);
 	Save();
 	if (out) *out = std::move(pl);
+	return true;
+}
+
+QByteArray ExportLibrarySyncJson() {
+	const auto &s = Current();
+	auto serializeSyncTrack = [](const MusicTrack &t) {
+		QJsonObject o;
+		o[u"id"_q] = t.id;
+		o[u"title"_q] = t.title;
+		o[u"artist"_q] = t.artist;
+		if (!t.album.isEmpty()) o[u"album"_q] = t.album;
+		if (t.durationSec > 0) o[u"durationSec"_q] = t.durationSec;
+		o[u"source"_q] = int(t.source);
+		// Never export local filesystem paths or private auth cookies/tokens.
+		if (!t.externalUrl.isEmpty()) o[u"externalUrl"_q] = t.externalUrl;
+		if (!t.coverUrl.isEmpty()) o[u"coverUrl"_q] = t.coverUrl;
+		if (!t.artistId.isEmpty()) o[u"artistId"_q] = t.artistId;
+		if (!t.providerTrackId.isEmpty()) o[u"providerTrackId"_q] = t.providerTrackId;
+		return o;
+	};
+
+	QJsonObject root;
+	root[u"format"_q] = u"xogram_music_sync"_q;
+	root[u"schemaVersion"_q] = 1;
+	root[u"exportedAtUtc"_q] = QDateTime::currentSecsSinceEpoch();
+
+	QJsonArray likesArr;
+	for (const auto &t : s.likedTracks) {
+		if (!t.title.trimmed().isEmpty()) {
+			likesArr.push_back(serializeSyncTrack(t));
+		}
+	}
+	root[u"likedTracks"_q] = likesArr;
+
+	QJsonArray plsArr;
+	for (const auto &pl : s.playlists) {
+		QJsonObject po;
+		po[u"id"_q] = pl.id;
+		po[u"name"_q] = pl.name;
+		if (!pl.description.isEmpty()) po[u"description"_q] = pl.description;
+		po[u"accent"_q] = pl.accentColor.name();
+		QJsonArray tArr;
+		for (const auto &t : pl.tracks) {
+			if (!t.title.trimmed().isEmpty()) {
+				tArr.push_back(serializeSyncTrack(t));
+			}
+		}
+		po[u"tracks"_q] = tArr;
+		plsArr.push_back(po);
+	}
+	root[u"playlists"_q] = plsArr;
+	return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
+bool MergeLibrarySyncJson(
+		const QByteArray &jsonBytes,
+		int *addedLikesOut,
+		int *addedPlaylistsOut,
+		int *addedPlTracksOut,
+		QString *errOut) {
+	if (addedLikesOut) *addedLikesOut = 0;
+	if (addedPlaylistsOut) *addedPlaylistsOut = 0;
+	if (addedPlTracksOut) *addedPlTracksOut = 0;
+
+	const auto doc = QJsonDocument::fromJson(jsonBytes);
+	if (!doc.isObject()) {
+		if (errOut) *errOut = u"Файл синхронизации повреждён (неверный JSON)."_q;
+		return false;
+	}
+	const auto root = doc.object();
+	if (root[u"format"_q].toString() != u"xogram_music_sync"_q) {
+		if (errOut) *errOut = u"Это не файл синхронизации xogram Music."_q;
+		return false;
+	}
+
+	auto parseSyncTrack = [](const QJsonObject &o) {
+		MusicTrack t;
+		t.id = o[u"id"_q].toString();
+		t.title = o[u"title"_q].toString().trimmed();
+		t.artist = o[u"artist"_q].toString().trimmed();
+		t.album = o[u"album"_q].toString().trimmed();
+		t.durationSec = o[u"durationSec"_q].toInt(0);
+		t.source = TrackSource(o[u"source"_q].toInt(int(TrackSource::WebLink)));
+		t.externalUrl = o[u"externalUrl"_q].toString().trimmed();
+		t.coverUrl = o[u"coverUrl"_q].toString().trimmed();
+		t.artistId = o[u"artistId"_q].toString().trimmed();
+		t.providerTrackId = o[u"providerTrackId"_q].toString().trimmed();
+		return t;
+	};
+
+	auto &s = Current();
+	int addedLikes = 0;
+	int addedPls = 0;
+	int addedPlTracks = 0;
+
+	QSet<QString> existingLikeKeys;
+	for (const auto &t : s.likedTracks) {
+		existingLikeKeys.insert(TrackLikeKey(t.artist, t.title));
+	}
+	for (const auto &v : root[u"likedTracks"_q].toArray()) {
+		const auto t = parseSyncTrack(v.toObject());
+		if (t.title.isEmpty()) continue;
+		const QString key = TrackLikeKey(t.artist, t.title);
+		if (!existingLikeKeys.contains(key)) {
+			existingLikeKeys.insert(key);
+			s.likedTracks.push_back(t);
+			++addedLikes;
+		}
+	}
+
+	for (const auto &pv : root[u"playlists"_q].toArray()) {
+		const auto po = pv.toObject();
+		const QString pId = po[u"id"_q].toString().trimmed();
+		const QString pName = po[u"name"_q].toString().trimmed();
+		if (pName.isEmpty()) continue;
+
+		MusicPlaylist *targetPl = nullptr;
+		for (auto &existing : s.playlists) {
+			if ((!pId.isEmpty() && existing.id == pId)
+				|| existing.name.compare(pName, Qt::CaseInsensitive) == 0) {
+				targetPl = &existing;
+				break;
+			}
+		}
+		if (!targetPl) {
+			MusicPlaylist created;
+			created.id = pId.isEmpty()
+				? u"pl_sync_%1_%2"_q.arg(QDateTime::currentMSecsSinceEpoch()).arg(addedPls)
+				: pId;
+			created.name = pName;
+			created.description = po[u"description"_q].toString();
+			const QColor acc(po[u"accent"_q].toString());
+			if (acc.isValid()) created.accentColor = acc;
+			s.playlists.push_back(std::move(created));
+			targetPl = &s.playlists.back();
+			++addedPls;
+		}
+		QSet<QString> plKeys;
+		for (const auto &et : targetPl->tracks) {
+			plKeys.insert(TrackLikeKey(et.artist, et.title));
+		}
+		for (const auto &tv : po[u"tracks"_q].toArray()) {
+			const auto t = parseSyncTrack(tv.toObject());
+			if (t.title.isEmpty()) continue;
+			const QString k = TrackLikeKey(t.artist, t.title);
+			if (!plKeys.contains(k)) {
+				plKeys.insert(k);
+				targetPl->tracks.push_back(t);
+				++addedPlTracks;
+			}
+		}
+	}
+
+	s.lastTelegramSyncUtc = QDateTime::currentSecsSinceEpoch();
+	Save();
+	if (addedLikesOut) *addedLikesOut = addedLikes;
+	if (addedPlaylistsOut) *addedPlaylistsOut = addedPls;
+	if (addedPlTracksOut) *addedPlTracksOut = addedPlTracks;
 	return true;
 }
 

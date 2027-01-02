@@ -162,6 +162,7 @@ struct MusicSettings {
 	int crossfadeSec = 0;        // 0 = Gapless/Off; 2..10 = equal-power dual-deck crossfade seconds
 	bool preloadNextTrack = true;// Pre-fetch & pre-render next track in background for 0ms transitions
 	bool hdHeroCovers = true;    // Prefer up to 1080x1080 HD album covers in player hero
+	qint64 lastTelegramSyncUtc = 0; // Unix seconds of last Telegram Saved Messages sync
 	QString preferredBrowserId;  // Last selected browser profile ID for 1-click account sync
 	CachePolicyConfig cachePolicy;
 };
@@ -213,6 +214,15 @@ void ApplyEqPreset(const QString &name);
 	const QString &path,
 	MusicPlaylist *out = nullptr,
 	QString *err = nullptr);
+
+// Serverless cross-device library sync via Telegram Saved Messages (#xogram_music_sync JSON)
+[[nodiscard]] QByteArray ExportLibrarySyncJson();
+[[nodiscard]] bool MergeLibrarySyncJson(
+	const QByteArray &jsonBytes,
+	int *addedLikesOut = nullptr,
+	int *addedPlaylistsOut = nullptr,
+	int *addedPlTracksOut = nullptr,
+	QString *errOut = nullptr);
 
 // Real-time 10-band EQ + Bass/Reverb/8D DSP hook for Telegram's native OpenAL audio pipeline
 // AND live 24-band real audio spectrum tap for the visualizer!
