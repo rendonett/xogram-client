@@ -2511,7 +2511,8 @@ void ChatWidget::sendVoice(const ComposeControls::VoiceToSend &data) {
 		data.duration,
 		data.video,
 		data.videoSource,
-		std::move(action));
+		std::move(action),
+		data.caption);
 
 	_composeControls->cancelReplyMessage();
 	_composeControls->clearListenState();

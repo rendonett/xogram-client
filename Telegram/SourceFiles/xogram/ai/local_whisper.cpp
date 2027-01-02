@@ -6,9 +6,21 @@
 
 #include "base/debug_log.h"
 #include "core/application.h"
+#include "main/main_account.h"
+#include "main/main_domain.h"
+#include "main/main_session.h"
+#include "speech/speech_catalog.h"
+#include "speech/speech_native.h"
+#include "speech/speech_recognizer.h"
+#include "speech/speech_routing.h"
+#include "speech/speech_settings.h"
+#include "speech/speech_store.h"
 #include "xogram/appearance/appearance_settings.h"
 
 #include <whisper.h>
+
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -469,9 +481,9 @@ void EnsureModelThenRun(
 	}
 
 	auto *nam = new QNetworkAccessManager();
-	QNetworkRequest req(QUrl(QString::fromLatin1(spec.url)));
+	QNetworkRequest req{ QUrl(QString::fromLatin1(spec.url)) };
 	req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-	req.setHeader(QNetworkRequest::UserAgentHeader, u"xogram/7.4.7"_q);
+	req.setHeader(QNetworkRequest::UserAgentHeader, u"xogram/7.5.4"_q);
 
 	QNetworkReply *reply = nam->get(req);
 	auto file = std::make_shared<QSaveFile>(destPath);
@@ -511,6 +523,275 @@ void EnsureModelThenRun(
 	});
 }
 
+// ============================================================================
+// Telegram Native TinyASR + TinyLID Engine (lightweight Rust/ONNX on-device)
+// ============================================================================
+[[nodiscard]] Main::Session *ActiveSpeechSession() {
+	auto &catalog = Core::App().speechCatalog();
+	if (const auto src = catalog.source()) {
+		return src;
+	}
+	const auto account = Core::App().domain().maybeProductionAccount();
+	return account ? account->maybeSession() : nullptr;
+}
+
+[[nodiscard]] bool TinyAsrCatalogReady(Main::Session **sessionOut = nullptr) {
+	const auto session = ActiveSpeechSession();
+	if (sessionOut) *sessionOut = session;
+	if (!session) return false;
+	const auto &catalog = Core::App().speechCatalog();
+	return catalog.supported(session) && !catalog.list().models.empty();
+}
+
+[[nodiscard]] std::optional<Speech::Route> PickFallbackTinyAsrRoute(
+		const Speech::Catalog &catalog,
+		const Speech::Store &store,
+		const QString &preferredLang) {
+	const auto makeForBase = [&](const QString &base) -> std::optional<Speech::Route> {
+		if (base.isEmpty()) return std::nullopt;
+		if (const auto model = catalog.model(base)) {
+			return Speech::Route{ .key = model->key, .bases = { base } };
+		}
+		return std::nullopt;
+	};
+	if (!preferredLang.isEmpty() && preferredLang != u"auto"_q) {
+		if (auto r = makeForBase(preferredLang)) return r;
+	}
+	if (auto r = makeForBase(Speech::RememberedLanguage())) {
+		if (store.downloaded(r->key)) return r;
+	}
+	for (const auto &lang : Speech::EnabledLanguages()) {
+		if (auto r = makeForBase(lang)) return r;
+	}
+	for (const auto &cand : { u"ru"_q, u"en"_q, u"uk"_q }) {
+		if (auto r = makeForBase(cand)) {
+			if (store.downloaded(r->key)) return r;
+		}
+	}
+	for (const auto &model : catalog.list().models) {
+		if (store.downloaded(model.key) && !model.bases.empty()) {
+			return Speech::Route{ .key = model.key, .bases = { model.bases.front() } };
+		}
+	}
+	for (const auto &cand : { u"ru"_q, u"en"_q }) {
+		if (auto r = makeForBase(cand)) return r;
+	}
+	if (!catalog.list().models.empty()) {
+		const auto &first = catalog.list().models.front();
+		return Speech::Route{ .key = first.key, .bases = first.bases };
+	}
+	return std::nullopt;
+}
+
+void RunTinyAsrWithRoute(
+		not_null<Main::Session*> session,
+		Speech::Route route,
+		std::vector<float> pcm,
+		Fn<void(QString stageText, int progressPct)> onProgress,
+		Fn<void(QString text, QString error)> onDone,
+		Fn<void()> onFallback) {
+	auto &catalog = Core::App().speechCatalog();
+	auto &store = catalog.store();
+	const auto codes = Speech::Joined(Speech::Codes(route));
+	const auto routeKey = route.key;
+	const auto weakSession = base::make_weak(session);
+	auto pcmShared = std::make_shared<std::vector<float>>(std::move(pcm));
+
+	auto startRecognize = [=] {
+		const auto strongSession = weakSession.get();
+		if (!strongSession) {
+			if (onFallback) onFallback();
+			return;
+		}
+		auto &st = Core::App().speechCatalog().store();
+		st.acquireRecognizer(strongSession, routeKey, [=](std::shared_ptr<const tinyasr_models> models) mutable {
+			if (!models) {
+				if (onFallback) {
+					onFallback();
+				} else if (onDone) {
+					onDone(QString(), u"Не удалось загрузить модель Telegram TinyASR."_q);
+				}
+				return;
+			}
+			if (onProgress) {
+				onProgress(u"Расшифровываем (Telegram TinyASR)…"_q, -1);
+			}
+			crl::async([models = std::move(models), codes, pcmShared, onDone]() mutable {
+				// 160ms lead silence padding (matching Speech::Transcriber) for crisp first word.
+				constexpr size_t kLead = size_t(160 * (kTargetSampleRate / 1000));
+				std::vector<float> padded(kLead + pcmShared->size(), 0.0f);
+				if (!pcmShared->empty()) {
+					std::memcpy(padded.data() + kLead, pcmShared->data(), pcmShared->size() * sizeof(float));
+				}
+				auto pass = Speech::RecognitionFile(std::move(models), padded, codes);
+				QString text;
+				QString err;
+				if (!pass.valid()) {
+					err = u"Ошибка запуска Telegram TinyASR."_q;
+				} else {
+					while (true) {
+						const auto words = pass.next();
+						if (words.isNull()) break;
+						const auto units = Speech::ParseUnits(QJsonDocument::fromJson(words).array());
+						for (const auto &unit : units) {
+							if (!text.isEmpty() && !unit.join) {
+								text.append(QLatin1Char(' '));
+							}
+							text.append(unit.text);
+						}
+					}
+					text = text.trimmed();
+					if (text.isEmpty()) {
+						err = u"Речь не распознана."_q;
+					}
+				}
+				crl::on_main([=] {
+					if (onDone) onDone(text, err);
+				});
+			});
+		});
+	};
+
+	if (store.downloaded(routeKey)) {
+		startRecognize();
+		return;
+	}
+
+	if (onProgress) {
+		onProgress(u"Скачиваем модель Telegram TinyASR (один раз)…"_q, 0);
+	}
+	auto progressLife = std::make_shared<rpl::lifetime>();
+	if (onProgress) {
+		store.progressValue(routeKey) | rpl::on_next([=](Speech::Progress prog) {
+			if (prog.total > 0) {
+				const int pct = std::clamp(int((prog.ready * 100) / prog.total), 0, 99);
+				onProgress(u"Скачиваем модель Telegram TinyASR… %1%"_q.arg(pct), pct);
+			}
+		}, *progressLife);
+	}
+	store.download(session, routeKey, [=, progressLife = std::move(progressLife)](bool ok) mutable {
+		progressLife->destroy();
+		if (!ok) {
+			if (onFallback) {
+				onFallback();
+			} else if (onDone) {
+				onDone(QString(), u"Не удалось скачать модель Telegram TinyASR."_q);
+			}
+			return;
+		}
+		startRecognize();
+	});
+}
+
+void TryTranscribePcmWithTinyAsr(
+		std::vector<float> pcm,
+		const QString &langPref,
+		Fn<void(QString stageText, int progressPct)> onProgress,
+		Fn<void(QString text, QString error)> onDone,
+		Fn<void()> onFallback) {
+	Main::Session *session = nullptr;
+	if (!TinyAsrCatalogReady(&session) || !session || pcm.empty()) {
+		if (onFallback) onFallback();
+		return;
+	}
+	auto &catalog = Core::App().speechCatalog();
+	auto &store = catalog.store();
+
+	// Explicit language configured (ru / en / uk) -> direct route without tinylid pass!
+	if (!langPref.isEmpty() && langPref != u"auto"_q) {
+		if (const auto route = PickFallbackTinyAsrRoute(catalog, store, langPref)) {
+			RunTinyAsrWithRoute(session, *route, std::move(pcm), std::move(onProgress), std::move(onDone), std::move(onFallback));
+			return;
+		}
+	}
+
+	// Auto-detect language via Telegram's native tinylid when available!
+	const auto weakSession = base::make_weak(session);
+	auto pcmShared = std::make_shared<std::vector<float>>(std::move(pcm));
+	store.acquireLanguageIdentifier(session, [=](std::shared_ptr<const TinylidModel> identifier) mutable {
+		const auto strongSession = weakSession.get();
+		if (!strongSession) {
+			if (onFallback) onFallback();
+			return;
+		}
+		if (!identifier) {
+			auto &cat = Core::App().speechCatalog();
+			if (const auto route = PickFallbackTinyAsrRoute(cat, cat.store(), langPref)) {
+				RunTinyAsrWithRoute(strongSession, *route, std::move(*pcmShared), onProgress, onDone, onFallback);
+			} else if (onFallback) {
+				onFallback();
+			}
+			return;
+		}
+		crl::async([=, identifier = std::move(identifier)]() mutable {
+			constexpr size_t kMaxLid = 90 * kTargetSampleRate;
+			const size_t n = std::min(pcmShared->size(), kMaxLid);
+			std::vector<int16> s16(n);
+			for (size_t i = 0; i < n; ++i) {
+				s16[i] = int16(std::clamp(std::lround((*pcmShared)[i] * 32767.0f), -32768L, 32767L));
+			}
+			const auto speech = Speech::SpeechOnly(gsl::make_span(s16.data(), s16.size()));
+			auto labels = Speech::LanguageLabels(identifier.get());
+			std::vector<float> probs;
+			if (Speech::FinalCheckDue(int(speech.size()) / (kTargetSampleRate / 1000))) {
+				probs = Speech::IdentifyLanguage(identifier.get(), speech, QByteArray());
+			}
+			crl::on_main([=, labels = std::move(labels), probs = std::move(probs)]() mutable {
+				const auto s2 = weakSession.get();
+				if (!s2) {
+					if (onFallback) onFallback();
+					return;
+				}
+				auto &cat = Core::App().speechCatalog();
+				auto &st = cat.store();
+				auto route = Speech::RecordedRoute(
+					cat.list(),
+					[&](const QString &k) { return st.downloaded(k); },
+					labels,
+					probs);
+				if (!route) {
+					route = PickFallbackTinyAsrRoute(cat, st, langPref);
+				}
+				if (!route) {
+					if (onFallback) onFallback();
+					return;
+				}
+				RunTinyAsrWithRoute(s2, *route, std::move(*pcmShared), onProgress, onDone, onFallback);
+			});
+		});
+	});
+}
+
+void RunWhisperFallbackFromPcm(
+		std::vector<float> pcm,
+		int tier,
+		const QString &lang,
+		bool wantGpu,
+		Fn<void(QString stageText, int progressPct)> onProgress,
+		Fn<void(QString text, QString error)> onDone) {
+	auto pcmShared = std::make_shared<std::vector<float>>(std::move(pcm));
+	EnsureModelThenRun(tier, onProgress, [=](QString modelPath, QString err) {
+		if (!err.isEmpty()) {
+			if (onDone) onDone(QString(), err);
+			return;
+		}
+		if (onProgress) {
+			onProgress(
+				wantGpu && HasVulkanSupport()
+					? u"Transcribing on GPU (Vulkan)…"_q
+					: u"Transcribing locally (Whisper)…"_q,
+				-1);
+		}
+		crl::async([=] {
+			QString runErr;
+			QString text = RunWhisperOnPcm(modelPath, lang, wantGpu, *pcmShared, &runErr);
+			crl::on_main([=] {
+				if (onDone) onDone(text, runErr);
+			});
+		});
+	});
+}
+
 } // namespace
 
 QString ModelPathForTier(int tier) {
@@ -538,13 +819,35 @@ bool HasVulkanSupport() {
 #endif
 }
 
+bool IsTinyAsrAvailable() {
+	return TinyAsrCatalogReady();
+}
+
+QString ActiveEngineSummary() {
+	const auto &vui = Xogram::Appearance::Current().voiceUi;
+	if (vui.speechEngine == Xogram::Appearance::SpeechEngine::TinyAsr) {
+		if (TinyAsrCatalogReady()) {
+			return u"TinyASR"_q;
+		}
+		return u"TinyASR → Whisper"_q;
+	}
+	return u"Whisper"_q;
+}
+
 QString BackendLabel() {
+	const auto &vui = Xogram::Appearance::Current().voiceUi;
+	if (vui.speechEngine == Xogram::Appearance::SpeechEngine::TinyAsr) {
+		if (TinyAsrCatalogReady()) {
+			return u"Telegram TinyASR (Rust · ONNX)"_q;
+		}
+		return u"Telegram TinyASR (ожидание каталога / Whisper фолбэк)"_q;
+	}
 #ifdef XOGRAM_WHISPER_VULKAN
-	if (Xogram::Appearance::Current().voiceUi.whisperUseGpu) {
-		return u"Vulkan GPU (auto CPU fallback)"_q;
+	if (vui.whisperUseGpu) {
+		return u"Whisper.cpp · Vulkan GPU"_q;
 	}
 #endif
-	return u"CPU (AVX2 + FMA)"_q;
+	return u"Whisper.cpp · CPU (AVX2)"_q;
 }
 
 QString ModelPath() {
@@ -557,6 +860,10 @@ bool IsModelInstalledForTier(int tier) {
 }
 
 bool IsModelInstalled() {
+	const auto &vui = Xogram::Appearance::Current().voiceUi;
+	if (vui.speechEngine == Xogram::Appearance::SpeechEngine::TinyAsr && TinyAsrCatalogReady()) {
+		return true;
+	}
 	return IsModelInstalledForTier(ActiveTier());
 }
 
@@ -579,6 +886,33 @@ void TranscribeBytes(
 	const auto &vui = Xogram::Appearance::Current().voiceUi;
 	const QString lang = vui.whisperLanguage;
 	const bool wantGpu = vui.whisperUseGpu;
+	const bool useTinyAsr = (vui.speechEngine == Xogram::Appearance::SpeechEngine::TinyAsr);
+
+	if (useTinyAsr && TinyAsrCatalogReady()) {
+		if (onProgress) onProgress(u"Декодируем аудио…"_q, -1);
+		crl::async([=] {
+			std::vector<float> pcm;
+			QString decErr;
+			const bool decoded = DecodeBytesTo16kMono(audioBytes, pcm, &decErr);
+			crl::on_main([=, pcm = std::move(pcm)]() mutable {
+				if (!decoded || pcm.empty()) {
+					if (onDone) onDone(QString(), decErr.isEmpty() ? u"Recorded audio is empty."_q : decErr);
+					return;
+				}
+				auto fallbackPcm = pcm;
+				TryTranscribePcmWithTinyAsr(
+					std::move(pcm),
+					lang,
+					onProgress,
+					onDone,
+					[=, fallbackPcm = std::move(fallbackPcm)]() mutable {
+						RunWhisperFallbackFromPcm(std::move(fallbackPcm), tier, lang, wantGpu, onProgress, onDone);
+					});
+			});
+		});
+		return;
+	}
+
 	EnsureModelThenRun(tier, onProgress, [=](QString modelPath, QString err) {
 		if (!err.isEmpty()) {
 			if (onDone) onDone(QString(), err);
@@ -613,6 +947,33 @@ void TranscribeFile(
 	const auto &vui = Xogram::Appearance::Current().voiceUi;
 	const QString lang = vui.whisperLanguage;
 	const bool wantGpu = vui.whisperUseGpu;
+	const bool useTinyAsr = (vui.speechEngine == Xogram::Appearance::SpeechEngine::TinyAsr);
+
+	if (useTinyAsr && TinyAsrCatalogReady()) {
+		if (onProgress) onProgress(u"Декодируем аудиофайл…"_q, -1);
+		crl::async([=] {
+			std::vector<float> pcm;
+			QString decErr;
+			const bool decoded = DecodeFileTo16kMono(filePath, pcm, &decErr);
+			crl::on_main([=, pcm = std::move(pcm)]() mutable {
+				if (!decoded || pcm.empty()) {
+					if (onDone) onDone(QString(), decErr.isEmpty() ? u"Failed to open audio file."_q : decErr);
+					return;
+				}
+				auto fallbackPcm = pcm;
+				TryTranscribePcmWithTinyAsr(
+					std::move(pcm),
+					lang,
+					onProgress,
+					onDone,
+					[=, fallbackPcm = std::move(fallbackPcm)]() mutable {
+						RunWhisperFallbackFromPcm(std::move(fallbackPcm), tier, lang, wantGpu, onProgress, onDone);
+					});
+			});
+		});
+		return;
+	}
+
 	EnsureModelThenRun(tier, onProgress, [=](QString modelPath, QString err) {
 		if (!err.isEmpty()) {
 			if (onDone) onDone(QString(), err);

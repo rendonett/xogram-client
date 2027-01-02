@@ -8,7 +8,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_widget.h"
 
 #include "xogram/ai/chat_ai.h"
+#include "xogram/ai/local_whisper.h"
 #include "xogram/appearance/appearance_background.h" // xogram: appearance
+#include "xogram/appearance/appearance_settings.h"
 #include "xogram/media/converter.h" // xogram: universal converter
 #include "api/api_bot.h"
 #include "api/api_chat_participants.h"
@@ -1609,6 +1611,35 @@ void HistoryWidget::initVoiceRecordBar() {
 		_voiceRecordBar->dismiss();
 		setFieldText({ text });
 		send({});
+	}, lifetime());
+
+	_voiceRecordBar->transcribeVoiceRequests(
+	) | rpl::on_next([=](QByteArray bytes) {
+		const bool insertOnly = bool(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
+			|| !Xogram::Appearance::Current().voiceUi.outgoingVoiceSendImmediately;
+		controller()->showToast(
+			u"✦ Расшифровываем голос (%1)…"_q.arg(Xogram::LocalWhisper::ActiveEngineSummary()));
+		const auto guard = QPointer<HistoryWidget>(this);
+		Xogram::LocalWhisper::TranscribeBytes(
+			std::move(bytes),
+			nullptr,
+			[=](QString text, QString error) {
+				if (!guard) return;
+				if (!error.isEmpty() || text.trimmed().isEmpty()) {
+					guard->controller()->showToast(
+						error.isEmpty() ? u"Речь не распознана."_q : error);
+					return;
+				}
+				const auto clean = text.trimmed();
+				guard->setFieldText({ clean });
+				guard->_field->setFocus();
+				if (!insertOnly) {
+					guard->send({});
+				} else {
+					guard->controller()->showToast(
+						u"Расшифровано в поле ввода — нажми Enter для отправки."_q);
+				}
+			});
 	}, lifetime());
 
 	_voiceRecordBar->cancelRequests(
@@ -6278,7 +6309,8 @@ void HistoryWidget::sendVoice(const VoiceToSend &data) {
 		data.duration,
 		data.video,
 		data.videoSource,
-		action);
+		action,
+		data.caption);
 	_voiceRecordBar->clearListenState();
 	if (_draftHeldByRecording) {
 		applyDraft();

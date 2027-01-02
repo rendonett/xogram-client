@@ -443,6 +443,9 @@ State &S() {
 	o[u"pillRadius"_q] = v.pillRadius;
 	o[u"customAccent"_q] = ColorToHex(v.customAccent);
 	o[u"customBg"_q] = ColorToHex(v.customBg);
+	o[u"speechEngine"_q] = int(v.speechEngine);
+	o[u"outgoingVoiceMode"_q] = int(v.outgoingVoiceMode);
+	o[u"outgoingVoiceSendImmediately"_q] = v.outgoingVoiceSendImmediately;
 	o[u"whisperModel"_q] = int(v.whisperModel);
 	o[u"whisperLanguage"_q] = v.whisperLanguage;
 	o[u"whisperUseGpu"_q] = v.whisperUseGpu;
@@ -460,6 +463,9 @@ State &S() {
 	v.pillRadius = std::clamp(o[u"pillRadius"_q].toInt(17), 6, 22);
 	v.customAccent = ColorFromHex(o[u"customAccent"_q].toString(), v.customAccent);
 	v.customBg = ColorFromHex(o[u"customBg"_q].toString(), v.customBg);
+	v.speechEngine = SpeechEngine(std::clamp(o[u"speechEngine"_q].toInt(0), 0, 1));
+	v.outgoingVoiceMode = OutgoingVoiceMode(std::clamp(o[u"outgoingVoiceMode"_q].toInt(0), 0, 2));
+	v.outgoingVoiceSendImmediately = o[u"outgoingVoiceSendImmediately"_q].toBool(true);
 	v.whisperModel = WhisperModelTier(std::clamp(o[u"whisperModel"_q].toInt(1), 0, 2));
 	v.whisperLanguage = o[u"whisperLanguage"_q].toString(u"auto"_q);
 	v.whisperUseGpu = o[u"whisperUseGpu"_q].toBool(true);

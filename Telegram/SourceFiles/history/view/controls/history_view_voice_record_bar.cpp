@@ -51,6 +51,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/text/format_values.h"
 #include "ui/widgets/fields/input_field.h" // ShouldSubmit.
 #include "ui/widgets/tooltip.h"
+#include "xogram/ai/local_whisper.h"
 #include "xogram/appearance/appearance_settings.h"
 #include "xogram/voicemod/voicemod_engine.h"
 #include "xogram/voicemod/voicemod_studio.h"
@@ -2886,7 +2887,9 @@ void VoiceRecordBar::setTranscribeButtonVisible(bool visible) {
 					p.drawRoundedRect(r, rad, rad);
 				}
 
-				const bool highContrastFg = hovered || (vcfg.pillStyle == Style::SolidAccent);
+				const auto outMode = vcfg.outgoingVoiceMode;
+				const bool modeActive = (outMode != Xogram::Appearance::OutgoingVoiceMode::VoiceOnly);
+				const bool highContrastFg = hovered || modeActive || (vcfg.pillStyle == Style::SolidAccent);
 				const QColor fg = highContrastFg ? QColor(Qt::white) : textCol;
 				const QColor waveCol = highContrastFg ? QColor(Qt::white) : accent;
 
@@ -2902,7 +2905,12 @@ void VoiceRecordBar::setTranscribeButtonVisible(bool visible) {
 				p.drawRoundedRect(QRectF(16, cy - h1 * 0.5, 2.2, h1), 1, 1);
 				p.drawRoundedRect(QRectF(20, cy - h2 * 0.5, 2.2, h2), 1, 1);
 
-				// Arrow + "Text" label
+				// Mode-aware label (Right-click pill to cycle Outgoing Voice-to-Text mode!)
+				const QString label = (outMode == Xogram::Appearance::OutgoingVoiceMode::TextOnly)
+					? u"✦ Текст"_q
+					: (outMode == Xogram::Appearance::OutgoingVoiceMode::VoiceWithCaption)
+					? u"✦ ГС+Txt"_q
+					: u"→ Text"_q;
 				auto f = font();
 				f.setPixelSize(12);
 				f.setWeight(QFont::DemiBold);
@@ -2911,8 +2919,21 @@ void VoiceRecordBar::setTranscribeButtonVisible(bool visible) {
 				p.drawText(
 					QRectF(27, r.top(), r.width() - 34, r.height()),
 					Qt::AlignCenter,
-					u"→ Text"_q);
+					label);
 			}
+			void contextMenuEvent(QContextMenuEvent *e) override {
+				auto &vui = Xogram::Appearance::Current().voiceUi;
+				const int next = (int(vui.outgoingVoiceMode) + 1) % 3;
+				vui.outgoingVoiceMode = Xogram::Appearance::OutgoingVoiceMode(next);
+				Xogram::Appearance::SaveDelayed();
+				update();
+				if (_onModeCycled) {
+					_onModeCycled(vui.outgoingVoiceMode);
+				}
+				e->accept();
+			}
+		public:
+			Fn<void(Xogram::Appearance::OutgoingVoiceMode)> _onModeCycled;
 		private:
 			QTimer _waveTimer;
 			double _phase = 0.0;
@@ -2920,6 +2941,14 @@ void VoiceRecordBar::setTranscribeButtonVisible(bool visible) {
 		};
 
 		auto btn = std::make_unique<TranscribePillButton>(_outerContainer);
+		btn->_onModeCycled = [show = _show](Xogram::Appearance::OutgoingVoiceMode mode) {
+			const QString msg = (mode == Xogram::Appearance::OutgoingVoiceMode::TextOnly)
+				? u"✦ Запись ГС → отправка ТОЛЬКО ТЕКСТА вместо ГС"_q
+				: (mode == Xogram::Appearance::OutgoingVoiceMode::VoiceWithCaption)
+				? u"✦ Запись ГС → отправка ГС + расшифровка подписью"_q
+				: u"Обычный режим: отправка ГС (клик по «→ Text» расшифрует вручную)"_q;
+			show->showToast(msg);
+		};
 		btn->setClickedCallback([=] {
 			if (_listen && !_data.content.isEmpty()) {
 				(void)_listen->applyTrimBeforeSend();
@@ -4070,38 +4099,71 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 				this,
 				[=, this](Fn<void()> &&close)
 				{
-					if (Xogram::VoiceMod::ShouldProcessRecordedVoice()) {
-						const auto rawBytes = _data.content;
-						const auto rawWf = _data.waveform;
-						const auto dur = _data.duration;
-						const auto guard = QPointer<VoiceRecordBar>(this);
-						crl::async([=] {
-							auto proc = Xogram::VoiceMod::ProcessRecordedVoiceOgg(rawBytes);
-							crl::on_main([=, proc = std::move(proc)]() mutable {
-								if (!guard) return;
-								VoiceWaveform wf = rawWf;
-								if (proc.ok && proc.waveform.size() == 100) {
-									wf.clear();
-									wf.reserve(100);
-									for (char v : proc.waveform) wf.push_back(v);
-								}
-								guard->_sendVoiceRequests.fire({
-									.bytes = proc.ok ? std::move(proc.oggBytes) : rawBytes,
-									.waveform = std::move(wf),
-									.duration = dur,
-									.options = options,
-									.outdated = outdated,
+					const auto outMode = Xogram::Appearance::Current().voiceUi.outgoingVoiceMode;
+					if (outMode == Xogram::Appearance::OutgoingVoiceMode::TextOnly) {
+						auto bytes = _data.content;
+						clearListenState();
+						hideFast();
+						_transcribeVoiceRequests.fire(std::move(bytes));
+						close();
+						return;
+					}
+					const auto rawBytes = _data.content;
+					const auto rawWf = _data.waveform;
+					const auto dur = _data.duration;
+					const auto guard = QPointer<VoiceRecordBar>(this);
+					auto dispatchVoice = [guard, rawBytes, rawWf, dur, options, outdated](TextWithTags caption) {
+						if (!guard) return;
+						if (Xogram::VoiceMod::ShouldProcessRecordedVoice()) {
+							crl::async([=] {
+								auto proc = Xogram::VoiceMod::ProcessRecordedVoiceOgg(rawBytes);
+								crl::on_main([=, proc = std::move(proc)]() mutable {
+									if (!guard) return;
+									VoiceWaveform wf = rawWf;
+									if (proc.ok && proc.waveform.size() == 100) {
+										wf.clear();
+										wf.reserve(100);
+										for (char v : proc.waveform) wf.push_back(v);
+									}
+									guard->_sendVoiceRequests.fire({
+										.bytes = proc.ok ? std::move(proc.oggBytes) : rawBytes,
+										.waveform = std::move(wf),
+										.duration = dur,
+										.options = options,
+										.outdated = outdated,
+										.caption = caption,
+									});
 								});
 							});
-						});
+						} else {
+							guard->_sendVoiceRequests.fire({
+								.bytes = rawBytes,
+								.waveform = rawWf,
+								.duration = dur,
+								.options = options,
+								.outdated = outdated,
+								.caption = caption,
+							});
+						}
+					};
+					if (outMode == Xogram::Appearance::OutgoingVoiceMode::VoiceWithCaption) {
+						clearListenState();
+						hideFast();
+						_show->showToast(
+							u"✦ Расшифровываем подпись к ГС (%1)…"_q.arg(Xogram::LocalWhisper::ActiveEngineSummary()));
+						Xogram::LocalWhisper::TranscribeBytes(
+							rawBytes,
+							nullptr,
+							[guard, dispatchVoice = std::move(dispatchVoice)](QString text, QString error) mutable {
+								if (!guard) return;
+								TextWithTags cap;
+								if (error.isEmpty() && !text.trimmed().isEmpty()) {
+									cap.text = text.trimmed();
+								}
+								dispatchVoice(std::move(cap));
+							});
 					} else {
-						_sendVoiceRequests.fire({
-							.bytes = _data.content,
-							.waveform = _data.waveform,
-							.duration = _data.duration,
-							.options = options,
-							.outdated = outdated,
-						});
+						dispatchVoice({});
 					}
 					close();
 				});
@@ -4246,43 +4308,76 @@ void VoiceRecordBar::requestToSendWithOptions(Api::SendOptions options) {
 			{
 				++_recordGeneration;
 				hideFloatingButtonsFast();
-				if (!video && Xogram::VoiceMod::ShouldProcessRecordedVoice()) {
-					const auto rawBytes = _data.content;
-					const auto rawWf = _data.waveform;
-					const auto dur = _data.duration;
-					const auto vSrc = _data.videoSource;
-					const auto guard = QPointer<VoiceRecordBar>(this);
-					crl::async([=] {
-						auto proc = Xogram::VoiceMod::ProcessRecordedVoiceOgg(rawBytes);
-						crl::on_main([=, proc = std::move(proc)]() mutable {
-							if (!guard) return;
-							VoiceWaveform wf = rawWf;
-							if (proc.ok && proc.waveform.size() == 100) {
-								wf.clear();
-								wf.reserve(100);
-								for (char v : proc.waveform) wf.push_back(v);
-							}
-							guard->_sendVoiceRequests.fire({
-								.bytes = proc.ok ? std::move(proc.oggBytes) : rawBytes,
-								.waveform = std::move(wf),
-								.duration = dur,
-								.options = options,
-								.video = false,
-								.videoSource = vSrc,
-								.outdated = [=] { return *deleted || *outdated; },
+				const auto outMode = Xogram::Appearance::Current().voiceUi.outgoingVoiceMode;
+				if (!video && outMode == Xogram::Appearance::OutgoingVoiceMode::TextOnly) {
+					auto bytes = _data.content;
+					clearListenState();
+					hideFast();
+					_transcribeVoiceRequests.fire(std::move(bytes));
+					close();
+					return;
+				}
+				const auto rawBytes = _data.content;
+				const auto rawWf = _data.waveform;
+				const auto dur = _data.duration;
+				const auto vSrc = _data.videoSource;
+				const auto guard = QPointer<VoiceRecordBar>(this);
+				auto dispatchVoice = [guard, rawBytes, rawWf, dur, vSrc, options, video, deleted, outdated](TextWithTags caption) {
+					if (!guard) return;
+					if (!video && Xogram::VoiceMod::ShouldProcessRecordedVoice()) {
+						crl::async([=] {
+							auto proc = Xogram::VoiceMod::ProcessRecordedVoiceOgg(rawBytes);
+							crl::on_main([=, proc = std::move(proc)]() mutable {
+								if (!guard) return;
+								VoiceWaveform wf = rawWf;
+								if (proc.ok && proc.waveform.size() == 100) {
+									wf.clear();
+									wf.reserve(100);
+									for (char v : proc.waveform) wf.push_back(v);
+								}
+								guard->_sendVoiceRequests.fire({
+									.bytes = proc.ok ? std::move(proc.oggBytes) : rawBytes,
+									.waveform = std::move(wf),
+									.duration = dur,
+									.options = options,
+									.video = false,
+									.videoSource = vSrc,
+									.outdated = [=] { return *deleted || *outdated; },
+									.caption = caption,
+								});
 							});
 						});
-					});
+					} else {
+						guard->_sendVoiceRequests.fire({
+							.bytes = rawBytes,
+							.waveform = rawWf,
+							.duration = dur,
+							.options = options,
+							.video = video,
+							.videoSource = vSrc,
+							.outdated = [=] { return *deleted || *outdated; },
+							.caption = caption,
+						});
+					}
+				};
+				if (!video && outMode == Xogram::Appearance::OutgoingVoiceMode::VoiceWithCaption) {
+					clearListenState();
+					hideFast();
+					_show->showToast(
+						u"✦ Расшифровываем подпись к ГС (%1)…"_q.arg(Xogram::LocalWhisper::ActiveEngineSummary()));
+					Xogram::LocalWhisper::TranscribeBytes(
+						rawBytes,
+						nullptr,
+						[guard, dispatchVoice = std::move(dispatchVoice)](QString text, QString error) mutable {
+							if (!guard) return;
+							TextWithTags cap;
+							if (error.isEmpty() && !text.trimmed().isEmpty()) {
+								cap.text = text.trimmed();
+							}
+							dispatchVoice(std::move(cap));
+						});
 				} else {
-					_sendVoiceRequests.fire({
-						.bytes = _data.content,
-						.waveform = _data.waveform,
-						.duration = _data.duration,
-						.options = options,
-						.video = video,
-						.videoSource = _data.videoSource,
-						.outdated = [=] { return *deleted || *outdated; },
-					});
+					dispatchVoice({});
 				}
 				close();
 			});

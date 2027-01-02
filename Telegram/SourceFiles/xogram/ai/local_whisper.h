@@ -18,6 +18,8 @@ namespace Xogram::LocalWhisper {
 [[nodiscard]] QString ModelLabelForTier(int tier);
 [[nodiscard]] QString BackendLabel();
 [[nodiscard]] bool HasVulkanSupport();
+[[nodiscard]] bool IsTinyAsrAvailable();
+[[nodiscard]] QString ActiveEngineSummary();
 [[nodiscard]] bool IsModelInstalled();
 [[nodiscard]] bool IsModelInstalledForTier(int tier);
 

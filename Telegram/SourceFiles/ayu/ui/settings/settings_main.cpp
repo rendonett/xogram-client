@@ -32,6 +32,12 @@
 #include "xogram/appearance/appearance_settings.h"
 #include "xogram/music/music_window.h"
 #include "xogram/plugins/xogram_plugins.h"
+#include "settings/sections/settings_dictation.h"
+#include "styles/style_boxes.h"
+#include "ui/layers/generic_box.h"
+#include "ui/vertical_list.h"
+#include "ui/widgets/checkbox.h"
+#include "xogram/ai/local_whisper.h"
 #include "xogram/community/xogram_community.h"
 #include "xogram/net/ws_bridge.h"
 #include "xogram/net/ws_bridge_box.h"
@@ -150,6 +156,108 @@ void BuildCategories(SectionBuilder &builder) {
 		.title = rpl::single(u"VoiceMod & Round Masks"_q),
 		.icon = { &st::menuIconSoundSelect },
 		.onClick = [=] { Xogram::VoiceMod::ShowBox(controller->uiShow(), 0); },
+	});
+	builder.addButton({
+		.id = u"xogram/voice_to_text"_q,
+		.title = rpl::single(u"Голос в текст при отправке"_q),
+		.icon = { &st::menuIconTranslate },
+		.label = rpl::single(rpl::empty)
+			| rpl::then(Xogram::Appearance::Changes())
+			| rpl::map([] {
+				const auto &vui = Xogram::Appearance::Current().voiceUi;
+				const auto mode = (vui.outgoingVoiceMode == Xogram::Appearance::OutgoingVoiceMode::TextOnly)
+					? u"Текст"_q
+					: (vui.outgoingVoiceMode == Xogram::Appearance::OutgoingVoiceMode::VoiceWithCaption)
+					? u"ГС+Текст"_q
+					: u"Выкл"_q;
+				return u"%1 · %2"_q.arg(mode, Xogram::LocalWhisper::ActiveEngineSummary());
+			}),
+		.onClick = [=] {
+			controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+				box->setTitle(rpl::single(u"Голос в текст при отправке"_q));
+				box->setWidth(st::boxWideWidth);
+				const auto content = box->verticalLayout();
+				const auto &vui = Xogram::Appearance::Current().voiceUi;
+
+				Ui::AddDividerText(
+					content,
+					rpl::single(u"Выберите, что делать при записи голосового сообщения. "
+						"Режим также можно быстро переключать ПКМ по кнопке «→ Text» во время записи."_q));
+
+				Ui::AddSkip(content);
+				Ui::AddSubsectionTitle(content, rpl::single(u"Режим отправки голосовых"_q));
+				const auto modeGroup = std::make_shared<Ui::RadiobuttonGroup>(int(vui.outgoingVoiceMode));
+				content->add(
+					object_ptr<Ui::Radiobutton>(
+						content, modeGroup, 0,
+						u"Обычное ГС (ручная кнопка «→ Text»)"_q,
+						st::defaultBoxCheckbox),
+					st::boxRowPadding);
+				content->add(
+					object_ptr<Ui::Radiobutton>(
+						content, modeGroup, 1,
+						u"Отправлять ТОЛЬКО ТЕКСТ вместо ГС"_q,
+						st::defaultBoxCheckbox),
+					st::boxRowPadding);
+				content->add(
+					object_ptr<Ui::Radiobutton>(
+						content, modeGroup, 2,
+						u"Отправлять ГС + расшифровку текстом (подписью)"_q,
+						st::defaultBoxCheckbox),
+					st::boxRowPadding);
+
+				Ui::AddSkip(content);
+				const auto sendImmCheck = content->add(
+					object_ptr<Ui::Checkbox>(
+						content,
+						u"Отправлять сразу после расшифровки (иначе вставить в поле)"_q,
+						vui.outgoingVoiceSendImmediately,
+						st::defaultBoxCheckbox),
+					st::boxRowPadding);
+
+				Ui::AddSkip(content);
+				Ui::AddDivider(content);
+				Ui::AddSkip(content);
+				Ui::AddSubsectionTitle(
+					content,
+					rpl::single(u"Локальный движок (%1)"_q.arg(Xogram::LocalWhisper::BackendLabel())));
+				const auto engGroup = std::make_shared<Ui::RadiobuttonGroup>(int(vui.speechEngine));
+				content->add(
+					object_ptr<Ui::Radiobutton>(
+						content, engGroup, 0,
+						u"Telegram TinyASR (рекомендуется · быстрый и лёгкий)"_q,
+						st::defaultBoxCheckbox),
+					st::boxRowPadding);
+				content->add(
+					object_ptr<Ui::Radiobutton>(
+						content, engGroup, 1,
+						u"Whisper.cpp (Base / Small / Large-v3-Turbo)"_q,
+						st::defaultBoxCheckbox),
+					st::boxRowPadding);
+
+				Ui::AddSkip(content);
+				const auto modelsBtn = content->add(
+					object_ptr<Ui::SettingsButton>(
+						content,
+						rpl::single(u"⚙ Модели и языки Telegram TinyASR…"_q),
+						st::settingsButtonNoIcon));
+				modelsBtn->setClickedCallback([=] {
+					controller->show(Box(Settings::DictationBox, controller->uiShow()));
+				});
+
+				box->addButton(rpl::single(u"Сохранить"_q), [=] {
+					auto &cfg = Xogram::Appearance::Current().voiceUi;
+					cfg.outgoingVoiceMode = Xogram::Appearance::OutgoingVoiceMode(modeGroup->current());
+					cfg.outgoingVoiceSendImmediately = sendImmCheck->checked();
+					cfg.speechEngine = Xogram::Appearance::SpeechEngine(engGroup->current());
+					Xogram::Appearance::SaveNow();
+					Xogram::Appearance::NotifyChanged(false);
+					box->closeBox();
+					controller->showToast(u"Настройки «Голос в текст» сохранены."_q);
+				});
+				box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+			}));
+		},
 	});
 	builder.addButton({
 		.id = u"xogram/music"_q,

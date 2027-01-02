@@ -871,7 +871,8 @@ void ScheduledWidget::sendVoice(
 		data.duration,
 		data.video,
 		data.videoSource,
-		prepareSendAction(options));
+		prepareSendAction(options),
+		data.caption);
 	_composeControls->clearListenState();
 }
 

@@ -280,6 +280,17 @@ enum class VoiceBannerAnim : int {
 	StaticMinimal = 4,
 };
 
+enum class SpeechEngine : int {
+	TinyAsr = 0,     // Telegram native tinyasr + tinylid (lightweight, fast, default)
+	WhisperCpp = 1,  // Legacy local whisper.cpp (Base / Small / Large-v3-Turbo)
+};
+
+enum class OutgoingVoiceMode : int {
+	VoiceOnly = 0,         // Normal voice message (manual -> Text pill still works)
+	TextOnly = 1,          // Transcribe recorded voice and send as plain text instead of voice
+	VoiceWithCaption = 2,  // Transcribe recorded voice and attach text as voice caption
+};
+
 enum class WhisperModelTier : int {
 	Base = 0,          // ggml-base-q5_1.bin (~57 MB, fast)
 	Small = 1,         // ggml-small-q5_1.bin (~182 MB, balanced RU/EN, default)
@@ -294,6 +305,9 @@ struct VoiceUiConfig {
 	int pillRadius = 17; // 6..22 px
 	QColor customAccent = QColor(0x4f, 0xa8, 0xff);
 	QColor customBg = QColor(0x1f, 0x28, 0x3b);
+	SpeechEngine speechEngine = SpeechEngine::TinyAsr;
+	OutgoingVoiceMode outgoingVoiceMode = OutgoingVoiceMode::VoiceOnly;
+	bool outgoingVoiceSendImmediately = true;
 	WhisperModelTier whisperModel = WhisperModelTier::Small;
 	QString whisperLanguage = u"auto"_q; // "auto", "ru", "en", "uk"
 	bool whisperUseGpu = true;           // Vulkan GPU acceleration with automatic CPU fallback

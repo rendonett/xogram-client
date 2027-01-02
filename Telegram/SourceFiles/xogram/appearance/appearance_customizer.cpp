@@ -16,6 +16,7 @@
 #include "ui/wrap/vertical_layout.h"
 #include "window/themes/window_theme.h"
 #include "window/window_session_controller.h"
+#include "settings/sections/settings_dictation.h"
 #include "xogram/ai/local_whisper.h"
 #include "xogram/appearance/appearance_background.h"
 #include "xogram/appearance/appearance_bubbles.h"
@@ -2082,57 +2083,109 @@ void ShowCustomizerBox(
 
 				Ui::AddSubsectionTitle(
 					host,
-					rpl::single(u"Offline Voice-to-Text (%1)"_q.arg(Xogram::LocalWhisper::BackendLabel())));
-				if (Xogram::LocalWhisper::HasVulkanSupport()) {
-					const auto gpuBtn = host->add(object_ptr<Ui::SettingsButton>(
-						host,
-						rpl::single(u"GPU Acceleration (Vulkan — fast Large-v3-Turbo)"_q),
-						st::settingsButtonNoIcon));
-					gpuBtn->toggleOn(rpl::single(vcfg.whisperUseGpu));
-					gpuBtn->toggledChanges() | rpl::on_next([=](bool on) {
-						Current().voiceUi.whisperUseGpu = on;
-						refreshAll(false);
-						st->rebuildBody();
-					}, gpuBtn->lifetime());
-				}
-				const auto tierLabel = [&](int t) {
-					const bool installed = Xogram::LocalWhisper::IsModelInstalledForTier(t);
-					return Xogram::LocalWhisper::ModelLabelForTier(t)
-						+ (installed ? u" ✓"_q : u" ⬇"_q);
-				};
+					rpl::single(u"Расшифровка ГС при отправке"_q));
 				host->add(object_ptr<ChipStrip>(
 					host,
 					std::vector<ChipItem>{
-						{ u"0"_q, tierLabel(0), std::nullopt },
-						{ u"1"_q, tierLabel(1), std::nullopt },
-						{ u"2"_q, tierLabel(2), std::nullopt },
+						{ u"0"_q, u"Обычное ГС"_q, std::nullopt },
+						{ u"1"_q, u"Только текст вместо ГС"_q, std::nullopt },
+						{ u"2"_q, u"ГС + текст подписью"_q, std::nullopt },
 					},
-					QString::number(int(vcfg.whisperModel)),
+					QString::number(int(vcfg.outgoingVoiceMode)),
 					[=](QString id) {
-						const int tier = std::clamp(id.toInt(), 0, 2);
-						Current().voiceUi.whisperModel = WhisperModelTier(tier);
+						Current().voiceUi.outgoingVoiceMode = OutgoingVoiceMode(std::clamp(id.toInt(), 0, 2));
 						refreshAll(false);
-						if (!Xogram::LocalWhisper::IsModelInstalledForTier(tier)) {
-							box->showToast(u"Downloading %1…"_q.arg(Xogram::LocalWhisper::ModelLabelForTier(tier)));
-							const auto guard = QPointer<QWidget>(box.get());
-							Xogram::LocalWhisper::DownloadModelForTier(
-								tier,
-								nullptr,
-								[=](bool ok, QString err) {
-									if (!guard) return;
-									if (ok) {
-										box->showToast(u"Speech model ready!"_q);
-										st->rebuildBody();
-									} else {
-										box->showToast(err);
-									}
-								});
-						} else {
-							box->showToast(u"Switched speech model to %1"_q.arg(Xogram::LocalWhisper::ModelLabelForTier(tier)));
-							st->rebuildBody();
-						}
+						st->rebuildBody();
 					},
-					true));
+					false));
+
+				const auto sendImmBtn = host->add(object_ptr<Ui::SettingsButton>(
+					host,
+					rpl::single(u"Отправлять текст сразу (Shift — вставить в поле ввода)"_q),
+					st::settingsButtonNoIcon));
+				sendImmBtn->toggleOn(rpl::single(vcfg.outgoingVoiceSendImmediately));
+				sendImmBtn->toggledChanges() | rpl::on_next([=](bool on) {
+					Current().voiceUi.outgoingVoiceSendImmediately = on;
+					refreshAll(false);
+				}, sendImmBtn->lifetime());
+
+				Ui::AddSubsectionTitle(
+					host,
+					rpl::single(u"Движок распознавания (%1)"_q.arg(Xogram::LocalWhisper::BackendLabel())));
+				host->add(object_ptr<ChipStrip>(
+					host,
+					std::vector<ChipItem>{
+						{ u"0"_q, u"Telegram TinyASR (рекомендуется · быстрый)"_q, std::nullopt },
+						{ u"1"_q, u"Whisper.cpp (Base / Small / Large)"_q, std::nullopt },
+					},
+					QString::number(int(vcfg.speechEngine)),
+					[=](QString id) {
+						Current().voiceUi.speechEngine = SpeechEngine(std::clamp(id.toInt(), 0, 1));
+						refreshAll(false);
+						st->rebuildBody();
+					},
+					false));
+
+				if (vcfg.speechEngine == SpeechEngine::TinyAsr) {
+					const auto dictBtn = host->add(object_ptr<Ui::SettingsButton>(
+						host,
+						rpl::single(u"⚙ Модели и языки Telegram TinyASR…"_q),
+						st::settingsButtonNoIcon));
+					dictBtn->setClickedCallback([=] {
+						controller->show(Box(::Settings::DictationBox, controller->uiShow()));
+					});
+				} else {
+					if (Xogram::LocalWhisper::HasVulkanSupport()) {
+						const auto gpuBtn = host->add(object_ptr<Ui::SettingsButton>(
+							host,
+							rpl::single(u"GPU Acceleration (Vulkan — fast Large-v3-Turbo)"_q),
+							st::settingsButtonNoIcon));
+						gpuBtn->toggleOn(rpl::single(vcfg.whisperUseGpu));
+						gpuBtn->toggledChanges() | rpl::on_next([=](bool on) {
+							Current().voiceUi.whisperUseGpu = on;
+							refreshAll(false);
+							st->rebuildBody();
+						}, gpuBtn->lifetime());
+					}
+					const auto tierLabel = [&](int t) {
+						const bool installed = Xogram::LocalWhisper::IsModelInstalledForTier(t);
+						return Xogram::LocalWhisper::ModelLabelForTier(t)
+							+ (installed ? u" ✓"_q : u" ⬇"_q);
+					};
+					host->add(object_ptr<ChipStrip>(
+						host,
+						std::vector<ChipItem>{
+							{ u"0"_q, tierLabel(0), std::nullopt },
+							{ u"1"_q, tierLabel(1), std::nullopt },
+							{ u"2"_q, tierLabel(2), std::nullopt },
+						},
+						QString::number(int(vcfg.whisperModel)),
+						[=](QString id) {
+							const int tier = std::clamp(id.toInt(), 0, 2);
+							Current().voiceUi.whisperModel = WhisperModelTier(tier);
+							refreshAll(false);
+							if (!Xogram::LocalWhisper::IsModelInstalledForTier(tier)) {
+								box->showToast(u"Downloading %1…"_q.arg(Xogram::LocalWhisper::ModelLabelForTier(tier)));
+								const auto guard = QPointer<QWidget>(box.get());
+								Xogram::LocalWhisper::DownloadModelForTier(
+									tier,
+									nullptr,
+									[=](bool ok, QString err) {
+										if (!guard) return;
+										if (ok) {
+											box->showToast(u"Speech model ready!"_q);
+											st->rebuildBody();
+										} else {
+											box->showToast(err);
+										}
+									});
+							} else {
+								box->showToast(u"Switched speech model to %1"_q.arg(Xogram::LocalWhisper::ModelLabelForTier(tier)));
+								st->rebuildBody();
+							}
+						},
+						true));
+				}
 
 				Ui::AddSubsectionTitle(host, rpl::single(u"Speech Recognition Language"_q));
 				host->add(object_ptr<ChipStrip>(

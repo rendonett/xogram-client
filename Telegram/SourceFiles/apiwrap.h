@@ -418,7 +418,8 @@ public:
 		crl::time duration,
 		bool video,
 		std::shared_ptr<Media::Encode::VideoSource> videoSource,
-		const SendAction &action);
+		const SendAction &action,
+		const TextWithTags &caption = {});
 	void sendFiles(
 		Ui::PreparedList &&list,
 		SendMediaType type,

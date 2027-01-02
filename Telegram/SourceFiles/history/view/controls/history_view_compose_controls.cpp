@@ -5877,8 +5877,10 @@ void ComposeControls::initXogramControls() {
 
 	_voiceRecordBar->transcribeVoiceRequests(
 	) | rpl::on_next([=](QByteArray bytes) {
-		const bool insertOnly = bool(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier);
-		transcribeBanner->startBanner(u"✦ Transcribing voice locally…"_q);
+		const bool insertOnly = bool(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
+			|| !Xogram::Appearance::Current().voiceUi.outgoingVoiceSendImmediately;
+		transcribeBanner->startBanner(
+			u"✦ Расшифровываем (%1)…"_q.arg(Xogram::LocalWhisper::ActiveEngineSummary()));
 		const auto guard = QPointer<QWidget>(_wrap.get());
 		Xogram::LocalWhisper::TranscribeBytes(
 			std::move(bytes),
