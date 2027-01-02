@@ -159,6 +159,9 @@ struct MusicSettings {
 	QString customProxyUrl;      // e.g. http://127.0.0.1:7897 or socks5://127.0.0.1:2081
 	bool ytDlpEnabled = true;    // Optional fast yt-dlp resolver (auto-used if yt-dlp binary is installed)
 	QString audioQuality = u"high"_q; // high (FLAC/Opus/320k/48kHz) | standard
+	int crossfadeSec = 0;        // 0 = Gapless/Off; 2..10 = equal-power dual-deck crossfade seconds
+	bool preloadNextTrack = true;// Pre-fetch & pre-render next track in background for 0ms transitions
+	bool hdHeroCovers = true;    // Prefer up to 1080x1080 HD album covers in player hero
 	QString preferredBrowserId;  // Last selected browser profile ID for 1-click account sync
 	CachePolicyConfig cachePolicy;
 };

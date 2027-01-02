@@ -246,6 +246,9 @@ void EnsureLoaded() {
 	st.settings.customProxyUrl = o[u"customProxyUrl"_q].toString().trimmed();
 	st.settings.ytDlpEnabled = o[u"ytDlpEnabled"_q].toBool(true);
 	st.settings.audioQuality = o[u"audioQuality"_q].toString(u"high"_q);
+	st.settings.crossfadeSec = std::clamp(o[u"crossfadeSec"_q].toInt(0), 0, 12);
+	st.settings.preloadNextTrack = o[u"preloadNextTrack"_q].toBool(true);
+	st.settings.hdHeroCovers = o[u"hdHeroCovers"_q].toBool(true);
 	st.settings.preferredBrowserId = o[u"preferredBrowserId"_q].toString().trimmed();
 	for (const auto &cv : o[u"tgMusicChannels"_q].toArray()) {
 		const auto ch = cv.toString().trimmed();
@@ -730,6 +733,9 @@ void Save() {
 	root[u"customProxyUrl"_q] = s.customProxyUrl;
 	root[u"ytDlpEnabled"_q] = s.ytDlpEnabled;
 	root[u"audioQuality"_q] = s.audioQuality;
+	root[u"crossfadeSec"_q] = s.crossfadeSec;
+	root[u"preloadNextTrack"_q] = s.preloadNextTrack;
+	root[u"hdHeroCovers"_q] = s.hdHeroCovers;
 	if (!s.preferredBrowserId.isEmpty()) root[u"preferredBrowserId"_q] = s.preferredBrowserId;
 	QJsonArray chArr;
 	for (const auto &ch : s.tgMusicChannels) chArr.push_back(ch);
