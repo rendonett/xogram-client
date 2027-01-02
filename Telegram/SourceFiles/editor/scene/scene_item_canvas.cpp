@@ -66,10 +66,9 @@ void ItemCanvas::releasePixmap() {
 	_pixmap = QPixmap();
 }
 
-void ItemCanvas::preparePixmap() {
+void ItemCanvas::preparePixmap(const QRectF &canvas) {
 	releasePixmap();
-
-	const auto canvas = canvasRect();
+	_pixmapOrigin = canvas.topLeft();
 	_pixmap = QPixmap(
 		(canvas.size() * style::DevicePixelRatio()).toSize());
 	_pixmap.setDevicePixelRatio(style::DevicePixelRatio());
@@ -77,10 +76,20 @@ void ItemCanvas::preparePixmap() {
 
 	_p = std::make_unique<QPainter>(&_pixmap);
 	_hq = std::make_unique<PainterHighQualityEnabler>(*_p);
-	_p->translate(-canvas.topLeft());
+	_p->translate(-_pixmapOrigin);
 	_p->setClipRect(drawableRect());
 	_p->setPen(Qt::NoPen);
 	_p->setBrush(_brushData.color);
+}
+
+void ItemCanvas::drawDot() {
+	_contentRect &= drawableRect();
+	preparePixmap(_contentRect);
+	const auto &point = _currentStroke.front();
+	const auto radius = strokeWidth(point.pressure) / 2.;
+	_p->setBrush(strokeColor());
+	_p->drawEllipse(point.pos, radius, radius);
+	update(xogramMirrored(_contentRect));
 }
 
 void ItemCanvas::applyBrush(const QColor &color, float size, Brush::Tool tool) {
@@ -251,7 +260,7 @@ bool ItemCanvas::customBrushActive() const {
 	return _custom.active();
 }
 
-void ItemCanvas::drawIncrementalStroke() {
+void ItemCanvas::drawIncrementalStroke(int previousCount) {
 	if (customBrushActive()) {
 		for (; _customIndex < int(_currentStroke.size()); ++_customIndex) {
 			const auto &point = _currentStroke[_customIndex];
@@ -262,26 +271,17 @@ void ItemCanvas::drawIncrementalStroke() {
 	if (_currentStroke.size() < 2) {
 		return;
 	}
-	const auto startIdx = std::max(
-		0,
-		_lastRenderedIndex - kSegmentOverlap);
+	const auto first = std::max(0, previousCount - kSegmentOverlap);
+	const auto startIdx = std::max(0, first - kSegmentOverlap);
 	auto segment = std::vector<StrokePoint>(
 		_currentStroke.begin() + startIdx,
 		_currentStroke.end());
-	if (segment.size() < 2) {
-		return;
-	}
 	if (segment.size() >= 4) {
 		for (auto i = 0; i < 2; ++i) {
 			segment = smoothStroke(segment);
 		}
 	}
-	renderSegment(
-		segment,
-		std::min(kSegmentOverlap, int(segment.size()) - 1));
-	_lastRenderedIndex = std::max(
-		0,
-		int(_currentStroke.size()) - kSegmentOverlap);
+	renderSegment(segment, first - startIdx);
 }
 
 void ItemCanvas::drawArrowHead() {
@@ -402,26 +402,24 @@ void ItemCanvas::addStrokePoint(const QPointF &point, int64 time) {
 }
 
 void ItemCanvas::handleMousePressEvent(
-		not_null<QGraphicsSceneMouseEvent*> e) {
-	_lastPoint = e->scenePos();
-	if (!IsValidPoint(_lastPoint)) {
+		not_null<QGraphicsSceneMouseEvent*> e,
+		bool allowDot) {
+	const auto point = e->scenePos();
+	if (!IsValidPoint(point)) {
 		_drawing = false;
 		return;
 	}
-	preparePixmap();
 	_rectToUpdate = QRectF();
 	_contentRect = QRectF();
 	_currentStroke.clear();
-	_lastRenderedIndex = 0;
 	_lastPointTime = 0;
 	const auto now = crl::now();
-	addStrokePoint(_lastPoint, now);
-	_contentRect = QRectF(_lastPoint, _lastPoint) + _brushMargins;
+	addStrokePoint(point, now);
+	_contentRect = QRectF(point, point) + _brushMargins;
 	_drawing = true;
-	_dragging = false;
-	_stabilizer.begin(_lastPoint, _zoom);
+	_stabilizer.begin(point, _zoom);
 	if (const auto current = scene()) {
-		_snap.begin(_lastPoint, current->sceneRect(), _zoom);
+		_snap.begin(point, current->sceneRect(), _zoom);
 	}
 	_symmetry = scene()
 		? Xogram::EditorExt::SymmetryTransforms(scene()->sceneRect())
@@ -430,15 +428,28 @@ void ItemCanvas::handleMousePressEvent(
 	if (_brushData.tool == Brush::Tool::Pen) {
 		if (const auto custom = Xogram::EditorExt::ActiveBrush()) {
 			_customBrush = *custom;
-			_custom.begin(
-				_p.get(),
-				*custom,
-				_brushData.color,
-				_brushData.size,
-				_lastPoint,
-				now);
-			_customIndex = 1;
 		}
+	}
+	_dot = allowDot
+		&& !_customBrush
+		&& (e->button() == Qt::LeftButton)
+		&& (_brushData.tool == Brush::Tool::Pen
+			|| _brushData.tool == Brush::Tool::Marker);
+	_dragging = _dot;
+	if (_dot) {
+		drawDot();
+	} else {
+		preparePixmap(canvasRect());
+	}
+	if (_customBrush) {
+		_custom.begin(
+			_p.get(),
+			*_customBrush,
+			_brushData.color,
+			_brushData.size,
+			point,
+			now);
+		_customIndex = 1;
 	}
 }
 
@@ -467,13 +478,22 @@ void ItemCanvas::handleMouseMoveEvent(
 		return;
 	}
 	const auto scenePos = *filtered;
-	const auto now = crl::now();
-	addStrokePoint(scenePos, now);
-	_lastPoint = scenePos;
-	if (_currentStroke.size() - _lastRenderedIndex >= 3) {
-		drawIncrementalStroke();
-		update(xogramMirrored(_rectToUpdate));
+	const auto count = _currentStroke.size();
+	const auto previous = _contentRect;
+	addStrokePoint(scenePos, crl::now());
+	if (_currentStroke.size() == count) {
+		if (_dot && previous != _contentRect) {
+			update(xogramMirrored(previous));
+			drawDot();
+		}
+		return;
 	}
+	if (_dot) {
+		_dot = false;
+		preparePixmap(canvasRect());
+	}
+	drawIncrementalStroke(int(count));
+	update(xogramMirrored(_rectToUpdate));
 }
 
 void ItemCanvas::handleMouseReleaseEvent(
@@ -482,6 +502,7 @@ void ItemCanvas::handleMouseReleaseEvent(
 		return;
 	}
 	_drawing = false;
+	const auto previousCount = _currentStroke.size();
 	if (_dragging) {
 		const auto now = crl::now();
 		for (const auto &point : _stabilizer.finish()) {
@@ -490,15 +511,23 @@ void ItemCanvas::handleMouseReleaseEvent(
 	} else {
 		(void)_stabilizer.finish();
 	}
-	drawIncrementalStroke();
+	if (_currentStroke.size() > previousCount) {
+		if (_dot) {
+			_dot = false;
+			preparePixmap(canvasRect());
+		}
+		drawIncrementalStroke(int(previousCount));
+	}
 	drawArrowHead();
 	const auto custom = customBrushActive();
 	if (custom) {
 		_rectToUpdate |= _custom.finishSingle(); // a click stamps once
 	}
-	update(xogramMirrored(_rectToUpdate));
-	if (((_currentStroke.size() >= 2) || custom) && _contentRect.isValid()) {
-		const auto local = _contentRect.translated(-canvasRect().topLeft());
+	if (!_rectToUpdate.isEmpty()) {
+		update(xogramMirrored(_rectToUpdate));
+	}
+	if ((_dot || (_currentStroke.size() >= 2) || custom) && _contentRect.isValid()) {
+		const auto local = _contentRect.translated(-_pixmapOrigin);
 		const auto scaledContentRect = QRectF(
 			local.x() * style::DevicePixelRatio(),
 			local.y() * style::DevicePixelRatio(),
@@ -527,15 +556,15 @@ void ItemCanvas::handleMouseReleaseEvent(
 			.composition = composition,
 		});
 	}
+	const auto finalUpdate = _dot ? xogramMirrored(_contentRect) : QRectF();
 	_custom.end();
 	_customBrush = std::nullopt;
 	_currentStroke.clear();
-	_lastRenderedIndex = 0;
 	_lastPointTime = 0;
 	_currentPath = QPainterPath();
 	_symmetry.clear();
 	releasePixmap();
-	update();
+	update(finalUpdate);
 }
 
 QRectF ItemCanvas::xogramMirrored(QRectF rect) const {
@@ -592,7 +621,7 @@ void ItemCanvas::paint(
 }
 
 void ItemCanvas::xogramPaintPixmap(QPainter *p) {
-	const auto origin = canvasRect().topLeft();
+	const auto origin = _pixmapOrigin;
 	if (_brushData.tool == Brush::Tool::Eraser) {
 		p->save();
 		p->setOpacity(st::photoEditorEraserPreviewOpacity);
@@ -639,7 +668,6 @@ void ItemCanvas::cancelDrawing() {
 	_drawing = false;
 	_dragging = false;
 	_currentStroke.clear();
-	_lastRenderedIndex = 0;
 	_lastPointTime = 0;
 	_currentPath = QPainterPath();
 	_contentRect = QRectF();

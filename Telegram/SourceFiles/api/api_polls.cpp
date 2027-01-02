@@ -257,6 +257,7 @@ void Polls::create(
 			Data::Histories::ReplyToPlaceholder(),
 			PollDataToInputMedia(&data),
 			MTP_string(text.text),
+			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
 			MTP_long(randomId),
 			MTPReplyMarkup(),
 			sentEntities,
@@ -453,6 +454,7 @@ void Polls::close(not_null<HistoryItem*> item) {
 		item->history()->peer->input(),
 		MTP_int(item->id),
 		MTPstring(),
+		MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
 		PollDataToInputMedia(poll, true),
 		MTPReplyMarkup(),
 		MTPVector<MTPMessageEntity>(),
@@ -497,7 +499,10 @@ void Polls::requestStats(
 	const auto item = _session->data().message(itemId);
 	const auto media = item ? item->media() : nullptr;
 	const auto poll = media ? media->poll() : nullptr;
-	if (!item || !item->isRegular() || !poll) {
+	if (!item
+		|| !item->isRegular()
+		|| !poll
+		|| !item->computeUnavailableReason().isEmpty()) {
 		if (fail) {
 			fail(QString());
 		}

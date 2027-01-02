@@ -5,6 +5,7 @@
 #include "xogram/media/send_as.h"
 
 #include "api/api_common.h"
+#include "api/api_media.h"
 #include "apiwrap.h"
 #include "data/data_types.h"
 #include "main/main_session.h"
@@ -203,7 +204,8 @@ void Divert(
 					waveform,
 					duration,
 					(mode == Mode::Round),
-					nullptr,
+					Api::RoundVideoSource{},
+					rpl::producer<HistoryTranscription>{},
 					action);
 			});
 		});

@@ -5,6 +5,7 @@
 #include "xogram/media/video_editor.h"
 
 #include "api/api_common.h"
+#include "api/api_media.h"
 #include "apiwrap.h"
 #include "core/application.h"
 #include "core/file_utilities.h"
@@ -2391,7 +2392,8 @@ void SendExportedFileToFriend(
 					VoiceWaveform(),
 					durMs,
 					/*round=*/true,
-					nullptr,
+					Api::RoundVideoSource{},
+					rpl::producer<HistoryTranscription>{},
 					Api::SendAction(thread, Api::SendOptions()));
 				if (const auto w = Core::App().activePrimaryWindow()) {
 					if (const auto c = w->sessionController()) c->showToast(u"Round video note sent!"_q);
