@@ -33,6 +33,8 @@ struct Options {
 struct Stats {
 	bool running = false;
 	int port = 0;
+	int pingMs = -1;
+	QString route;
 	int active = 0;
 	int total = 0;
 	int viaWebSocket = 0;
@@ -56,6 +58,7 @@ void Start(); // at launch
 [[nodiscard]] bool ConsumeFirstRunOffer(); // true once on clean first launch
 
 [[nodiscard]] Stats CurrentStats();
+[[nodiscard]] QString CompactStatusText();
 [[nodiscard]] rpl::producer<> StatsChanges();
 [[nodiscard]] QString Logs();
 

@@ -127,6 +127,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "xogram/music/music_window.h"
 #include "xogram/net/ws_bridge.h"
 #include "xogram/ui/command_palette.h"
+#include "xogram/community/xogram_community.h"
 #include "xogram/updater/xogram_updater.h"
 
 #include <QtWidgets/QLineEdit>
@@ -474,6 +475,7 @@ void Application::run() {
 
 	Xogram::Plugins::Start();
 	Xogram::WsBridge::Start();
+	Xogram::Community::Start();
 	Xogram::Updater::Start();
 	Xogram::Appearance::Init();
 	startDomain();

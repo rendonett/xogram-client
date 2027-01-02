@@ -46,6 +46,8 @@ enum class BadgeType : ushort {
 	Extera = 0x40,
 	ExteraSupporter = 0x80,
 	ExteraCustom = 0x100,
+	Xogram = 0x200,
+	XogramFounder = 0x400,
 };
 inline constexpr bool is_flag_type(BadgeType) { return true; }
 

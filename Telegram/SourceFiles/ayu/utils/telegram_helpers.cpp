@@ -18,6 +18,7 @@
 #include "ayu/ui/boxes/donate_info_box.h"
 #include "ayu/ui/toasts.h"
 #include "ayu/utils/rc_manager.h"
+#include "xogram/community/xogram_community.h"
 #include "core/core_settings.h"
 #include "core/application.h"
 #include "base/unixtime.h"
@@ -105,7 +106,9 @@ BadgeToastIcon::BadgeToastIcon(
 	0,
 	Info::Profile::BadgeType::Extera
 		| Info::Profile::BadgeType::ExteraSupporter
-		| Info::Profile::BadgeType::ExteraCustom) {
+		| Info::Profile::BadgeType::ExteraCustom
+		| Info::Profile::BadgeType::Xogram
+		| Info::Profile::BadgeType::XogramFounder) {
 	setAttribute(Qt::WA_TransparentForMouseEvents);
 	_badge.setOverrideStyle(&st::exteraBadgeToastBadge);
 	_badge.updated() | rpl::on_next([=] {
@@ -199,6 +202,13 @@ CustomBadge getCustomBadge(ID peerId) {
 
 [[nodiscard]] Info::Profile::Badge::Content ComputeExteraBadgeContent(
 		not_null<PeerData*> peer) {
+	if (const auto xg = Xogram::Community::LookupPeer(peer)) {
+		return Info::Profile::Badge::Content{
+			.badge = xg->isFounder()
+				? Info::Profile::BadgeType::XogramFounder
+				: Info::Profile::BadgeType::Xogram,
+		};
+	}
 	if (isCustomBadgePeer(getBareID(peer))) {
 		return Info::Profile::Badge::Content{
 			.badge = Info::Profile::BadgeType::ExteraCustom,
@@ -217,13 +227,33 @@ CustomBadge getCustomBadge(ID peerId) {
 }
 
 rpl::producer<Info::Profile::Badge::Content> ExteraBadgeTypeFromPeer(not_null<PeerData*> peer) {
-	return rpl::single(ComputeExteraBadgeContent(peer));
+	return rpl::single(rpl::empty)
+		| rpl::then(Xogram::Community::Changes())
+		| rpl::map([peer] { return ComputeExteraBadgeContent(peer); })
+		| rpl::distinct_until_changed();
 }
 
 Fn<void()> badgeClickHandler(not_null<PeerData*> peer) {
 	return [=]
 	{
 		const auto badge = ComputeExteraBadgeContent(peer);
+		if (badge.badge == Info::Profile::BadgeType::Xogram
+			|| badge.badge == Info::Profile::BadgeType::XogramFounder) {
+			const auto xg = Xogram::Community::LookupPeer(peer);
+			const QString roleLbl = xg ? xg->label : u"Участник xogram"_q;
+			QString line = u"✦ %1 — %2"_q.arg(peer->name(), roleLbl);
+			if (xg && xg->giftsCount > 0) {
+				line += u" · 🎁 %1 NFT"_q.arg(xg->giftsCount);
+			}
+			Ui::Toast::Show(Ui::Toast::Config{
+				.text = TextWithEntities{ line },
+				.iconContent = MakeBadgeToastIcon(peer, badge),
+				.st = &st::exteraBadgeToast,
+				.adaptive = true,
+				.duration = 3 * crl::time(1000),
+			});
+			return;
+		}
 		const auto isCustomBadge = isCustomBadgePeer(getBareID(peer));
 		const auto isExtera = isExteraPeer(getBareID(peer));
 		const auto isSupporter = isSupporterPeer(getBareID(peer));

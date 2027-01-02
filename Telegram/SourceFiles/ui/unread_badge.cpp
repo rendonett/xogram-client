@@ -25,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/ayu_settings.h"
 #include "ayu/utils/telegram_helpers.h"
 #include "styles/style_info.h"
+#include "xogram/community/xogram_community.h"
 
 
 namespace Ui {
@@ -316,18 +317,24 @@ int PeerBadge::drawGetWidth(QPainter &p, Descriptor &&descriptor) {
 	const auto paintStar = premiumStar && !paintVerify
 		&& !hidePremiumStatuses;
 
-	const auto paintExteraCustom =
-		isCustomBadgePeer(getBareID(peer)) && !hidePremiumStatuses;
-	const auto paintExteraDev = isExteraPeer(getBareID(peer))
+	const auto xogramInfo = !hidePremiumStatuses
+		? Xogram::Community::LookupPeer(peer)
+		: std::nullopt;
+	const auto paintXogram = xogramInfo.has_value();
+	const auto paintExteraCustom = !paintXogram
+		&& isCustomBadgePeer(getBareID(peer)) && !hidePremiumStatuses;
+	const auto paintExteraDev = !paintXogram && isExteraPeer(getBareID(peer))
 		&& !paintExteraCustom
 		&& !hidePremiumStatuses;
-	const auto paintExteraSupporter = !paintExteraDev
+	const auto paintExteraSupporter = !paintXogram && !paintExteraDev
 		&& isSupporterPeer(getBareID(peer))
 		&& !paintExteraCustom
 		&& !hidePremiumStatuses;
-	const auto paintExtera = paintExteraDev || paintExteraSupporter;
+	const auto paintExtera = paintXogram || paintExteraDev || paintExteraSupporter;
 	auto exteraWidth = 0;
-	if (paintExteraDev) {
+	if (paintXogram) {
+		exteraWidth = std::max(16, descriptor.exteraOfficial->width());
+	} else if (paintExteraDev) {
 		exteraWidth = descriptor.exteraOfficial->width();
 	} else if (paintExteraSupporter) {
 		exteraWidth = descriptor.exteraSupporter->width();
@@ -395,7 +402,14 @@ int PeerBadge::drawGetWidth(QPainter &p, Descriptor &&descriptor) {
 			rectForName.setWidth(rectForName.width() + exteraWidth);
 			descriptor.nameWidth += result;
 		}
-		if (paintExteraDev) {
+		if (paintXogram) {
+			const auto rectForName = descriptor.rectForName;
+			const auto sz = std::max(15, std::min(rectForName.height(), descriptor.exteraOfficial->height()));
+			const auto x = rectForName.x() + qMin(descriptor.nameWidth, rectForName.width() - sz);
+			const auto y = rectForName.y() + (rectForName.height() - sz) / 2;
+			Xogram::Community::PaintXogramBadge(p, QRect(x, y, sz, sz), xogramInfo->isFounder());
+			result += sz;
+		} else if (paintExteraDev) {
 			result += drawExteraOfficial(p, descriptor);
 		} else {
 			result += drawExteraSupporter(p, descriptor);

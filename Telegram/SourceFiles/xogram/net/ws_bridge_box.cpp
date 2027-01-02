@@ -371,6 +371,42 @@ protected:
 			Qt::AlignHCenter | Qt::AlignVCenter,
 			titleText);
 
+		// Live color-coded Ping Pill in the top-right corner when Bypass is active
+		if (active) {
+			const int ping = stats.pingMs;
+			const QColor pillColor = (ping <= 0)
+				? accent
+				: (ping < 120)
+				? QColor(0x2E, 0xCC, 0x71)
+				: (ping < 280)
+				? QColor(0xF5, 0xA6, 0x23)
+				: QColor(0xEF, 0x44, 0x44);
+			const QString pillText = (ping > 0)
+				? (stats.route.isEmpty()
+					? u"%1 ms"_q.arg(ping)
+					: u"%1 ms · %2"_q.arg(ping).arg(stats.route))
+				: u"Measuring…"_q;
+			auto pillFont = font();
+			pillFont.setPointSize(8);
+			pillFont.setBold(true);
+			p.setFont(pillFont);
+			const int tw = p.fontMetrics().horizontalAdvance(pillText);
+			const int pw = tw + 26;
+			const int ph = 22;
+			const QRect pillRect(card.right() - pw - 14, card.top() + 14, pw, ph);
+			p.setPen(QPen(QColor(pillColor.red(), pillColor.green(), pillColor.blue(), 110), 1));
+			p.setBrush(QColor(pillColor.red(), pillColor.green(), pillColor.blue(), 32));
+			p.drawRoundedRect(pillRect, ph / 2, ph / 2);
+			p.setPen(Qt::NoPen);
+			p.setBrush(pillColor);
+			p.drawEllipse(QRectF(pillRect.left() + 8, pillRect.center().y() - 3, 6, 6));
+			p.setPen(pillColor.lighter(120));
+			p.drawText(
+				pillRect.adjusted(18, 0, -6, 0),
+				Qt::AlignVCenter | Qt::AlignLeft,
+				pillText);
+		}
+
 		// Subtitle / live telemetry
 		auto subFont = font();
 		subFont.setPointSize(9);

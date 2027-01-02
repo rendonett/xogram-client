@@ -25,7 +25,10 @@
 #include "core/core_settings_proxy.h"
 #include "core/file_utilities.h"
 #include "core/version.h"
+#include "data/components/credits.h"
+#include "data/components/recent_shared_media_gifts.h"
 #include "data/data_channel.h"
+#include "xogram/community/xogram_community.h"
 #include "data/data_chat.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
@@ -1187,6 +1190,57 @@ PYBIND11_EMBEDDED_MODULE(_xogram, m) {
 	m.def("open_plugin_settings", [](const std::string &id) {
 		const auto plugin = QString::fromStdString(id);
 		crl::on_main([=] { details::ShowPluginSettings(plugin); });
+	});
+	m.def("notify_gifts_changed", [](int account, int64 peerBareId) {
+		RunOnMain([=] {
+			const auto session = SessionByIndex(account);
+			if (!session) return;
+			PeerData *peer = session->user().get();
+			if (peerBareId > 0) {
+				if (const auto found = session->data().userLoaded(UserId(peerBareId))) {
+					peer = found;
+				}
+			}
+			session->recentSharedGifts().clearLastRequestTime(peer);
+			session->data().nextForUpgradeGiftInvalidate(peer);
+			session->data().notifyGiftUpdate({
+				.action = Data::GiftUpdate::Action::HostChange,
+			});
+		});
+	}, py::arg("account") = 0, py::arg("peer_id") = 0);
+	m.def("set_local_stars_balance", [](int account, int64 amount) {
+		RunOnMain([=] {
+			const auto session = SessionByIndex(account);
+			if (!session) return;
+			session->credits().apply(CreditsAmount(std::max<int64>(0, amount)));
+		});
+	}, py::arg("account") = 0, py::arg("amount") = 0);
+	m.def("register_community_peer", [](
+			int64 bareId,
+			const std::string &role,
+			const std::string &label,
+			int giftsCount) {
+		const auto r = QString::fromStdString(role);
+		const auto l = QString::fromStdString(label);
+		RunOnMain([=] {
+			Xogram::Community::RegisterPeer(bareId, r, l, u"p2p"_q, giftsCount);
+		});
+	}, py::arg("user_id"), py::arg("role") = "friend", py::arg("label") = "", py::arg("gifts_count") = 0);
+	m.def("list_community_peers", []() -> py::object {
+		const auto list = OnMainSync([] {
+			QVariantList out;
+			for (const auto &p : Xogram::Community::AllKnownPeers()) {
+				out.push_back(QVariantMap{
+					{ u"id"_q, qint64(p.bareId) },
+					{ u"role"_q, p.role },
+					{ u"label"_q, p.label },
+					{ u"source"_q, p.source },
+					{ u"gifts_count"_q, p.giftsCount },
+				});
+			}
+			return out;
+		});
+		return FromVariant(QVariant(list));
 	});
 }
 

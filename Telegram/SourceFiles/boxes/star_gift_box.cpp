@@ -1280,6 +1280,11 @@ void UpgradeGift(
 		const auto gift = updates
 			? FindUniqueGift(session, *updates)
 			: nullptr;
+		session->data().notifyGiftUpdate({
+			.id = savedId,
+			.slug = (gift && gift->info.unique) ? gift->info.unique->slug : QString(),
+			.action = Data::GiftUpdate::Action::HostChange,
+		});
 		done(true, gift);
 	};
 	if (stars <= 0) {

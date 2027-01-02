@@ -32,6 +32,9 @@
 #include "xogram/appearance/appearance_settings.h"
 #include "xogram/music/music_window.h"
 #include "xogram/plugins/xogram_plugins.h"
+#include "xogram/community/xogram_community.h"
+#include "xogram/net/ws_bridge.h"
+#include "xogram/net/ws_bridge_box.h"
 #include "xogram/updater/xogram_updater.h"
 #include "xogram/voicemod/voicemod_studio.h"
 
@@ -153,6 +156,29 @@ void BuildCategories(SectionBuilder &builder) {
 		.title = rpl::single(u"xogram Music & Player"_q),
 		.icon = { &st::menuIconSoundOn },
 		.onClick = [=] { Xogram::Music::OpenPlayer(controller->uiShow(), 0); },
+	});
+	builder.addButton({
+		.id = u"xogram/bypass"_q,
+		.title = rpl::single(u"Bypass Blocking (tg-ws-proxy)"_q),
+		.icon = { &st::menuIconNetwork },
+		.label = rpl::single(rpl::empty)
+			| rpl::then(Xogram::WsBridge::StatsChanges())
+			| rpl::map([] { return Xogram::WsBridge::CompactStatusText(); }),
+		.onClick = [=] { Xogram::WsBridge::ShowBox(controller); },
+	});
+	builder.addButton({
+		.id = u"xogram/community"_q,
+		.title = rpl::single(u"xogram Community & Badges"_q),
+		.icon = { &st::menuIconPremium },
+		.label = rpl::single(rpl::empty)
+			| rpl::then(Xogram::Community::Changes())
+			| rpl::map([] {
+				const int cnt = Xogram::Community::KnownPeersCount();
+				return cnt > 0
+					? u"%1 friends"_q.arg(cnt)
+					: (Xogram::Community::CurrentOptions().showSelfBadge ? u"Active"_q : u"Off"_q);
+			}),
+		.onClick = [=] { Xogram::Community::ShowCommunityBox(controller->uiShow()); },
 	});
 	builder.addButton({
 		.id = u"xogram/updater"_q,

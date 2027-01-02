@@ -1206,6 +1206,12 @@ void Craft(
 					.action = action,
 				});
 			}
+			if (gift && gift->info.unique) {
+				session->data().notifyGiftUpdate({
+					.slug = gift->info.unique->slug,
+					.action = Data::GiftUpdate::Action::HostChange,
+				});
+			}
 			done(gift);
 		}).fail([=](const MTP::Error &error) {
 			const auto type = error.type();

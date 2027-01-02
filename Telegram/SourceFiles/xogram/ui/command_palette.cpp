@@ -19,6 +19,7 @@
 #include "xogram/media/converter.h"
 #include "xogram/media/sticker_pack_box.h"
 #include "xogram/media/video_editor.h"
+#include "xogram/community/xogram_community.h"
 #include "xogram/net/ws_bridge.h"
 #include "xogram/net/ws_bridge_box.h"
 #include "xogram/notes/notes_settings.h"
@@ -349,10 +350,16 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 		commands->push_back({
 			u"NET"_q, u"Bypass Blocking (tg-ws-proxy)"_q,
 			Xogram::WsBridge::Current().enabled
-				? u"Currently ACTIVE · Open controls & logs"_q
+				? u"ACTIVE (%1) · Open controls & logs"_q.arg(Xogram::WsBridge::CompactStatusText())
 				: u"Currently OFF · Open 1-click bypass panel"_q,
-			colTool, u"proxy bypass vpn websocket cloudflare"_q,
+			colTool, u"proxy bypass vpn websocket cloudflare ping"_q,
 			[=] { if (const auto c = weak.get()) Xogram::WsBridge::ShowBox(c); },
+		});
+		commands->push_back({
+			u"BADGE"_q, u"xogram Community & Badges"_q,
+			u"Manage xogram badges, friend registry & mutual Fake NFT visibility"_q,
+			colTool, u"community badge friend nft xogram"_q,
+			[=] { if (const auto c = weak.get()) Xogram::Community::ShowCommunityBox(c->uiShow()); },
 		});
 		commands->push_back({
 			u"NOTES"_q, u"Toggle Notes Panel"_q,

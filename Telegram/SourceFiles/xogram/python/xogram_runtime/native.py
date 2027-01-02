@@ -143,6 +143,27 @@ except ImportError:
         def open_plugin_settings(self, plugin_id):
             pass
 
+        def notify_gifts_changed(self, account=0, peer_id=0):
+            self.gift_refreshes = getattr(self, "gift_refreshes", []) + [(account, peer_id)]
+
+        def set_local_stars_balance(self, account=0, amount=0):
+            self.stars_balances = getattr(self, "stars_balances", {})
+            self.stars_balances[int(account)] = int(amount)
+
+        def register_community_peer(self, user_id, role="friend", label="", gifts_count=0):
+            peers = getattr(self, "community_peers", {})
+            peers[int(user_id)] = {
+                "id": int(user_id),
+                "role": str(role),
+                "label": str(label),
+                "source": "p2p",
+                "gifts_count": int(gifts_count),
+            }
+            self.community_peers = peers
+
+        def list_community_peers(self):
+            return list(getattr(self, "community_peers", {}).values())
+
     _impl = _Fake()
 
 impl = _impl

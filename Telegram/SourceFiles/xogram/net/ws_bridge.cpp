@@ -57,6 +57,8 @@ rpl::event_stream<> &StatsStream() {
 	return Stats{
 		.running = map.value(u"running"_q).toBool(),
 		.port = map.value(u"port"_q).toInt(),
+		.pingMs = map.value(u"ping_ms"_q, -1).toInt(),
+		.route = map.value(u"route"_q).toString(),
 		.active = map.value(u"active"_q).toInt(),
 		.total = map.value(u"total"_q).toInt(),
 		.viaWebSocket = map.value(u"via_ws"_q).toInt(),
@@ -349,6 +351,24 @@ bool ConsumeFirstRunOffer() {
 
 Stats CurrentStats() {
 	return S().stats;
+}
+
+QString CompactStatusText() {
+	Load();
+	const auto &o = S().options;
+	const auto &st = S().stats;
+	if (!o.enabled) {
+		return u"Off"_q;
+	}
+	if (!st.running) {
+		return u"Starting…"_q;
+	}
+	if (st.pingMs > 0) {
+		return st.route.isEmpty()
+			? u"%1 ms"_q.arg(st.pingMs)
+			: u"%1 ms · %2"_q.arg(st.pingMs).arg(st.route);
+	}
+	return st.route.isEmpty() ? u"Active"_q : u"Active · %1"_q.arg(st.route);
 }
 
 rpl::producer<> StatsChanges() {

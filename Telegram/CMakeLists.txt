@@ -204,6 +204,8 @@ endif()
 set(xogram_files
         xogram/tour.cpp
         xogram/tour.h
+        xogram/community/xogram_community.cpp
+        xogram/community/xogram_community.h
         xogram/updater/xogram_updater.cpp
         xogram/updater/xogram_updater.h
         xogram/xogram_branding.cpp

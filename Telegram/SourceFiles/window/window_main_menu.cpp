@@ -91,6 +91,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "xogram/appearance/appearance_customizer.h"
 #include "xogram/media/sticker_pack_box.h"
 #include "xogram/media/video_editor.h"
+#include "xogram/net/ws_bridge.h"
 #include "xogram/net/ws_bridge_box.h"
 #include "xogram/plugins/xogram_plugins.h"
 #include "xogram/studio/studio_window.h"
@@ -337,7 +338,7 @@ MainMenu::MainMenu(
 	nullptr,
 	[=] { return controller->isGifPausedAtLeastFor(GifPauseReason::Layer); },
 	0,
-	Info::Profile::BadgeType::Extera | Info::Profile::BadgeType::ExteraSupporter | Info::Profile::BadgeType::ExteraCustom))
+	Info::Profile::BadgeType::Extera | Info::Profile::BadgeType::ExteraSupporter | Info::Profile::BadgeType::ExteraCustom | Info::Profile::BadgeType::Xogram | Info::Profile::BadgeType::XogramFounder))
 , _scroll(this, st::defaultSolidScroll)
 , _inner(_scroll->setOwnedWidget(
 	object_ptr<Ui::VerticalLayout>(_scroll.data())))
@@ -436,12 +437,7 @@ MainMenu::MainMenu(
 	});
 	{
 		const auto user = controller->session().user();
-		const auto isCustomBadge = isCustomBadgePeer(getBareID(user));
-		const auto isExtera = isExteraPeer(getBareID(user));
-		const auto isSupporter = isSupporterPeer(getBareID(user));
-		if (isExtera || isSupporter || isCustomBadge) {
-			_exteraBadge->setPremiumClickCallback(badgeClickHandler(user));
-		}
+		_exteraBadge->setPremiumClickCallback(badgeClickHandler(user));
 	}
 
 	_controller->session().downloaderTaskFinished(
@@ -932,7 +928,12 @@ void MainMenu::setupMenu() {
 		Xogram::Plugins::ShowPluginsBox(controller);
 	});
 	addAction(
-		rpl::single(u"Bypass blocking"_q),
+		rpl::single(rpl::empty)
+			| rpl::then(Xogram::WsBridge::StatsChanges())
+			| rpl::map([] {
+				const auto s = Xogram::WsBridge::CompactStatusText();
+				return u"Bypass · %1"_q.arg(s);
+			}),
 		{ &st::menuIconNetwork }
 	)->setClickedCallback([=] {
 		Xogram::WsBridge::ShowBox(controller);

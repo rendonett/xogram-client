@@ -29,6 +29,7 @@ _loop: Optional[asyncio.AbstractEventLoop] = None
 _stop_event: Optional[asyncio.Event] = None
 _running = False
 _port = 0
+_ping_ms = -1
 _last_error = ""
 _logs: deque[str] = deque(maxlen=250)
 _log_lock = threading.Lock()
@@ -118,10 +119,28 @@ def _parse_dc_ips(raw: Any) -> Dict[int, str]:
     return out
 
 
+def _active_route() -> str:
+    pairs = [
+        (int(stats.connections_h2), "CF+H2"),
+        (int(stats.connections_cfproxy), "CF"),
+        (int(stats.connections_fronting), "Front"),
+        (int(stats.connections_ws), "WS"),
+        (int(stats.connections_tcp_fallback), "Direct"),
+    ]
+    best_cnt, best_name = max(pairs, key=lambda x: x[0])
+    if best_cnt > 0:
+        return best_name
+    if proxy_config.fallback_cfproxy and proxy_config.cfproxy_h2_media:
+        return "WS/CF"
+    return "WS"
+
+
 def _snapshot_tuple() -> tuple:
     return (
         _running,
         _port,
+        _ping_ms,
+        _active_route(),
         stats.connections_active,
         stats.connections_total,
         stats.connections_ws,
@@ -142,10 +161,13 @@ def get_stats() -> Dict[str, Any]:
     with _lock:
         running = _running
         port = _port
+        ping_ms = _ping_ms
         last_error = _last_error
     return {
         "running": running,
         "port": port,
+        "ping_ms": int(ping_ms),
+        "route": _active_route() if running else "",
         "active": int(stats.connections_active),
         "total": int(stats.connections_total),
         "via_ws": int(stats.connections_ws),
@@ -188,6 +210,7 @@ def stop() -> Dict[str, Any]:
     with _lock:
         _running = False
         _port = 0
+        _ping_ms = -1
     _notify_cpp()
     return get_stats()
 
@@ -229,6 +252,7 @@ def start(config: Dict[str, Any]) -> Dict[str, Any]:
     with _lock:
         _running = False
         _port = 0
+        _ping_ms = -1
         _last_error = ""
 
     ready = threading.Event()
@@ -261,7 +285,51 @@ def start(config: Dict[str, Any]) -> Dict[str, Any]:
             except asyncio.CancelledError:
                 pass
 
+        async def _ping_probe() -> None:
+            global _ping_ms
+            try:
+                await asyncio.sleep(1.2)
+                while not stop_ev.is_set():
+                    targets = []
+                    for _dc, ip in (proxy_config.dc_redirects or {}).items():
+                        if ip:
+                            targets.append((str(ip), 443))
+                    if balancer.domains:
+                        targets.append((str(balancer.domains[0]), 443))
+                    targets.extend([("149.154.167.220", 443), ("1.1.1.1", 443)])
+                    measured = -1
+                    for host, port_num in targets[:4]:
+                        if stop_ev.is_set():
+                            break
+                        t0 = time.monotonic()
+                        try:
+                            reader, writer = await asyncio.wait_for(
+                                asyncio.open_connection(host, port_num),
+                                timeout=2.8,
+                            )
+                            rtt = max(1, int(round((time.monotonic() - t0) * 1000.0)))
+                            writer.close()
+                            try:
+                                await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
+                            except Exception:
+                                pass
+                            measured = rtt
+                            break
+                        except Exception:
+                            continue
+                    if measured > 0:
+                        with _lock:
+                            _ping_ms = measured if _ping_ms <= 0 else int(round(_ping_ms * 0.4 + measured * 0.6))
+                        _notify_cpp()
+                    for _ in range(16):
+                        if stop_ev.is_set():
+                            break
+                        await asyncio.sleep(0.5)
+            except asyncio.CancelledError:
+                pass
+
         pusher = asyncio.create_task(_stats_pusher())
+        pinger = asyncio.create_task(_ping_probe())
         try:
             await tg_ws_proxy._run(stop_ev, on_ready=_on_ready)
         except Exception as exc:
@@ -271,13 +339,16 @@ def start(config: Dict[str, Any]) -> Dict[str, Any]:
                 _last_error = err
         finally:
             pusher.cancel()
-            try:
-                await pusher
-            except asyncio.CancelledError:
-                pass
+            pinger.cancel()
+            for task in (pusher, pinger):
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
             with _lock:
                 _running = False
                 _port = 0
+                _ping_ms = -1
                 if _loop is loop:
                     _loop = None
                     _stop_event = None

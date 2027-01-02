@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "styles/style_ayu_icons.h"
+#include "xogram/community/xogram_community.h"
 
 namespace Info::Profile {
 namespace {
@@ -35,7 +36,9 @@ namespace {
 		|| (content.badge == BadgeType::Verified && content.emojiStatusId)
 		|| (content.badge == BadgeType::Extera)
 		|| (content.badge == BadgeType::ExteraSupporter)
-		|| (content.badge == BadgeType::ExteraCustom);
+		|| (content.badge == BadgeType::ExteraCustom)
+		|| (content.badge == BadgeType::Xogram)
+		|| (content.badge == BadgeType::XogramFounder);
 }
 
 } // namespace
@@ -107,6 +110,9 @@ void Badge::setContent(Content content) {
 			return tr::lng_fake_badge(tr::now);
 		case BadgeType::Direct:
 			return tr::lng_direct_badge(tr::now);
+		case BadgeType::Xogram:
+		case BadgeType::XogramFounder:
+			return u"xogram"_q;
 		}
 		Unexpected("badge type");
 	}());
@@ -234,6 +240,21 @@ void Badge::setContent(Content content) {
 			} else {
 				icon->paint(p, skip, 0, check->width());
 			}
+		}, _view->lifetime());
+	} break;
+	case BadgeType::Xogram:
+	case BadgeType::XogramFounder: {
+		const auto isFounder = (_content.badge == BadgeType::XogramFounder);
+		const auto iconSize = std::max(16, st::infoExteraOfficialBadge.height());
+		const auto skip = st::infoVerifiedCheckPosition.x();
+		_view->resize(iconSize + skip, iconSize);
+		_view->paintRequest(
+		) | rpl::on_next([=, check = _view.data()] {
+			auto p = QPainter(check);
+			Xogram::Community::PaintXogramBadge(
+				p,
+				QRect(skip, 0, iconSize, iconSize),
+				isFounder);
 		}, _view->lifetime());
 	} break;
 	}

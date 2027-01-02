@@ -564,12 +564,7 @@ TopBar::TopBar(
 			_botVerify->updated());
 	}
 	if (_exteraBadge) {
-		const auto isCustomBadge = isCustomBadgePeer(getBareID(_peer));
-		const auto isExtera = isExteraPeer(getBareID(_peer));
-		const auto isSupporter = isSupporterPeer(getBareID(_peer));
-		if (isExtera || isSupporter || isCustomBadge) {
-			_exteraBadge->setPremiumClickCallback(badgeClickHandler(_peer));
-		}
+		_exteraBadge->setPremiumClickCallback(badgeClickHandler(_peer));
 		badgeUpdates = rpl::merge(
 			std::move(badgeUpdates),
 			_exteraBadge->updated());
@@ -641,6 +636,10 @@ TopBar::TopBar(
 		style::PaletteChanged(),
 		_peer->session().data().giftUpdates() | rpl::filter([=](
 				const Data::GiftUpdate &update) {
+			if (update.action == Data::GiftUpdate::Action::HostChange
+				|| update.action == Data::GiftUpdate::Action::Upgraded) {
+				return true;
+			}
 			if (update.action == Data::GiftUpdate::Action::Pin) {
 				if (_peer->isSelf() && update.id.isUser()) {
 					return true;
